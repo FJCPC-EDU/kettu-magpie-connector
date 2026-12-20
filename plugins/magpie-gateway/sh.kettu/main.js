@@ -1092,7 +1092,11 @@ function createPluginApi(options = {}) {
       const parts = failed
         ? [`${failed} 项读取失败`]
         : [`${models.models.length} 个模型`, `${quotas.entries.length} 个账号额度`, `今日 ${fmtInt(usage.usage.calls)} 次调用`];
-      if (!usage.code) parts.push(`今日花费 $${usage.usage.cost.toFixed(2)}`);
+      if (!usage.code) {
+        const totalTokens = usage.usage.input + usage.usage.output + usage.usage.cache_read + usage.usage.cache_write + usage.usage.reasoning;
+        parts.push(`今日 Token ${fmtCompact(totalTokens)}`);
+        parts.push(`今日花费 $${usage.usage.cost.toFixed(2)}`);
+      }
       const scope = [cutText(parts.join(" · "), VIEW_LIMITS.scopePart)];
       const panel = activeModule === "quotas" ? quotaModuleView(quotas) : await dashboardView(params);
       const panelRows = panel.rows || [];

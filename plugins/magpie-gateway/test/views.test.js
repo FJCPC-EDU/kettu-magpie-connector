@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.13 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.14 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -651,7 +651,7 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   assert.equal(KINDS.status, "list");
   const status = await api.viewData("status");
   assert.equal(validateView("list", status, IDS), null);
-  assert.deepEqual(status.scope, ["1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日花费 $22.50"]);
+  assert.deepEqual(status.scope, ["1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日 Token 75M · 今日花费 $22.50"]);
   assert.equal(status.scope.join(" ").includes("192.0.2.10"), false, "the gateway address is not shown");
   assert.equal(status.scope[0].startsWith("Magpie"), false, "no hardcoded Magpie prefix");
   assert.equal(status.scope.join(" ").includes("全部正常"), false);
@@ -669,7 +669,7 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   assert.equal(validateActionResult(switched, IDS), null);
   const usage = await api.viewData("status");
   assert.equal(usage.rows[0].id, "usage-summary");
-  assert.deepEqual(usage.scope, ["1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日花费 $22.50"]);
+  assert.deepEqual(usage.scope, ["1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日 Token 75M · 今日花费 $22.50"]);
   const { api: partial } = makeViewHarness({ usageData: null });
   const broken = await partial.viewData("status");
   assert.equal(validateView("list", broken, IDS), null);
