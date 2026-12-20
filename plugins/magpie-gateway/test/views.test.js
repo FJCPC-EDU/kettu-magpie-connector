@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.7 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.8 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -124,6 +124,9 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   assert.deepEqual(ext.views.filter((view) => view.pane).map((view) => view.id), ["dashboard"]);
   assert.ok(ext.views.some((view) => view.page), "at least one page view is needed for the plugin page");
   for (const action of ext.actions || []) assert.match(action.id, /^[A-Za-z0-9_.:-]{1,64}$/);
+  assert.ok(manifest.description.length > 120 && manifest.description.length <= 2000, "the manifest description carries the listing about text");
+  const flatDescription = manifest.description.replace(/\s+/g, " ").trim();
+  assert.ok(flatDescription.indexOf(". ") > 0 && flatDescription.indexOf(". ") + 1 <= 120, "the first sentence becomes the short listing description");
 });
 
 test("V-002 every declared view is answered, and every answer fits Kettu's checks", async () => {
