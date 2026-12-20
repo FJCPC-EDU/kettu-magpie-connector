@@ -1,4 +1,4 @@
-# 视图与模型注入（0.17.6）
+# 视图与模型注入（0.17.7）
 
 插件显示名称为“Magpie · 喜鹊与狐狸”（`extensions["sh.kettu"].title`，`en` 与 `zh-CN` 相同），侧栏面板视图 `dashboard` 的标题同名。Kettu 的 manifest 没有图标字段，图标是插件目录里的 `assets/icon.png`（方形、256–1024 像素、不超过 512 KB 的 PNG/WebP/JPG，SVG 不被接受）；本插件的图标由 Kettu 官网的狐狸与 Magpie 官网的喜鹊组合而成，矢量源文件是 `assets/icon.svg`。
 
