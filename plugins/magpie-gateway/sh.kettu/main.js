@@ -115,13 +115,14 @@ function fmtCompact(value) {
   if (size >= 1e3) return (value / 1e3).toFixed(size >= 1e5 ? 0 : 1) + "k";
   return String(Math.round(value));
 }
-/** @param {unknown} iso */
+/** Local time on the user's computer: Kettu's QuickJS Date uses the host time zone, not UTC.
+ * @param {unknown} iso */
 function fmtTime(iso) {
   if (typeof iso !== "string" || !iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso.slice(0, 16).replace("T", " ");
   const pad = (/** @type {number} */ n) => (n < 10 ? "0" : "") + n;
-  return `${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 /** Non-negative countdown to a reset: hours and minutes, or minutes only.
  * @param {unknown} iso @returns {string} */

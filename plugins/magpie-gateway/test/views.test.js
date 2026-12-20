@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.5 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.6 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -148,7 +148,8 @@ test("V-003 the quota dashboard shows readable totals and native tags without fa
   assert.equal(codex.title, "ChatGPT", "a single-account provider shows its name without an account count");
   assert.match(codex.subtitle, /5h 剩余 31%/);
   assert.match(codex.subtitle, /7d 剩余 85%/);
-  assert.match(codex.subtitle, /重置 \d{2}-\d{2} \d{2}:\d{2} UTC · 距 \d+(?:小时(?:\d+分)?|分)/);
+  assert.match(codex.subtitle, /重置 \d{2}-\d{2} \d{2}:\d{2} · 距 \d+(?:小时(?:\d+分)?|分)/);
+  assert.equal(codex.subtitle.includes("UTC"), false);
   assert.doesNotMatch(codex.subtitle, /[━─]/);
   assert.equal(codex.badges.length, 2);
   assert.match(codex.badges[0].text, /^5h 31% · \d+(?:小时(?:\d+分)?|分)后重置$/);
@@ -400,7 +401,10 @@ test("V-008 the inline dashboard switch opens recent memory", async () => {
   const data = await api.viewData("dashboard");
   assert.equal(validateView("list", data, IDS), null);
   assert.deepEqual(data.rows.map((row) => row.id), ["m_1", "m_2"]);
-  assert.equal(data.rows[0].end, "12-19 03:07 UTC");
+  const updated = new Date("2026-12-19T03:07:07Z");
+  const pad2 = (/** @type {number} */ n) => (n < 10 ? "0" : "") + n;
+  assert.equal(data.rows[0].end, `${pad2(updated.getMonth() + 1)}-${pad2(updated.getDate())} ${pad2(updated.getHours())}:${pad2(updated.getMinutes())}`);
+  assert.equal(data.rows[0].end.includes("UTC"), false);
   assert.deepEqual(data.rows[0].actions, [{ id: "open", label: "查看完整记忆", icon: "info", open: { view: "memory-detail", params: { id: "m_1" } } }]);
   const detail = await api.viewData("memory-detail", { id: "m_1" });
   assert.equal(validateView("detail", detail, IDS), null);
