@@ -1085,15 +1085,15 @@ function createPluginApi(options = {}) {
   async function viewData(view, params = {}) {
     if (view === "dashboard") return dashboardView(params);
     if (view === "status") {
-      // The plugin page shows the panel directly. The top scope bar carries the gateway address
-      // and the one-line overview; the rows are the active module's rows (quotas by default).
+      // The plugin page shows the panel directly. The top scope bar carries only the one-line
+      // overview; the rows are the active module's rows (quotas by default).
       const [quotas, models, usage] = await Promise.all([listQuotas({ fresh: true, timeoutMs: 10000 }), listModels({ timeoutMs: 10000 }), getUsage({ fresh: true, timeoutMs: 10000 })]);
       const failed = [quotas, models, usage].filter((item) => item.code).length;
       const parts = failed
         ? [`Magpie · ${failed} 项读取失败`]
         : ["Magpie", `${models.models.length} 个模型`, `${quotas.entries.length} 个账号额度`, `今日 ${fmtInt(usage.usage.calls)} 次调用`];
       if (!usage.code) parts.push(`今日花费 $${usage.usage.cost.toFixed(2)}`);
-      const scope = [cutText(defaultOrigin || "未配置", VIEW_LIMITS.scopePart), cutText(parts.join(" · "), VIEW_LIMITS.scopePart)];
+      const scope = [cutText(parts.join(" · "), VIEW_LIMITS.scopePart)];
       const panel = activeModule === "quotas" ? quotaModuleView(quotas) : await dashboardView(params);
       const panelRows = panel.rows || [];
       const rows = panelRows.length
