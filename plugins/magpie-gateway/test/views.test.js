@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.8 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.9 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -245,7 +245,8 @@ test("V-005b a long account name keeps its values below and follows the used/rem
   assert.equal(data.rows[0].subtitle, "剩余 400 / 总积分 1,000");
   const { api: used } = makeViewHarness({ quotaData: { data: [
     { provider: "codearts", name: "CodeArts", user: longName, windows: [{ name: "Total credits", used: 60, remaining: 40, amount: 600, limit: 1000, unit: "credits" }] }
-  ] } }, { quotaDisplayMode: "used" });
+  ] } });
+  await used.viewAction("dashboard", "toggle-quota-mode");
   const usedView = await used.viewData("quota", { provider: "codearts" });
   assert.deepEqual(usedView.rows[0].badges, [{ text: "已用 60%", tone: "success" }]);
   assert.equal(usedView.rows[0].subtitle, "已用 600 / 总积分 1,000");
@@ -440,36 +441,31 @@ test("V-008b memory is limited to ten rows and paged with previous/next actions"
   assert.equal(back.rows[0].id, "m_1");
 });
 
-test("V-009 native setting selects the mode and the header reload always rereads kept quotas", async () => {
-  const { api, requests } = makeViewHarness({}, { quotaDisplayMode: "used" });
-  const used = await api.viewData("dashboard");
+test("V-009 the inline toggle switches the mode and the header reload always rereads kept quotas", async () => {
+  const { api, requests } = makeViewHarness();
+  const remaining = await api.viewData("dashboard");
   const before = requests.length;
-  const usedCodex = used.rows.find((row) => row.id === "codex");
-  assert.equal(usedCodex.badges.length, 2);
-  assert.match(usedCodex.badges[0].text, /^5h 69% · \d+(?:小时(?:\d+分)?|分)后重置$/);
-  assert.match(usedCodex.badges[1].text, /^7d 15% · \d+(?:小时(?:\d+分)?|分)后重置$/);
-  assert.equal(used.rows.find((row) => row.id === "codex").end, undefined);
-  assert.match(used.rows.find((row) => row.id === "workbuddy").subtitle, /已用 1,199 \/ 总积分 4,107/);
+  const remainingCodex = remaining.rows.find((row) => row.id === "codex");
+  assert.equal(remainingCodex.badges.length, 2);
+  assert.match(remainingCodex.badges[0].text, /^5h 31% · \d+(?:小时(?:\d+分)?|分)后重置$/);
+  assert.match(remainingCodex.badges[1].text, /^7d 85% · \d+(?:小时(?:\d+分)?|分)后重置$/);
+  assert.equal(remainingCodex.end, undefined);
+  assert.equal(validateView("list", remaining, IDS), null);
   const toggled = await api.viewAction("dashboard", "toggle-quota-mode");
   assert.equal(toggled.notice, undefined);
-  const toggledView = await api.viewData("dashboard");
-  const toggledCodex = toggledView.rows.find((row) => row.id === "codex");
-  assert.match(toggledCodex.badges[0].text, /^5h 31% · \d+(?:小时(?:\d+分)?|分)后重置$/);
-  assert.match(toggledCodex.badges[1].text, /^7d 85% · \d+(?:小时(?:\d+分)?|分)后重置$/);
+  const used = await api.viewData("dashboard");
+  const usedCodex = used.rows.find((row) => row.id === "codex");
+  assert.match(usedCodex.badges[0].text, /^5h 69% · \d+(?:小时(?:\d+分)?|分)后重置$/);
+  assert.match(usedCodex.badges[1].text, /^7d 15% · \d+(?:小时(?:\d+分)?|分)后重置$/);
+  assert.equal(usedCodex.end, undefined);
+  assert.match(used.rows.find((row) => row.id === "workbuddy").subtitle, /已用 1,199 \/ 总积分 4,107/);
   assert.equal(requests.length, before + 1, "the quota view rereads Magpie's kept reading after the toggle");
-  const { api: left } = makeViewHarness();
-  const remaining = await left.viewData("dashboard");
-  assert.equal(validateView("list", remaining, IDS), null);
-  assert.equal(remaining.rows.find((row) => row.id === "codex").badges.length, 2);
-  assert.equal(remaining.rows.find((row) => row.id === "codex").end, undefined);
   const refresh = await api.viewAction("dashboard", "refresh");
   assert.equal(validateActionResult(refresh, IDS), null);
   assert.equal(refresh.notice, "额度已刷新");
   assert.equal(requests.length, before + 2);
-  const setting = ext.settings.find((item) => item.key === "quotaDisplayMode");
-  assert.equal(setting.type, "select");
-  assert.equal(setting.default, "remaining");
-  assert.deepEqual(setting.options.map((item) => item.value), ["remaining", "used"]);
+  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential"]);
+  assert.equal(ext.settings.some((item) => item.type === "select"), false, "the panel-only quota toggle replaces the old setting");
 });
 
 test("V-010 a view that is not declared is refused, and unknown views answer an empty list", async () => {

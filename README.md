@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.8-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.8"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.9-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.9"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
@@ -48,7 +48,6 @@
 | --- | --- |
 | **Magpie 网关地址** | 网关的完整 URL，例如 `http://192.168.1.10:3425`（含协议和端口，结尾不带路径）。插件只会访问这一个地址，并拒绝重定向。 |
 | **Magpie 网关 API 密钥** | 在 Magpie 里创建的网关密钥（Gateway key），保存在 Kettu 的系统钥匙串中。 |
-| **额度显示方式** | 额度默认显示「剩余」还是「已用」；面板额度页第一行也可以在当前会话里直接切换。 |
 
 密钥权限：读取**资源库**（Skill 与指令集）需要为网关密钥开启「可写资源库」权限；读取**记忆**需要开启「任何电脑可用记忆」权限。额度、模型、用量与 MCP 调用次数用普通网关密钥即可。
 

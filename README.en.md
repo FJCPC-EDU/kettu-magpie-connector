@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.8-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.8"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.9-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.9"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
@@ -48,7 +48,6 @@
 | --- | --- |
 | **Magpie gateway origin** | The gateway's full URL, for example `http://192.168.1.10:3425` (scheme and port included, no trailing path). The plugin only talks to this one origin and rejects redirects. |
 | **Magpie gateway API key** | A gateway key created in Magpie, stored in Kettu's system keychain. |
-| **Quota display** | Whether quotas show **remaining** or **used** by default; the first row of the quota page can also switch it for the current session. |
 
 Key permissions: reading the **Library** (Skills and instruction sets) needs the key's write-library permission; reading **memory** needs memory-on-any-computer. Quotas, models, usage and MCP call counts work with a regular gateway key.
 

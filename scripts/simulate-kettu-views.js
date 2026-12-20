@@ -17,7 +17,7 @@ globalThis.kettu = {
   on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
   async call(name, ...args) {
     calls.push({ name, args });
-    if (name === "settings.get") return args[0] === "origin" ? config.origin : args[0] === "quotaDisplayMode" ? "remaining" : null;
+    if (name === "settings.get") return args[0] === "origin" ? config.origin : null;
     if (name === "settings.secret") return args[0] === "credential" ? config.gatewayKey : null;
     if (name === "status.set") { statuses.push(args[0]); return null; }
     if (name === "network.fetch") {

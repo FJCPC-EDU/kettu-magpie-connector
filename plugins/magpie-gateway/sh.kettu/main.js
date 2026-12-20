@@ -318,11 +318,11 @@ function createPluginApi(options = {}) {
   /** @type {Host} */ const host = options.host || {};
   const defaultOrigin = options.defaultOrigin || "";
   let enabled = true, initialized = false;
-  // Module switches rerender the same view. The native setting supplies the initial mode;
-  // the quota page also has a fixed first-row toggle for immediate switching in this session.
+  // Module switches rerender the same view. The quota page has a fixed first-row toggle
+  // between used and remaining; the mode starts at remaining and lives with this runtime.
   let activeModule = "quotas";
   let memoryPage = 0;
-  /** @type {"used"|"remaining"} */ let quotaDisplayMode = options.quotaDisplayMode === "used" ? "used" : "remaining";
+  /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
   /** @type {Record<string, Result>} */ const states = {
     models: { status: "unknown" }, resources: { status: "unavailable" },
     skills: { status: "unavailable" }, memory: { status: "unavailable" },
@@ -1368,7 +1368,6 @@ if (typeof kettu !== "undefined") {
   async function runtime() {
     if (!api) {
       const configured = await kettu.call("settings.get", "origin");
-      const quotaDisplayMode = await kettu.call("settings.get", "quotaDisplayMode");
       const host = {
         credentials: { read: async () => {
           /** @param {string} key */
@@ -1386,7 +1385,7 @@ if (typeof kettu !== "undefined") {
         } },
         network: { request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, { method: req.method, headers: req.headers, body: req.body, timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) }) }
       };
-      api = createPluginApi({ defaultOrigin: configured, quotaDisplayMode, host });
+      api = createPluginApi({ defaultOrigin: configured, host });
       Object.assign(host, createGatewayAdapters(api));
     }
     return api;
