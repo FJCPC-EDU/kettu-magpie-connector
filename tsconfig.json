@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "target": "ES2020",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "skipLibCheck": true
+  },
+  "include": [
+    "plugins/magpie-gateway/src/**/*.js",
+    "plugins/magpie-gateway/sh.kettu/main.js",
+    "scripts/**/*.js"
+  ],
+  "exclude": ["node_modules", "plugins/magpie-gateway/test"]
+}

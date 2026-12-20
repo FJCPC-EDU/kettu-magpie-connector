@@ -1,0 +1,6 @@
+# Local credentials and private gateway configuration
+config/*.local.json
+
+# Node
+node_modules/
+npm-debug.log*

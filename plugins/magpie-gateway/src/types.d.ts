@@ -1,0 +1,19 @@
+export type Input = Record<string, any>;
+export type Result = Record<string, any>;
+export interface CapabilityAdapter {
+  confirmed: true;
+  documentation: string;
+  [operation: string]: any;
+}
+export interface Host {
+  credentials?: { read(): Promise<unknown> };
+  network?: { request(input: Input): Promise<{status: number; body: string; headers?: Record<string, string>}> };
+  library?: CapabilityAdapter;
+  memory?: CapabilityAdapter;
+}
+declare global {
+  const kettu: {
+    call(name: string, ...args: any[]): Promise<any>;
+    on(name: string, listener: (...args: any[]) => any): void;
+  };
+}

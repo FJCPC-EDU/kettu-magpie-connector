@@ -1,0 +1,14 @@
+{
+  "name": "kettu-magpie",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test plugins/magpie-gateway/test/contract.test.js plugins/magpie-gateway/test/views.test.js",
+    "typecheck": "tsc --noEmit",
+    "validate": "node scripts/validate-plugin.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

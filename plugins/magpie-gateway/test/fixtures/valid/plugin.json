@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "valid-fixture",
+  "version": "0.1.0",
+  "description": "valid fixture",
+  "license": "MIT",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "api": 1,
+      "script": "./sh.kettu/main.js",
+      "permissions": ["tools", "network.custom"],
+      "settings": [{"key":"origin","type":"url","required":true}],
+      "tools": [{"name":"check","description":"check","inputSchema":{"type":"object","properties":{}}}]
+    }
+  }
+}
