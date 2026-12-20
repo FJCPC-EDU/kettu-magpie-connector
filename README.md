@@ -1,10 +1,11 @@
 <div align="center">
 
 <p>
-  <img src="./plugins/magpie-gateway/assets/icon.png" width="112" height="112" alt="Magpie · 喜鹊与狐狸">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/lockup-dark.svg">
+    <img src="./assets/lockup-light.svg" width="440" alt="Magpie · 喜鹊与狐狸">
+  </picture>
 </p>
-
-<h1>Magpie · 喜鹊与狐狸</h1>
 
 <h3>把局域网里的 Magpie 网关，装进 Kettu 的会话侧栏。</h3>
 
