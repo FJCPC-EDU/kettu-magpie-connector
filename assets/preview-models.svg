@@ -1,54 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="820" height="438" viewBox="0 0 820 438" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="390" viewBox="0 0 820 390" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
 <defs>
   <radialGradient id="bg" cx="50%" cy="-10%" r="120%"><stop offset="0" stop-color="#1d1f2a"/><stop offset="0.55" stop-color="#12131a"/><stop offset="1" stop-color="#0b0c10"/></radialGradient>
   <radialGradient id="glow" cx="18%" cy="0%" r="55%"><stop offset="0" stop-color="#fa5615" stop-opacity="0.16"/><stop offset="1" stop-color="#fa5615" stop-opacity="0"/></radialGradient>
+  <clipPath id="clip"><rect x="0" y="0" width="780" height="324" rx="18"/></clipPath>
 </defs>
-<rect width="820" height="438" rx="22" fill="url(#bg)"/>
-<rect width="820" height="438" rx="22" fill="url(#glow)"/>
+<rect width="820" height="390" rx="22" fill="url(#bg)"/>
+<rect width="820" height="390" rx="22" fill="url(#glow)"/>
 <g transform="translate(20 20)">
-  <rect x="0" y="0" width="780" height="372" rx="18" fill="#14151b" stroke="#2b2d38"/>
-  <clipPath id="clip"><rect x="1" y="1" width="778" height="370" rx="17"/></clipPath>
+  <rect x="0" y="0" width="780" height="324" rx="18" fill="#14151b" stroke="#2b2d38"/>
   <g clip-path="url(#clip)">
-<rect x="0" y="0" width="780" height="46" rx="17" fill="#181a21"/>
-<line x1="0" y1="46.5" x2="780" y2="46.5" stroke="#252833"/>
-<text x="22" y="29" font-size="12.5" font-weight="500" fill="#969ba9">模型  ·  3 个模型</text>
-<g transform="translate(752 23)" fill="none" stroke="#969ba9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"><path d="M5.6 -0.6 A5.9 5.9 0 1 1 2.4 5.2"/><path d="M5.9 -3.8 L5.7 -0.4 L2.4 -0.7"/></g>
-<rect x="18" y="62" width="744" height="76" rx="12" fill="#1b1d25" stroke="#282a34"/>
-<text x="32" y="88" font-size="14" font-weight="600" fill="#f3f4f6">国产开发</text>
-<g><rect x="101.7" y="74" width="75.7" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="139.5" y="88" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">workbuddy</text></g>
-<g><rect x="183.4" y="74" width="105.6" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="236.2" y="88" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">上下文 1,048,576</text></g>
-<g><rect x="295" y="74" width="107" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="348.5" y="88" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">最大输出 128,000</text></g>
-<g><rect x="408" y="74" width="122.6" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="469.3" y="88" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">推理 · 工具 · 图片</text></g>
-<text x="32" y="107" font-size="12.5" fill="#9aa0ad">group/china</text>
-<text x="32" y="124" font-size="12.5" fill="#9aa0ad">输入 文本/图片 · 输出 文本</text>
-<rect x="18" y="148" width="744" height="76" rx="12" fill="#1b1d25" stroke="#282a34"/>
-<text x="32" y="174" font-size="14" font-weight="600" fill="#f3f4f6">M4</text>
-<g><rect x="63.6" y="160" width="75.7" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="101.5" y="174" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">workbuddy</text></g>
-<g><rect x="145.3" y="160" width="95.5" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="193.1" y="174" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">上下文 262,144</text></g>
-<g><rect x="246.8" y="160" width="103.3" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="298.5" y="174" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">最大输出 32,768</text></g>
-<g><rect x="356.2" y="160" width="38" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="375.2" y="174" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">工具</text></g>
-<text x="32" y="193" font-size="12.5" fill="#9aa0ad">group/chat</text>
-<text x="32" y="210" font-size="12.5" fill="#9aa0ad">输入 文本 · 输出 文本</text>
-<rect x="18" y="234" width="744" height="76" rx="12" fill="#1b1d25" stroke="#282a34"/>
-<text x="32" y="260" font-size="14" font-weight="600" fill="#f3f4f6">K3</text>
-<g><rect x="61.6" y="246" width="47.2" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="85.2" y="260" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">codex</text></g>
-<g><rect x="114.8" y="246" width="92.7" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="161.2" y="260" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">上下文 131,072</text></g>
-<g><rect x="213.5" y="246" width="100.6" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="263.8" y="260" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">最大输出 16,384</text></g>
-<g><rect x="320.1" y="246" width="80.3" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="360.3" y="260" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">推理 · 音频</text></g>
-<text x="32" y="279" font-size="12.5" fill="#9aa0ad">group/fast</text>
-<text x="32" y="296" font-size="12.5" fill="#9aa0ad">输入 文本/音频 · 输出 文本</text>
-<rect x="18" y="326" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="30" y="345.5" font-size="12.5" font-weight="500" fill="#cdd1da">额度</text>
-<rect x="75" y="326" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="87" y="345.5" font-size="12.5" font-weight="500" fill="#cdd1da">用量</text>
-<rect x="132" y="326" width="63.8" height="30" rx="9" fill="#241912" stroke="#7a3a1d" opacity="1"/>
-<text x="145" y="345.5" font-size="12.5" font-weight="700" fill="#ffb586">✓</text>
-<text x="159" y="345.5" font-size="12.5" font-weight="600" fill="#ffb586">模型</text>
-<rect x="203.8" y="326" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="215.8" y="345.5" font-size="12.5" font-weight="500" fill="#cdd1da">资源库</text>
-<rect x="273.3" y="326" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="285.3" y="345.5" font-size="12.5" font-weight="500" fill="#cdd1da">记忆</text>
+<rect x="0" y="0" width="780" height="38" fill="#181a21"/>
+<line x1="0" y1="38" x2="780" y2="38" stroke="#252833"/>
+<text x="22" y="24" font-size="12.5" font-weight="500" fill="#969ba9">模型  ·  3 个模型</text>
+<g transform="translate(754 19)" fill="none" stroke="#969ba9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"><path d="M5.6 -0.6 A5.9 5.9 0 1 1 2.4 5.2"/><path d="M5.9 -3.8 L5.7 -0.4 L2.4 -0.7"/></g>
+<text x="14" y="63" font-size="14" font-weight="600" fill="#f3f4f6">国产开发</text>
+<g><rect x="81.7" y="49" width="75.7" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="119.5" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">workbuddy</text></g>
+<g><rect x="163.4" y="49" width="105.6" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="216.2" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">上下文 1,048,576</text></g>
+<g><rect x="275" y="49" width="107" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="328.5" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">最大输出 128,000</text></g>
+<g><rect x="388" y="49" width="122.6" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="449.3" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">推理 · 工具 · 图片</text></g>
+<text x="14" y="81" font-size="12.5" fill="#9aa0ad">group/china</text>
+<text x="14" y="99" font-size="12.5" fill="#9aa0ad">输入 文本/图片 · 输出 文本</text>
+<line x1="14" y1="114" x2="766" y2="114" stroke="#2b2d38"/>
+<text x="14" y="139" font-size="14" font-weight="600" fill="#f3f4f6">M4</text>
+<g><rect x="43.6" y="125" width="75.7" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="81.5" y="139" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">workbuddy</text></g>
+<g><rect x="125.3" y="125" width="95.5" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="173.1" y="139" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">上下文 262,144</text></g>
+<g><rect x="226.8" y="125" width="103.3" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="278.5" y="139" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">最大输出 32,768</text></g>
+<g><rect x="336.2" y="125" width="38" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="355.2" y="139" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">工具</text></g>
+<text x="14" y="157" font-size="12.5" fill="#9aa0ad">group/chat</text>
+<text x="14" y="175" font-size="12.5" fill="#9aa0ad">输入 文本 · 输出 文本</text>
+<line x1="14" y1="190" x2="766" y2="190" stroke="#2b2d38"/>
+<text x="14" y="215" font-size="14" font-weight="600" fill="#f3f4f6">K3</text>
+<g><rect x="41.6" y="201" width="47.2" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="65.2" y="215" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">codex</text></g>
+<g><rect x="94.8" y="201" width="92.7" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="141.2" y="215" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">上下文 131,072</text></g>
+<g><rect x="193.5" y="201" width="100.6" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="243.8" y="215" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">最大输出 16,384</text></g>
+<g><rect x="300.1" y="201" width="80.3" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="340.3" y="215" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">推理 · 音频</text></g>
+<text x="14" y="233" font-size="12.5" fill="#9aa0ad">group/fast</text>
+<text x="14" y="251" font-size="12.5" fill="#9aa0ad">输入 文本/音频 · 输出 文本</text>
+<line x1="14" y1="266" x2="766" y2="266" stroke="#2b2d38"/>
+<rect x="14" y="278" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="26" y="297.5" font-size="12.5" font-weight="500" fill="#cdd1da">额度</text>
+<rect x="71" y="278" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="83" y="297.5" font-size="12.5" font-weight="500" fill="#cdd1da">用量</text>
+<rect x="128" y="278" width="63.8" height="30" rx="9" fill="#241912" stroke="#7a3a1d" opacity="1"/>
+<text x="141" y="297.5" font-size="12.5" font-weight="700" fill="#ffb586">✓</text>
+<text x="155" y="297.5" font-size="12.5" font-weight="600" fill="#ffb586">模型</text>
+<rect x="199.8" y="278" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="211.8" y="297.5" font-size="12.5" font-weight="500" fill="#cdd1da">资源库</text>
+<rect x="269.3" y="278" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="281.3" y="297.5" font-size="12.5" font-weight="500" fill="#cdd1da">记忆</text>
   </g>
 </g>
-<text x="790" y="422" text-anchor="end" font-size="11" fill="#6f7482">界面预览 · 示例数据</text>
+<text x="790" y="374" text-anchor="end" font-size="11" fill="#6f7482">界面示意 · 示例数据（Kettu 原生列表）</text>
 </svg>

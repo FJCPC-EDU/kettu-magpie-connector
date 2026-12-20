@@ -1,52 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="820" height="426" viewBox="0 0 820 426" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="282" viewBox="0 0 820 282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
 <defs>
   <radialGradient id="bg" cx="50%" cy="-10%" r="120%"><stop offset="0" stop-color="#1d1f2a"/><stop offset="0.55" stop-color="#12131a"/><stop offset="1" stop-color="#0b0c10"/></radialGradient>
   <radialGradient id="glow" cx="18%" cy="0%" r="55%"><stop offset="0" stop-color="#fa5615" stop-opacity="0.16"/><stop offset="1" stop-color="#fa5615" stop-opacity="0"/></radialGradient>
+  <clipPath id="clip"><rect x="0" y="0" width="780" height="216" rx="18"/></clipPath>
 </defs>
-<rect width="820" height="426" rx="22" fill="url(#bg)"/>
-<rect width="820" height="426" rx="22" fill="url(#glow)"/>
+<rect width="820" height="282" rx="22" fill="url(#bg)"/>
+<rect width="820" height="282" rx="22" fill="url(#glow)"/>
 <g transform="translate(20 20)">
-  <rect x="0" y="0" width="780" height="360" rx="18" fill="#14151b" stroke="#2b2d38"/>
-  <clipPath id="clip"><rect x="1" y="1" width="778" height="358" rx="17"/></clipPath>
+  <rect x="0" y="0" width="780" height="216" rx="18" fill="#14151b" stroke="#2b2d38"/>
   <g clip-path="url(#clip)">
-<rect x="0" y="0" width="780" height="46" rx="17" fill="#181a21"/>
-<line x1="0" y1="46.5" x2="780" y2="46.5" stroke="#252833"/>
-<text x="22" y="29" font-size="12.5" font-weight="500" fill="#969ba9">记忆  ·  1-3 / 3 条  ·  第 1/1 页</text>
-<g transform="translate(752 23)" fill="none" stroke="#969ba9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"><path d="M5.6 -0.6 A5.9 5.9 0 1 1 2.4 5.2"/><path d="M5.9 -3.8 L5.7 -0.4 L2.4 -0.7"/></g>
-<rect x="18" y="62" width="744" height="72" rx="12" fill="#1b1d25" stroke="#282a34"/>
-<text x="32" y="88" font-size="14" font-weight="600" fill="#f3f4f6">Use the Gateway key only; never store it in files.</text>
-<g><rect x="429.9" y="74" width="90.4" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="475.1" y="88" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">rule · global</text></g>
-<rect x="657" y="97" width="91" height="24" rx="8" fill="#1f2129" stroke="#363947"/>
-<text x="702.5" y="113" text-anchor="middle" font-size="11.5" font-weight="500" fill="#cdd1da">查看完整记忆</text>
-<text x="748" y="87" text-anchor="end" font-size="11" fill="#8a90a0">12-20 11:07</text>
-<rect x="18" y="144" width="744" height="72" rx="12" fill="#1b1d25" stroke="#282a34"/>
-<text x="32" y="170" font-size="14" font-weight="600" fill="#f3f4f6">The team ships on Fridays.</text>
-<g><rect x="249.9" y="156" width="105.2" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="302.5" y="170" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">fact · project</text></g>
-<rect x="657" y="179" width="91" height="24" rx="8" fill="#1f2129" stroke="#363947"/>
-<text x="702.5" y="195" text-anchor="middle" font-size="11.5" font-weight="500" fill="#cdd1da">查看完整记忆</text>
-<text x="748" y="169" text-anchor="end" font-size="11" fill="#8a90a0">12-20 04:07</text>
-<rect x="18" y="226" width="744" height="72" rx="12" fill="#1b1d25" stroke="#282a34"/>
-<text x="32" y="252" font-size="14" font-weight="600" fill="#f3f4f6">Prefer short status lines in the panel.</text>
-<g><rect x="343.1" y="238" width="131.8" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="409" y="252" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">preference · global</text></g>
-<rect x="657" y="261" width="91" height="24" rx="8" fill="#1f2129" stroke="#363947"/>
-<text x="702.5" y="277" text-anchor="middle" font-size="11.5" font-weight="500" fill="#cdd1da">查看完整记忆</text>
-<text x="748" y="251" text-anchor="end" font-size="11" fill="#8a90a0">12-18 19:12</text>
-<rect x="18" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="30" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">额度</text>
-<rect x="75" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="87" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">用量</text>
-<rect x="132" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="144" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">模型</text>
-<rect x="189" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="201" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">资源库</text>
-<rect x="258.5" y="314" width="63.8" height="30" rx="9" fill="#241912" stroke="#7a3a1d" opacity="1"/>
-<text x="271.5" y="333.5" font-size="12.5" font-weight="700" fill="#ffb586">✓</text>
-<text x="285.5" y="333.5" font-size="12.5" font-weight="600" fill="#ffb586">记忆</text>
-<rect x="330.3" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="0.55"/>
-<text x="342.3" y="333.5" font-size="12.5" font-weight="500" fill="#666b78">上一页</text>
-<rect x="399.8" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="0.55"/>
-<text x="411.8" y="333.5" font-size="12.5" font-weight="500" fill="#666b78">下一页</text>
+<rect x="0" y="0" width="780" height="38" fill="#181a21"/>
+<line x1="0" y1="38" x2="780" y2="38" stroke="#252833"/>
+<text x="22" y="24" font-size="12.5" font-weight="500" fill="#969ba9">记忆  ·  1-3 / 3 条  ·  第 1/1 页</text>
+<g transform="translate(754 19)" fill="none" stroke="#969ba9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"><path d="M5.6 -0.6 A5.9 5.9 0 1 1 2.4 5.2"/><path d="M5.9 -3.8 L5.7 -0.4 L2.4 -0.7"/></g>
+<text x="14" y="63" font-size="14" font-weight="600" fill="#f3f4f6">Use the Gateway key only; never store it in files.</text>
+<g><rect x="409.9" y="49" width="90.4" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="455.1" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">rule · global</text></g>
+<text x="766" y="62" text-anchor="end" font-size="11" fill="#8a90a0">12-20 11:07</text>
+<line x1="14" y1="78" x2="766" y2="78" stroke="#2b2d38"/>
+<text x="14" y="103" font-size="14" font-weight="600" fill="#f3f4f6">The team ships on Fridays.</text>
+<g><rect x="229.9" y="89" width="105.2" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="282.5" y="103" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">fact · project</text></g>
+<text x="766" y="102" text-anchor="end" font-size="11" fill="#8a90a0">12-20 04:07</text>
+<line x1="14" y1="118" x2="766" y2="118" stroke="#2b2d38"/>
+<text x="14" y="143" font-size="14" font-weight="600" fill="#f3f4f6">Prefer short status lines in the panel.</text>
+<g><rect x="323.1" y="129" width="131.8" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="389" y="143" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">preference · global</text></g>
+<text x="766" y="142" text-anchor="end" font-size="11" fill="#8a90a0">12-18 19:12</text>
+<line x1="14" y1="158" x2="766" y2="158" stroke="#2b2d38"/>
+<rect x="14" y="170" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="26" y="189.5" font-size="12.5" font-weight="500" fill="#cdd1da">额度</text>
+<rect x="71" y="170" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="83" y="189.5" font-size="12.5" font-weight="500" fill="#cdd1da">用量</text>
+<rect x="128" y="170" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="140" y="189.5" font-size="12.5" font-weight="500" fill="#cdd1da">模型</text>
+<rect x="185" y="170" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="197" y="189.5" font-size="12.5" font-weight="500" fill="#cdd1da">资源库</text>
+<rect x="254.5" y="170" width="63.8" height="30" rx="9" fill="#241912" stroke="#7a3a1d" opacity="1"/>
+<text x="267.5" y="189.5" font-size="12.5" font-weight="700" fill="#ffb586">✓</text>
+<text x="281.5" y="189.5" font-size="12.5" font-weight="600" fill="#ffb586">记忆</text>
+<rect x="326.3" y="170" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="0.55"/>
+<text x="338.3" y="189.5" font-size="12.5" font-weight="500" fill="#666b78">上一页</text>
+<rect x="395.8" y="170" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="0.55"/>
+<text x="407.8" y="189.5" font-size="12.5" font-weight="500" fill="#666b78">下一页</text>
   </g>
 </g>
-<text x="790" y="410" text-anchor="end" font-size="11" fill="#6f7482">界面预览 · 示例数据</text>
+<text x="790" y="266" text-anchor="end" font-size="11" fill="#6f7482">界面示意 · 示例数据（Kettu 原生列表）</text>
 </svg>
