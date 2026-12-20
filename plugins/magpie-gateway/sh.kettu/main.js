@@ -1090,8 +1090,8 @@ function createPluginApi(options = {}) {
       const [quotas, models, usage] = await Promise.all([listQuotas({ fresh: true, timeoutMs: 10000 }), listModels({ timeoutMs: 10000 }), getUsage({ fresh: true, timeoutMs: 10000 })]);
       const failed = [quotas, models, usage].filter((item) => item.code).length;
       const parts = failed
-        ? [`Magpie · ${failed} 项读取失败`]
-        : ["Magpie", `${models.models.length} 个模型`, `${quotas.entries.length} 个账号额度`, `今日 ${fmtInt(usage.usage.calls)} 次调用`];
+        ? [`${failed} 项读取失败`]
+        : [`${models.models.length} 个模型`, `${quotas.entries.length} 个账号额度`, `今日 ${fmtInt(usage.usage.calls)} 次调用`];
       if (!usage.code) parts.push(`今日花费 $${usage.usage.cost.toFixed(2)}`);
       const scope = [cutText(parts.join(" · "), VIEW_LIMITS.scopePart)];
       const panel = activeModule === "quotas" ? quotaModuleView(quotas) : await dashboardView(params);
