@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.15 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.16 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -308,6 +308,7 @@ test("V-006c usage metrics are native rounded tags with actual units", async () 
   } });
   await api.viewAction("dashboard", "module-usage");
   const data = await api.viewData("dashboard");
+  assert.deepEqual(data.scope, ["今日 · 1 次调用", "$0.00", "1.0k 输入 / 200 输出 / 300 缓存"]);
   const summary = data.rows.find((row) => row.id === "usage-summary");
   assert.deepEqual(summary.badges, [
     { text: "金额 $0.00", tone: "info" },

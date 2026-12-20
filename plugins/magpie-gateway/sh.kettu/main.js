@@ -973,7 +973,7 @@ function createPluginApi(options = {}) {
         { text: cutText(`输入 ${fmtCompact(usage.input)} · 输出 ${fmtCompact(usage.output)} · 缓存 ${fmtCompact(usage.cache_read + usage.cache_write)}`, VIEW_LIMITS.badgeText), tone: "info" }
       ]
     };
-    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(`$${usage.cost.toFixed(2)}`, VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出`, VIEW_LIMITS.scopePart)];
+    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(`$${usage.cost.toFixed(2)}`, VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出 / ${fmtCompact(usage.cache_read + usage.cache_write)} 缓存`, VIEW_LIMITS.scopePart)];
     return {
       rows: [usageSummaryRow, ...rows].slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions(),
       empty: { title: "今天还没有用量", description: "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。" }

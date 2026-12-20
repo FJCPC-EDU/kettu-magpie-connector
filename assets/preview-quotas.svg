@@ -18,8 +18,8 @@
 <text x="14" y="103" font-size="14" font-weight="600" fill="#f3f4f6">ChatGPT</text>
 <g><rect x="86.3" y="89" width="152.1" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="162.3" y="103" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">5h 31% · 2小时5分后重置</text></g>
 <g><rect x="244.4" y="89" width="147" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="317.9" y="103" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">7d 85% · 123小时后重置</text></g>
-<text x="14" y="121" font-size="12.5" fill="#9aa0ad">5h 剩余 31% · 重置 12-20 22:01 · 距 2小时5分</text>
-<text x="14" y="139" font-size="12.5" fill="#9aa0ad">7d 剩余 85% · 重置 12-25 22:56 · 距 123小时</text>
+<text x="14" y="121" font-size="12.5" fill="#9aa0ad">5h 剩余 31% · 重置 12-20 22:58 · 距 2小时5分</text>
+<text x="14" y="139" font-size="12.5" fill="#9aa0ad">7d 剩余 85% · 重置 12-25 23:53 · 距 123小时</text>
 <line x1="14" y1="154" x2="766" y2="154" stroke="#2b2d38"/>
 <text x="14" y="179" font-size="14" font-weight="600" fill="#f3f4f6">WorkBuddy</text>
 <g><rect x="101.6" y="165" width="77.6" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="140.4" y="179" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">剩余 70.81%</text></g>
