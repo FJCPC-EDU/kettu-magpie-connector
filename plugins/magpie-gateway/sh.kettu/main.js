@@ -989,12 +989,14 @@ function createPluginApi(options = {}) {
     if (currencyMode === "cny") return `¥${Number(value * (rate || FX_FALLBACK)).toFixed(2)}`;
     return `$${Number(value).toFixed(2)}`;
   }
-  /** @param {string} module @param {{ page?: number, hasNext?: boolean }} [paging] */
-  function dashboardActions(module = activeModule, paging) {
+  /** @param {string} module @param {{ page?: number, hasNext?: boolean }} [paging] @param {Result[]} [extra] */
+  function dashboardActions(module = activeModule, paging, extra = []) {
     /** @type {Result[]} */ const actions = MODULES.map(item => ({
       id: `module-${item.id}`, label: item.label,
       icon: item.id === module ? "check" : item.icon, primary: false
     }));
+    // Find buttons sit before the pager so previous/next stay at the end of the footer.
+    actions.push(...extra);
     if (paging && module !== "quotas") {
       actions.push({ id: `${module}-prev`, label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 });
       actions.push({ id: `${module}-next`, label: "下一页", disabled: paging.hasNext !== true });
@@ -1288,7 +1290,18 @@ function createPluginApi(options = {}) {
     const result = await listResources();
     if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
     const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
-    const resources = allResources.filter((/** @type {Result} */ resource) => textMatches(query, resource.name, resource.description, resource.transport, resource.address, resource.command));
+    /** @type {Map<string, string[]>} */ const matchedTools = new Map();
+    if (query) {
+      const tools = await mcpTools();
+      const toolList = tools.code || !object(tools.tools) ? null : tools.tools;
+      for (const resource of allResources) {
+        const list = toolList && Array.isArray(toolList[resource.name]) ? toolList[resource.name] : [];
+        const names = list.filter((/** @type {Result} */ tool) => object(tool) && textMatches(query, tool.name)).map((/** @type {Result} */ tool) => str(tool.name)).filter(Boolean);
+        if (names.length) matchedTools.set(str(resource.name), [...new Set(names)]);
+      }
+    }
+    // The MCP module lists servers, but Find matches tool names only, never a server's name or description.
+    const resources = query ? allResources.filter((/** @type {Result} */ resource) => matchedTools.has(str(resource.name))) : allResources;
     const page = pageInfo("mcp", resources.length);
     const pageResources = resources.slice(page.start, page.end);
     const calls = await mcpCallCounts(pageResources.map((/** @type {Result} */ resource) => str(resource.name)));
@@ -1298,6 +1311,10 @@ function createPluginApi(options = {}) {
       if (resource.transport) badges.push({ text: str(resource.transport).toUpperCase(), tone: "success" });
       if (typeof todayCalls[resource.name] === "number") badges.push({ text: `今日调用 ${fmtInt(todayCalls[resource.name] || 0)}`, tone: "neutral" });
       const lines = [];
+      if (query) {
+        const names = matchedTools.get(str(resource.name)) || [];
+        if (names.length) lines.push(`匹配工具：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个` : ""}`);
+      }
       if (resource.description) lines.push(str(resource.description));
       if (typeof resource.toolCount === "number") lines.push(`工具：${resource.toolCount} 个`);
       if (resource.address) lines.push(`地址：${resource.address}`);
@@ -1320,11 +1337,11 @@ function createPluginApi(options = {}) {
     if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
     return {
       scope,
-      rows, actions: [...dashboardActions("mcp", page.paging), ...filterActions],
+      rows, actions: dashboardActions("mcp", page.paging, filterActions),
       empty: allResources.length === 0
         ? { title: "没有 MCP", description: "Magpie MCP Hub 里还没有 MCP 服务。" }
         : query && resources.length === 0
-          ? { title: "没有匹配的 MCP", description: cutText(`没有名称或介绍包含“${query}”的 MCP 服务。`, VIEW_LIMITS.emptyDescription) }
+          ? { title: "没有匹配的 MCP", description: cutText(`没有工具名包含“${query}”的 MCP 服务。`, VIEW_LIMITS.emptyDescription) }
           : undefined
     };
   }
@@ -1361,7 +1378,7 @@ function createPluginApi(options = {}) {
     if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
     return {
       scope,
-      rows, actions: [...dashboardActions("skill", page.paging), ...filterActions],
+      rows, actions: dashboardActions("skill", page.paging, filterActions),
       empty: allSkills.length === 0
         ? { title: "没有 Skill", description: "Magpie Library 里还没有 Skill。" }
         : query && skills.length === 0
@@ -1396,9 +1413,9 @@ function createPluginApi(options = {}) {
     return {
       scope: ["MCP", "查找"],
       fields: [{
-        key: "query", type: "text", label: "关键词",
-        description: "按 MCP 名称、介绍、传输方式或命令查找",
-        placeholder: "输入关键词，例如 github 或 browser",
+        key: "query", type: "text", label: "工具名",
+        description: "按 MCP 工具名查找（不按 MCP 服务名）",
+        placeholder: "输入工具名，例如 get_file_contents 或 memory_search",
         value: query, maxLength: 100
       }],
       submit: { id: "mcp-filter-apply", label: "查找", icon: "search", primary: true },
@@ -1529,7 +1546,7 @@ function createPluginApi(options = {}) {
       const scope = ["记忆", cutText(`${page.range} / ${total} 条`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
       if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
       return {
-        scope, rows, actions: [...dashboardActions("memory", page.paging), ...filterActions],
+        scope, rows, actions: dashboardActions("memory", page.paging, filterActions),
         empty: allEntries.length === 0
           ? { title: "没有记忆", description: "Magpie 里还没有有效的记忆。" }
           : query && total === 0

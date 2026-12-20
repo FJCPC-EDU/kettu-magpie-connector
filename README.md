@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.0"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
@@ -62,7 +62,7 @@
 | **额度** | 按供应商汇总总积分或余额，显示剩余 / 已用百分比和重置倒计时；ChatGPT 等多窗口订阅保留 5h、7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。 |
 | **模型** | 网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。 |
 | **Skill** | 按来源（仓库）收纳 Magpie Library 里的 Skill：先列出每个来源及 Skill 数量（每页 10 个来源）；底部“查找 Skill”打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 `SKILL.md` 原文。 |
-| **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；底部“查找 MCP”可按关键词查找。 |
+| **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；底部“查找 MCP”按 **MCP 工具名**查找（不按服务名）。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 / Bot）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；底部“查找记忆”可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
 
@@ -109,7 +109,7 @@
 
 ## 隐私与安全
 
-- 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach` 与 `sessions.content` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach` 与 `sessions.content` 只用于 `session.beforeSend` 钩子匹配“用 Magpie 的技能 …”触发词并把该技能的 `SKILL.md` 附加到消息，消息原文不会保存或发往别处，只有技能名发给已配置的网关。
+- 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach` 与 `sessions.content` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach` 与 `sessions.content` 只用于 `session.beforeSend` 钩子查找消息里的 Magpie 与技能名，并把匹配技能的 `SKILL.md` 附加到消息；消息原文不会保存或发往别处，只有匹配到的技能名发给已配置的网关。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
 - 面板所有视图只发只读请求；`invoke_model` 是唯一会消耗额度的工具。插件不改网关设置。当你把 Magpie 记忆选为 Kettu 记忆后端后，Kettu 自己的记忆工具（`remember`、`update_memory`、`forget_memory` 等）会通过插件读写 Magpie 共享记忆。
 - 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。
@@ -136,7 +136,7 @@
 | `status` | list | 插件页 | 顶栏显示今日概览，直接显示额度面板（可切换模块） |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill-search` | form | 二级 | 输入关键词查找 Skill（文本输入框 + 查找提交），可查找全部来源或单个来源 |
-| `mcp-search` | form | 二级 | 输入关键词查找 MCP（文本输入框 + 查找提交） |
+| `mcp-search` | form | 二级 | 输入 MCP 工具名查找包含该工具的 MCP 服务（文本输入框 + 查找提交） |
 | `memory-search` | form | 二级 | 输入关键词查找记忆（文本输入框 + 查找提交） |
 | `skill-group` | list | 二级 | 某个来源下的 Skill 列表，每页 10 条，可翻页 |
 | `skill` | detail | 二级 | `SKILL.md` 原文，只读显示 |
@@ -151,6 +151,7 @@
 - Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。
 - 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 400 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16 KB、合计 32 KB，插件最多识别 5 个并列技能。
+- 所有模块的“查找”按钮排在“上一页 / 下一页”之前，上下页固定在 footer 动作列表末尾；Kettu 的 footer 自动换行，但插件动作没有强制换行字段，不能保证上下页总在新的一行。
 - 面板刷新由 Kettu 控制：当前插件视图接口没有定时自动刷新，点击右上角刷新、切换模块或插件设置变更后会重新读取。
 - Kettu Tier 2 插件不能在运行时注册 MCP 服务器。要在 Kettu 里直接使用 Magpie 的 MCP 工具，请在 Kettu 的 MCP 库手动添加一个 Streamable HTTP 服务器：URL 填 `http://<网关地址>/mcp/magpie/hub`，请求头填 `Authorization: Bearer <网关密钥>`。
 

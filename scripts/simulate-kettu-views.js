@@ -127,7 +127,7 @@ function answer(name, payload) {
   const mcpFormProblem = validateView("form", mcpForm, ids);
   console.log("mcp find form:", mcpFormProblem ? `FAILED ${mcpFormProblem}` : `ok (${mcpForm.fields.length} field)`);
   if (mcpFormProblem) fail("mcp-search", mcpFormProblem);
-  const mcpApplied = await answer("view.action", { view: "mcp-search", action: "mcp-filter-apply", params: {}, values: { query: "github" } });
+  const mcpApplied = await answer("view.action", { view: "mcp-search", action: "mcp-filter-apply", params: {}, values: { query: "memory_search" } });
   if (!mcpApplied || !mcpApplied.open || mcpApplied.open.view !== "dashboard") fail("mcp-search/apply", JSON.stringify(mcpApplied));
   else {
     const mcpView = await answer("view.data", { view: "dashboard", params: mcpApplied.open.params || {} });

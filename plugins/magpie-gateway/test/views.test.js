@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.18.0 dashboard: every declared view is answered by the
+// Contract tests for the 0.18.1 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -545,6 +545,7 @@ test("V-025 Skill find opens a form with a text input and filters sources and sk
   assert.deepEqual(unfiltered.rows.map((row) => row.title), ["cursor/plugins", "magpie-community/plugins"]);
   assert.equal(unfiltered.actions.some((action) => action.id === "skill-filter" && action.label === "查找 Skill" && action.open.view === "skill-search"), true);
   assert.equal(unfiltered.actions.some((action) => action.label.includes("筛选")), false, "the UI says 查找, not 筛选");
+  assert.ok(unfiltered.actions.findIndex((action) => action.id === "skill-filter") < unfiltered.actions.findIndex((action) => action.id === "skill-prev"), "find comes before previous/next");
   const form = await api.viewData("skill-search", {});
   assert.equal(validateView("form", form, IDS), null);
   assert.equal(form.fields.length, 1);
@@ -594,20 +595,24 @@ test("V-027 MCP and memory modules also have a Find button and text input form",
   await api.viewAction("dashboard", "module-mcp");
   const mcpList = await api.viewData("dashboard");
   assert.equal(mcpList.actions.some((action) => action.id === "mcp-filter" && action.label === "查找 MCP" && action.open.view === "mcp-search"), true);
+  assert.ok(mcpList.actions.findIndex((action) => action.id === "mcp-filter") < mcpList.actions.findIndex((action) => action.id === "mcp-prev"), "find comes before previous/next");
   const mcpForm = await api.viewData("mcp-search", {});
   assert.equal(validateView("form", mcpForm, IDS), null);
   assert.equal(mcpForm.fields[0].key, "query");
   assert.equal(mcpForm.fields[0].type, "text");
+  assert.equal(mcpForm.fields[0].label, "工具名");
+  assert.match(mcpForm.fields[0].description, /工具名/);
   assert.equal(mcpForm.submit.id, "mcp-filter-apply");
   assert.equal(mcpForm.submit.label, "查找");
   assert.equal(mcpForm.scope[1], "查找");
-  const mcpApplied = await api.viewAction("mcp-search", "mcp-filter-apply", { values: { query: "github" }, params: {} });
+  const mcpApplied = await api.viewAction("mcp-search", "mcp-filter-apply", { values: { query: "memory_search" }, params: {} });
   assert.equal(validateActionResult(mcpApplied, IDS), null);
-  assert.deepEqual(mcpApplied, { open: { view: "dashboard", params: { mcpQuery: "github" } } });
-  const mcpFound = await api.viewData("dashboard", { mcpQuery: "github" });
+  assert.deepEqual(mcpApplied, { open: { view: "dashboard", params: { mcpQuery: "memory_search" } } });
+  const mcpFound = await api.viewData("dashboard", { mcpQuery: "memory_search" });
   assert.equal(validateView("list", mcpFound, IDS), null);
-  assert.deepEqual(mcpFound.rows.map((row) => row.id), ["mcp:github"]);
-  assert.deepEqual(mcpFound.scope, ["MCP", "1-1 / 1 个 MCP", "第 1/1 页", "查找：github"]);
+  assert.deepEqual(mcpFound.rows.map((row) => row.id), ["mcp:magpie-memory"], "MCP find matches tool names, not server names");
+  assert.match(mcpFound.rows[0].subtitle, /匹配工具：magpie-memory__memory_search/);
+  assert.deepEqual(mcpFound.scope, ["MCP", "1-1 / 1 个 MCP", "第 1/1 页", "查找：memory_search"]);
   assert.equal(mcpFound.actions.find((action) => action.id === "mcp-filter-clear").label, "清除查找");
   const mcpNone = await api.viewData("dashboard", { mcpQuery: "zzz-nothing" });
   assert.equal(validateView("list", mcpNone, IDS), null);
@@ -618,6 +623,7 @@ test("V-027 MCP and memory modules also have a Find button and text input form",
   await api.viewAction("dashboard", "module-memory");
   const memoryList = await api.viewData("dashboard");
   assert.equal(memoryList.actions.some((action) => action.id === "memory-filter" && action.label === "查找记忆" && action.open.view === "memory-search"), true);
+  assert.ok(memoryList.actions.findIndex((action) => action.id === "memory-filter") < memoryList.actions.findIndex((action) => action.id === "memory-prev"), "find comes before previous/next");
   const memoryForm = await api.viewData("memory-search", {});
   assert.equal(validateView("form", memoryForm, IDS), null);
   assert.equal(memoryForm.fields[0].key, "query");

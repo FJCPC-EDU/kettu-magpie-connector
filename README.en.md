@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.0"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
@@ -62,7 +62,7 @@ Model selection and injection are handled by Kettu's built-in Magpie provider pr
 | **Quotas** | Per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh. |
 | **Models** | The gateway's current model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF). |
 | **Skill** | Skills from Magpie's Library grouped by source: sources come first with their Skill counts (10 sources per page); the bottom **Find Skill** button opens a form with a text input to find all sources or one source by name, description or source; open a source to list its Skills (10 per page) and read `SKILL.md`. |
-| **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a bottom **Find MCP** button. |
+| **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a bottom **Find MCP** button that searches **tool names**, not server names. |
 | **Memory** | The gateway's active memories with the short reason as the title, the detailed text as the small line below, and badges after the title for the Chinese kind (for example 事实), layer (global/project/Bot) and Magpie tags (reserved tags hidden), without Magpie's scope; 10 per page with previous/next paging and a bottom **Find Memory** button. The plugin also works as Kettu's memory backend (see below). |
 | **Usage** | Today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
 
@@ -109,7 +109,7 @@ The plugin only sends these requests to the gateway origin you entered:
 
 ## Privacy & security
 
-- The plugin declares `tools`, `network.custom`, `network:open.er-api.com`, `prompt.attach` and `sessions.content`: gateway requests only go to the exact gateway origin you enter (redirects are rejected and text bodies are capped at 256 KiB); only when CNY display is chosen does it fetch the USD→CNY rate from `open.er-api.com` (no key is sent), falling back to 7.2 if the lookup fails. `prompt.attach` and `sessions.content` are used only by the `session.beforeSend` hook to match the “用 Magpie 的技能 …” phrase and attach that skill's `SKILL.md`; message text is never stored or sent elsewhere, and only the skill name goes to the configured gateway.
+- The plugin declares `tools`, `network.custom`, `network:open.er-api.com`, `prompt.attach` and `sessions.content`: gateway requests only go to the exact gateway origin you enter (redirects are rejected and text bodies are capped at 256 KiB); only when CNY display is chosen does it fetch the USD→CNY rate from `open.er-api.com` (no key is sent), falling back to 7.2 if the lookup fails. `prompt.attach` and `sessions.content` are used only by the `session.beforeSend` hook to find Magpie mentions and skill names and attach matching `SKILL.md` files; message text is never stored or sent elsewhere, and only matched skill names go to the configured gateway.
 - The gateway key is sent only in the `Authorization` header of requests to that gateway and never appears in views, logs or tool results; `list_quotas` carries no account names.
 - Every panel view is read-only; `invoke_model` is the only tool that spends quota. The plugin never changes gateway settings. Once Magpie Memory is chosen as Kettu's memory backend, Kettu's own memory tools (`remember`, `update_memory`, `forget_memory`, ...) read and write Magpie shared memory through the plugin.
 - The plugin runs in Kettu's QuickJS sandbox: no file access, no shell, no Node modules.
@@ -136,7 +136,7 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 | `status` | list | Plugin page | Top bar with today's overview, showing the quota panel directly (modules switchable) |
 | `quota` | list | Secondary | Per-account totals / balances and windows under a provider |
 | `skill-search` | form | Secondary | Text input and submit to find Skills across all sources or one source |
-| `mcp-search` | form | Secondary | Text input and submit to find MCP servers |
+| `mcp-search` | form | Secondary | Enter an MCP tool name to find servers containing that tool |
 | `memory-search` | form | Secondary | Text input and submit to find memories |
 | `skill-group` | list | Secondary | Skills of one source, 10 per page with previous/next paging |
 | `skill` | detail | Secondary | A Skill's `SKILL.md`, read-only |
@@ -151,6 +151,7 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 - The Kettu memory backend has no Magpie API to read one memory by id: `read_memory` re-checks the layer's first 50 entries first (external edits, archives and removals show at once), then retries with the cached entry's first line and the layer tag; before creating, the plugin checks whether the same text already exists in another layer (cross-layer duplicates return `duplicate`, because Magpie merges by text within Everywhere); clearing Kettu's description does not clear an existing Magpie `why`; memories written by Kettu are kind `fact`; lists without a query are newest-updated-first (pinned memories are not forced ahead), keyword searches keep Magpie's relevance order; deleting an archived memory again returns `deleted: false`; a text read directly from Magpie whose last line ends in a literal ` (why: …)` cannot be told apart from why (Magpie's line format has no escaping; entries written by Kettu are unaffected).
 - MCP details show only the tool list and today's call count, not Magpie's MCP address, transport or sign-in state.
 - The `session.beforeSend` hook has a 500 ms Kettu deadline; the plugin gives `get_skill` 400 ms. When the gateway is unavailable or the skill is unknown, the attachment explains the failure and the message is sent anyway. Kettu attaches at most 5 items per message, 16 KB each and 32 KB total; the plugin recognises up to 5 names joined together.
+- Every module's Find button comes before Previous/Next, which stay last in the footer; Kettu's footer wraps automatically, but plugin actions have no forced line-break field, so the pager cannot be pinned to its own row.
 - Panel refresh is controlled by Kettu: the plugin view API has no timed auto-refresh; data is re-read on the refresh button, on switching modules, or after plugin settings change.
 - Kettu Tier 2 plugins cannot register MCP servers at runtime. To use Magpie's MCP tools directly in Kettu, add a Streamable HTTP server manually in Kettu's MCP library: URL `http://<gateway-origin>/mcp/magpie/hub`, header `Authorization: Bearer <gateway key>`.
 
