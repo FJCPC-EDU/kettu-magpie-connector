@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.10 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.11 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -646,15 +646,15 @@ test("V-019 exact zero and full ratios retain their endpoints and details do not
   assert.equal(validateView("list", data, IDS), null);
 });
 
-test("V-022 the plugin-page status opens the quota panel by default with the overview under the scope", async () => {
+test("V-022 the plugin-page status opens the quota panel with the overview in the top scope", async () => {
   const { api } = makeViewHarness();
   assert.equal(KINDS.status, "list");
   const status = await api.viewData("status");
   assert.equal(validateView("list", status, IDS), null);
-  assert.deepEqual(status.scope, ["全部正常", "http://192.0.2.10:3430"]);
-  assert.equal(status.rows[0].id, "status-summary");
-  assert.equal(status.rows[0].title, "Magpie · 1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日花费 $22.50");
-  assert.equal(status.rows[1].id, "quota-mode");
+  assert.deepEqual(status.scope, ["http://192.0.2.10:3430", "Magpie · 1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日花费 $22.50"]);
+  assert.equal(status.scope.join(" ").includes("全部正常"), false);
+  assert.equal(status.rows[0].id, "quota-mode", "no extra summary row is inserted");
+  assert.equal(status.rows.some((row) => row.id === "status-summary"), false);
   assert.ok(status.rows.some((row) => row.id === "codex"));
   assert.deepEqual(status.actions.map((action) => action.id), ["module-quotas", "module-usage", "module-models", "module-library", "module-memory"]);
   assert.equal(status.actions.some((action) => action.id === "dashboard"), false, "no separate open-panel button remains");
@@ -666,12 +666,11 @@ test("V-022 the plugin-page status opens the quota panel by default with the ove
   const switched = await api.viewAction("status", "module-usage");
   assert.equal(validateActionResult(switched, IDS), null);
   const usage = await api.viewData("status");
-  assert.equal(usage.rows[0].id, "status-summary");
-  assert.equal(usage.rows[1].id, "usage-summary");
-  assert.deepEqual(usage.scope, ["全部正常", "http://192.0.2.10:3430"]);
+  assert.equal(usage.rows[0].id, "usage-summary");
+  assert.deepEqual(usage.scope, ["http://192.0.2.10:3430", "Magpie · 1 个模型 · 5 个账号额度 · 今日 568 次调用 · 今日花费 $22.50"]);
   const { api: partial } = makeViewHarness({ usageData: null });
   const broken = await partial.viewData("status");
   assert.equal(validateView("list", broken, IDS), null);
-  assert.equal(broken.rows[0].title, "Magpie · 1 项读取失败");
-  assert.deepEqual(broken.scope, ["1 项读取失败", "http://192.0.2.10:3430"]);
+  assert.deepEqual(broken.scope, ["http://192.0.2.10:3430", "Magpie · 1 项读取失败"]);
+  assert.equal(broken.rows[0].id, "quota-mode");
 });

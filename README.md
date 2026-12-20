@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.10-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.10"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.11-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.11"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
@@ -81,7 +81,7 @@
   <img src="./assets/preview-usage.svg" width="100%" alt="用量模块：今日调用、金额、积分与 Token 汇总，按模型列出">
 </p>
 
-插件详情页的「状态」直接显示面板（默认额度模块），顶部「全部正常 · 网关地址」下方第一行是今日概览（模型数、账号额度、今日调用次数与今日花费），随后是额度面板内容，底部可以切换模块；不再有单独的打开按钮。面板没有定时自动刷新：Kettu 当前版本没有给插件视图提供自动刷新接口，点击右上角刷新、切换模块，或在插件设置变更后会重新读取网关。
+插件详情页的「状态」直接显示面板（默认额度模块）：顶部一栏是「网关地址 · 今日概览（模型数、账号额度、今日调用次数与今日花费）」，下面就是额度面板内容，底部可以切换模块；不再有单独的打开按钮或额外插入的概览行。面板没有定时自动刷新：Kettu 当前版本没有给插件视图提供自动刷新接口，点击右上角刷新、切换模块，或在插件设置变更后会重新读取网关。
 
 <a id="连接方式"></a>
 
@@ -125,7 +125,7 @@
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
 | `dashboard` | list | 会话右侧面板 | 额度、用量、模型、资源库、记忆五个模块切换 |
-| `status` | list | 插件页 | 「全部正常 · 网关地址」下方一行今日概览，默认显示额度面板（可切换模块） |
+| `status` | list | 插件页 | 顶栏显示网关地址与今日概览，直接显示额度面板（可切换模块） |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill` | detail | 二级 | `SKILL.md` 原文，只读显示 |
 | `resource-detail` | detail | 二级 | MCP 的介绍、今日调用次数和工具清单 |
