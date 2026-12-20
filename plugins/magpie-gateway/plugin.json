@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "magpie-gateway",
-  "version": "0.17.4",
+  "version": "0.17.5",
   "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、资源库、记忆与今日用量。",
   "license": "MIT",
   "keywords": ["magpie", "gateway", "models", "quota", "kettu"],

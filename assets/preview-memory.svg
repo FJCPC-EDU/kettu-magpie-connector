@@ -34,14 +34,14 @@
 <rect x="18" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
 <text x="30" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">额度</text>
 <rect x="75" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="87" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">模型</text>
-<rect x="132" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="144" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">资源库</text>
-<rect x="201.5" y="314" width="63.8" height="30" rx="9" fill="#241912" stroke="#7a3a1d" opacity="1"/>
-<text x="214.5" y="333.5" font-size="12.5" font-weight="700" fill="#ffb586">✓</text>
-<text x="228.5" y="333.5" font-size="12.5" font-weight="600" fill="#ffb586">记忆</text>
-<rect x="273.3" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
-<text x="285.3" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">用量</text>
+<text x="87" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">用量</text>
+<rect x="132" y="314" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="144" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">模型</text>
+<rect x="189" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>
+<text x="201" y="333.5" font-size="12.5" font-weight="500" fill="#cdd1da">资源库</text>
+<rect x="258.5" y="314" width="63.8" height="30" rx="9" fill="#241912" stroke="#7a3a1d" opacity="1"/>
+<text x="271.5" y="333.5" font-size="12.5" font-weight="700" fill="#ffb586">✓</text>
+<text x="285.5" y="333.5" font-size="12.5" font-weight="600" fill="#ffb586">记忆</text>
 <rect x="330.3" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="0.55"/>
 <text x="342.3" y="333.5" font-size="12.5" font-weight="500" fill="#666b78">上一页</text>
 <rect x="399.8" y="314" width="61.5" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="0.55"/>

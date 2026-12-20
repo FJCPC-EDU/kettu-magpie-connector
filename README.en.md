@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.4-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.4"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.5-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.5"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
@@ -125,7 +125,7 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 
 | View | Kind | Where | Content |
 | --- | --- | --- | --- |
-| `dashboard` | list | Session side panel | Quotas, models, Library, memory and usage modules |
+| `dashboard` | list | Session side panel | Quotas, usage, models, Library and memory modules |
 | `status` | actions | Plugin page | One-line overview (models, account quotas, today's calls, today's cost) and an **Open quota panel** button |
 | `quota` | list | Secondary | Per-account totals / balances and windows under a provider |
 | `skill` | detail | Secondary | A Skill's `SKILL.md`, read-only |

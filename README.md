@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.4-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.4"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.5-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.5"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
@@ -125,7 +125,7 @@
 
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
-| `dashboard` | list | 会话右侧面板 | 额度、模型、资源库、记忆、用量五个模块切换 |
+| `dashboard` | list | 会话右侧面板 | 额度、用量、模型、资源库、记忆五个模块切换 |
 | `status` | actions | 插件页 | 一行今日概览（模型、账号额度、今日调用、今日花费）与「打开额度面板」按钮 |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill` | detail | 二级 | `SKILL.md` 原文，只读显示 |

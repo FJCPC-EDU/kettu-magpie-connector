@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.4 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.5 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -170,7 +170,7 @@ test("V-003 the quota dashboard shows readable totals and native tags without fa
   assert.equal(ac.subtitle, undefined);
   assert.equal(ac.end, undefined);
   assert.deepEqual(ac.badges, [{ text: "$745.19", tone: "success" }]);
-  assert.deepEqual(data.actions.map((action) => action.label), ["额度", "模型", "资源库", "记忆", "用量"]);
+  assert.deepEqual(data.actions.map((action) => action.label), ["额度", "用量", "模型", "资源库", "记忆"]);
   assert.equal(data.scope.includes("显示：剩余"), false, "the quota mode is shown only by the fixed top row");
   assert.equal(data.actions.some((action) => /refresh|toggle-quota-mode/.test(action.id)), false);
   assert.equal(JSON.stringify(data).includes("wb-account"), false);

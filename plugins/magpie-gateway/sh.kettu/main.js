@@ -80,10 +80,10 @@ const VIEW_LIMITS = {
 const VIEW_ICONS = ["alert", "bell", "branch", "bug", "calendar", "chart", "check", "clock", "code", "comment", "database", "file", "flag", "folder", "globe", "info", "link", "list", "lock", "mail", "play", "plus", "pull-request", "reload", "rocket", "search", "settings", "sparkles", "star", "tag", "tool", "trash", "user"];
 const MODULES = [
   { id: "quotas", label: "额度", icon: "chart" },
+  { id: "usage", label: "用量", icon: "clock" },
   { id: "models", label: "模型", icon: "code" },
   { id: "library", label: "资源库", icon: "folder" },
-  { id: "memory", label: "记忆", icon: "database" },
-  { id: "usage", label: "用量", icon: "clock" }
+  { id: "memory", label: "记忆", icon: "database" }
 ];
 // Provider logos are intentionally not replaced by unrelated native glyphs.
 // Magpie exposes its configured artwork, but Kettu's list row icon accepts only VIEW_ICONS.
