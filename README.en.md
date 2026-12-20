@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.14-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.14"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.15-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.15"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
@@ -81,7 +81,7 @@ Model selection and injection are handled by Kettu's built-in Magpie provider pr
   <img src="./assets/preview-usage.svg" width="100%" alt="Usage module: today's calls, cost, credits and tokens, per model">
 </p>
 
-The plugin page's **Status** shows the panel directly (quotas module by default): the top bar shows only a one-line today's overview (models, account quotas, today's calls, today's tokens and today's cost), followed by the quota panel rows, with the module buttons at the bottom; there is no separate open button or extra overview row. The panel has no timed auto-refresh: Kettu's plugin view API has no auto-refresh hook, so the gateway is re-read when you press the refresh button at the top right, switch modules, or change the plugin settings.
+The plugin page's **Status** shows the panel directly (quotas module by default): the top bar shows only a one-line today's overview (models, account quotas, today's calls, tokens and cost), followed by the quota panel rows, with the module buttons at the bottom; there is no separate open button or extra overview row. The panel has no timed auto-refresh: Kettu's plugin view API has no auto-refresh hook, so the gateway is re-read when you press the refresh button at the top right, switch modules, or change the plugin settings.
 
 <a id="how-it-connects"></a>
 
