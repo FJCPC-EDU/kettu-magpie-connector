@@ -123,7 +123,7 @@ function answer(name, payload) {
   const shown = JSON.stringify([...listeners.keys()]);
   console.log("listeners:", shown);
   console.log("status.set lines:", statuses.map((line) => JSON.stringify(line)).join(", "));
-  for (const line of statuses) if (typeof line !== "string" || [...line].length > 120) fail("status.set", "line is not at most 120 characters");
+  for (const line of statuses) if (line !== null && (typeof line !== "string" || [...line].length > 120)) fail("status.set", "line is not at most 120 characters");
   if (!statuses.length) fail("status.set", "never called");
 
   const network = calls.filter((call) => call.name === "network.fetch");

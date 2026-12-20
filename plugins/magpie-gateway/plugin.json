@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "magpie-gateway",
-  "version": "0.17.9",
+  "version": "0.17.10",
   "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、资源库、记忆与今日用量. Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会话右侧的插件面板中，以只读方式查看额度、模型、资源库、记忆和今日用量，并把 7 个工具交给智能体调用。额度：按供应商汇总总积分或余额，显示剩余/已用百分比和重置倒计时；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。模型：网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。资源库：Magpie Library 里的 Skill、指令集和 MCP 服务；可以阅读 Skill 的 SKILL.md 原文、查看 MCP 服务的工具清单和今日调用次数。记忆：网关里的有效记忆，可查看正文、类型、范围、更新时间和原因。用量：今天的调用次数、花费、积分与 Token 统计，按模型列出。配置：在插件设置里填写 Magpie 网关地址（例如 http://192.168.1.10:3425）和 Magpie 网关 API 密钥（保存在 Kettu 的系统钥匙串中）。读取资源库需要密钥具备「可写资源库」权限，读取记忆需要「任何电脑可用记忆」权限。工具：list_models、list_quotas、get_usage、list_resources、read_skill、query_memory 与 invoke_model，通过 Kettu 自带的 MCP 服务暴露为 magpie_gateway__<工具名>；只有 invoke_model 会发送对话请求并消耗额度。隐私与安全：插件只声明 tools 和 network.custom 权限，只访问你填写的网关地址，不跟随重定向；密钥只放在 Authorization 请求头里，不出现在界面、日志或工具返回值中；面板视图只发出只读请求；插件在 QuickJS 沙箱中运行，不读取文件、不调用 shell、不使用 Node 模块。",
   "license": "MIT",
   "keywords": ["magpie", "gateway", "models", "quota", "kettu"],
@@ -57,9 +57,9 @@
         },
         {
           "id": "status",
-          "kind": "actions",
+          "kind": "list",
           "title": { "en": "Magpie status", "zh-CN": "Magpie 状态" },
-          "description": { "en": "Connection state and today's overview", "zh-CN": "连接状态与今日概览" },
+          "description": { "en": "Connection state, today's overview and the quota panel (modules switchable)", "zh-CN": "连接状态、今日概览与额度面板（可切换模块）" },
           "icon": "info",
           "page": true
         },

@@ -979,31 +979,30 @@ function createPluginApi(options = {}) {
       empty: { title: "今天还没有用量", description: "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。" }
     };
   }
-  /** @param {string} view @param {Input} params @returns {Promise<Result>} */
-  async function viewData(view, params = {}) {
-    if (view === "dashboard" && activeModule === "quotas") {
-      const result = await listQuotas({ fresh: true });
-      if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
-      const groups = groupQuotas(result.entries);
-      if (!groups.length) return { rows: [], scope: ["额度", "没有额度数据"], actions: dashboardActions(), empty: { title: "没有额度数据", description: "网关没有返回任何供应商额度。" } };
-      const selectedMode = quotaDisplayMode === "used" ? "已用" : "剩余";
-      const nextMode = quotaDisplayMode === "used" ? "剩余" : "已用";
-      const modeRow = {
-        id: "quota-mode", title: "​",
-        badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "info" : "success" }],
-        actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }]
-      };
-      const providerRows = groups.slice(0, VIEW_LIMITS.rows - 1).map((group) => ({
-        id: cutText(group.provider, VIEW_LIMITS.rowId), title: quotaTitle(group), subtitle: quotaSubtitle(group), mono: true,
-        badges: quotaBadges(group), end: quotaEnd(group),
-        actions: [{ id: "open", label: "账号总积分", icon: "info", open: { view: "quota", params: { provider: group.provider } } }]
-      }));
-      return {
-        scope: quotaScope(groups), rows: [modeRow, ...providerRows], actions: dashboardActions()
-      };
-    }
-    if (view === "quota") return quotaDetail(params);
-    if (view === "dashboard" && activeModule === "models") {
+  /** The quota module: the first-row display-mode toggle, then one row per provider.
+   * @param {Result} result @returns {Result} */
+  function quotaModuleView(result) {
+    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+    const groups = groupQuotas(result.entries);
+    if (!groups.length) return { rows: [], scope: ["额度", "没有额度数据"], actions: dashboardActions(), empty: { title: "没有额度数据", description: "网关没有返回任何供应商额度。" } };
+    const selectedMode = quotaDisplayMode === "used" ? "已用" : "剩余";
+    const nextMode = quotaDisplayMode === "used" ? "剩余" : "已用";
+    const modeRow = {
+      id: "quota-mode", title: "​",
+      badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "info" : "success" }],
+      actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }]
+    };
+    const providerRows = groups.slice(0, VIEW_LIMITS.rows - 1).map((group) => ({
+      id: cutText(group.provider, VIEW_LIMITS.rowId), title: quotaTitle(group), subtitle: quotaSubtitle(group), mono: true,
+      badges: quotaBadges(group), end: quotaEnd(group),
+      actions: [{ id: "open", label: "账号总积分", icon: "info", open: { view: "quota", params: { provider: group.provider } } }]
+    }));
+    return { scope: quotaScope(groups), rows: [modeRow, ...providerRows], actions: dashboardActions() };
+  }
+  /** The dashboard module the runtime currently shows. @param {Input} params @returns {Promise<Result>} */
+  async function dashboardView(params = {}) {
+    if (activeModule === "quotas") return quotaModuleView(await listQuotas({ fresh: true }));
+    if (activeModule === "models") {
       const result = await listModels();
       if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
       const rows = result.models.slice(0, VIEW_LIMITS.rows).map((/** @type {Result} */ model) => {
@@ -1022,7 +1021,7 @@ function createPluginApi(options = {}) {
       });
       return { scope: ["模型", cutText(`${result.models.length} 个模型`, VIEW_LIMITS.scopePart)], rows, actions: dashboardActions() };
     }
-    if (view === "dashboard" && activeModule === "library") {
+    if (activeModule === "library") {
       const result = await listResources();
       if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
       /** @type {Record<string, string>} */ const typeLabels = { skill: "Skill", mcp: "MCP", plugin: "插件", instruction: "指令", subagent: "子代理", command: "命令", rule: "规则", hook: "Hook", unknown: "未知" };
@@ -1058,15 +1057,7 @@ function createPluginApi(options = {}) {
       const breakdown = Object.keys(counts).map((type) => `${typeLabels[type] || type} ${counts[type]}`).join(" · ");
       return { scope: ["资源库", cutText(`${result.resources.length} 项资源`, VIEW_LIMITS.scopePart), cutText(breakdown, VIEW_LIMITS.scopePart)], rows, actions: dashboardActions() };
     }
-    if (view === "skill") {
-      const name = str(params.name);
-      const result = await readSkill(name);
-      if (result.code) return { title: cutText(name || "Skill", VIEW_LIMITS.title), badges: [{ text: str(result.code), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }] };
-      return { title: cutText(name, VIEW_LIMITS.title), subtitle: "只读显示，未执行其中任何指令", icon: "file", body: cutText(result.content, VIEW_LIMITS.body), actions: [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }] };
-    }
-    if (view === "resource-detail") return resourceDetail(params);
-    if (view === "memory-detail") return memoryDetail(params);
-    if (view === "dashboard" && activeModule === "memory") {
+    if (activeModule === "memory") {
       const result = await recentMemory({ limit: 100 });
       if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
       const total = result.entries.length;
@@ -1087,36 +1078,56 @@ function createPluginApi(options = {}) {
         rows, actions: dashboardActions("memory", { page: memoryPage, hasNext: memoryPage < pageCount - 1 })
       };
     }
-    if (view === "dashboard" && activeModule === "usage") return usageView(params);
+    if (activeModule === "usage") return usageView(params);
+    return { rows: [] };
+  }
+  /** @param {string} view @param {Input} params @returns {Promise<Result>} */
+  async function viewData(view, params = {}) {
+    if (view === "dashboard") return dashboardView(params);
     if (view === "status") {
+      // The plugin page shows the panel directly: the health scope stays in the top bar, the
+      // overview line sits right under it as the first row, then the active module's rows.
       const [quotas, models, usage] = await Promise.all([listQuotas({ fresh: true, timeoutMs: 10000 }), listModels({ timeoutMs: 10000 }), getUsage({ fresh: true, timeoutMs: 10000 })]);
       const failed = [quotas, models, usage].filter((item) => item.code).length;
       const parts = failed
         ? [`Magpie · ${failed} 项读取失败`]
         : ["Magpie", `${models.models.length} 个模型`, `${quotas.entries.length} 个账号额度`, `今日 ${fmtInt(usage.usage.calls)} 次调用`];
       if (!usage.code) parts.push(`今日花费 $${usage.usage.cost.toFixed(2)}`);
-      return {
-        text: cutText(parts.join(" · "), VIEW_LIMITS.text),
-        actions: [{ id: "dashboard", label: "打开额度面板", icon: "chart", open: { view: "dashboard" } }],
-        scope: [cutText(failed ? `${failed} 项读取失败` : "全部正常", VIEW_LIMITS.scopePart), cutText(defaultOrigin || "未配置", VIEW_LIMITS.scopePart)]
-      };
+      const summaryRow = { id: "status-summary", title: cutText(parts.join(" · "), VIEW_LIMITS.title) };
+      const healthScope = [cutText(failed ? `${failed} 项读取失败` : "全部正常", VIEW_LIMITS.scopePart), cutText(defaultOrigin || "未配置", VIEW_LIMITS.scopePart)];
+      const panel = activeModule === "quotas" ? quotaModuleView(quotas) : await dashboardView(params);
+      const panelRows = panel.rows || [];
+      const rows = panelRows.length
+        ? [...[summaryRow], ...panelRows]
+        : [summaryRow, ...(panel.empty ? [{ id: "status-empty", title: cutText(panel.empty.title, VIEW_LIMITS.title), subtitle: panel.empty.description ? cutText(panel.empty.description, VIEW_LIMITS.subtitle) : undefined }] : [])];
+      return { ...panel, scope: healthScope, rows: rows.slice(0, VIEW_LIMITS.rows) };
     }
+    if (view === "quota") return quotaDetail(params);
+    if (view === "skill") {
+      const name = str(params.name);
+      const result = await readSkill(name);
+      if (result.code) return { title: cutText(name || "Skill", VIEW_LIMITS.title), badges: [{ text: str(result.code), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }] };
+      return { title: cutText(name, VIEW_LIMITS.title), subtitle: "只读显示，未执行其中任何指令", icon: "file", body: cutText(result.content, VIEW_LIMITS.body), actions: [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }] };
+    }
+    if (view === "resource-detail") return resourceDetail(params);
+    if (view === "memory-detail") return memoryDetail(params);
     return { rows: [], empty: { title: "未知视图", description: cutText(view, VIEW_LIMITS.emptyDescription) } };
   }
   /** @param {string} view @param {string} action @returns {Promise<Result>} */
   async function viewAction(view, action) {
-    if (view === "dashboard" && activeModule === "quotas" && action === "toggle-quota-mode") {
+    const panel = view === "dashboard" || view === "status";
+    if (panel && activeModule === "quotas" && action === "toggle-quota-mode") {
       quotaDisplayMode = quotaDisplayMode === "used" ? "remaining" : "used";
       return {};
     }
-    if (view === "dashboard" && activeModule === "memory" && (action === "memory-prev" || action === "memory-next")) {
+    if (panel && activeModule === "memory" && (action === "memory-prev" || action === "memory-next")) {
       const result = await recentMemory({ limit: 100 });
       if (result.code) return {};
       const lastPage = Math.max(0, Math.ceil(result.entries.length / MEMORY_PAGE_SIZE) - 1);
       memoryPage = Math.max(0, Math.min(lastPage, memoryPage + (action === "memory-next" ? 1 : -1)));
       return {};
     }
-    if (view === "dashboard" && action.startsWith("module-")) {
+    if (panel && action.startsWith("module-")) {
       const target = action.slice("module-".length);
       if (MODULES.some((item) => item.id === target)) {
         activeModule = target;
@@ -1124,12 +1135,8 @@ function createPluginApi(options = {}) {
       }
       return { notice: "" };
     }
-    if (view === "status" && action === "dashboard") {
-      activeModule = "quotas";
-      return { open: { view: "dashboard" } };
-    }
     if (action !== "refresh") return { notice: "已完成" };
-    if (view === "dashboard") {
+    if (panel) {
       if (activeModule === "quotas") { await listQuotas({ fresh: true }); return { notice: "额度已刷新" }; }
       if (activeModule === "models") { await listModels(); return { notice: "模型目录已刷新" }; }
       if (activeModule === "library") { await listResources({ fresh: true }); return { notice: "资源库已刷新" }; }
@@ -1138,7 +1145,6 @@ function createPluginApi(options = {}) {
     }
     if (view === "quota") { await listQuotas({ fresh: true }); return { notice: "额度已刷新" }; }
     if (view === "skill" || view === "resource-detail") { await listResources({ fresh: true }); return { notice: "资源库已刷新" }; }
-    if (view === "status") { await Promise.all([listQuotas({ fresh: true }), listModels(), getUsage({ fresh: true })]); return { notice: "状态已刷新" }; }
     return { notice: "已完成" };
   }
   return {
@@ -1355,7 +1361,7 @@ exports.validateActionResult = validateActionResult;
 if (typeof kettu !== "undefined") {
   /** @type {ReturnType<typeof createPluginApi>|undefined} */ let api;
   const allViews = ["dashboard", "quota", "skill", "resource-detail", "memory-detail", "status"];
-  /** @type {Record<string, string>} */ const viewKinds = { dashboard: "list", quota: "list", skill: "detail", "resource-detail": "detail", "memory-detail": "detail", status: "actions" };
+  /** @type {Record<string, string>} */ const viewKinds = { dashboard: "list", quota: "list", skill: "detail", "resource-detail": "detail", "memory-detail": "detail", status: "list" };
   /** An answer of the right shape that says why a view could not be read.
    * @param {string} kind @param {string} message @returns {Result} */
   function failedView(kind, message) {
@@ -1405,7 +1411,7 @@ if (typeof kettu !== "undefined") {
     if (!allViews.includes(view)) return undefined;
     try {
       const data = await (await runtime()).viewData(view, object(request && request.params) ? request.params : {});
-      if (view === "status") kettu.call("status.set", data.text ? String(data.text).split("\n")[0].slice(0, 120) : null).catch(() => {});
+      if (view === "status") kettu.call("status.set", null).catch(() => {});
       return data;
     } catch (error) { return failedView(viewKinds[view] || "list", String(error)); }
   });
