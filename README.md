@@ -10,7 +10,7 @@
 <h3>把局域网里的 Magpie 网关，装进 Kettu 的会话侧栏。</h3>
 
 <p>
-  Kettu 插件：在会话右侧面板里只读查看 <b>Magpie</b> 网关的<b>额度</b>、<b>模型</b>、<b>资源库</b>、<b>记忆</b>和<b>今日用量</b>，并把 7 个工具交给智能体调用 —— 不离开 Kettu，也不把密钥交给别人。
+  Kettu 插件：在会话右侧面板里只读查看 <b>Magpie</b> 网关的<b>额度</b>、<b>模型</b>、<b>Skill</b>、<b>MCP</b>、<b>记忆</b>和<b>今日用量</b>，并把 7 个工具交给智能体调用 —— 不离开 Kettu，也不把密钥交给别人。
 </p>
 
 <p>
@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.18-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.18"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.0"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
@@ -49,7 +49,7 @@
 | **Magpie 网关地址** | 网关的完整 URL，例如 `http://192.168.1.10:3425`（含协议和端口，结尾不带路径）。插件只会访问这一个地址，并拒绝重定向。 |
 | **Magpie 网关 API 密钥** | 在 Magpie 里创建的网关密钥（Gateway key），保存在 Kettu 的系统钥匙串中。 |
 
-密钥权限：读取**资源库**（Skill 与指令集）需要为网关密钥开启「可写资源库」权限；读取**记忆**需要开启「任何电脑可用记忆」权限。额度、模型、用量与 MCP 调用次数用普通网关密钥即可。
+密钥权限：读取 **Skill** 与 **MCP** 需要为网关密钥开启「可写资源库」权限；读取**记忆**需要开启「任何电脑可用记忆」权限。额度、模型与用量用普通网关密钥即可。
 
 模型的选择与注入由 Kettu 自带的 Magpie 供应商预设完成（设置 → 模型 API → Magpie）；插件不写入 Kettu 的模型配置。
 
@@ -61,16 +61,23 @@
 | --- | --- |
 | **额度** | 按供应商汇总总积分或余额，显示剩余 / 已用百分比和重置倒计时；ChatGPT 等多窗口订阅保留 5h、7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。 |
 | **模型** | 网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。 |
-| **资源库** | Magpie Library 里的 Skill、指令集和 MCP 服务；可阅读 Skill 的 `SKILL.md` 原文、查看 MCP 服务的工具清单和今日调用次数。 |
-| **记忆** | 网关里的有效记忆，可查看正文、类型、范围、更新时间和原因；每页 10 条。 |
-| **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。 |
+| **Skill** | 按来源（仓库）收纳 Magpie Library 里的 Skill：先列出每个来源及 Skill 数量（每页 10 个来源）；底部“查找 Skill”打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 `SKILL.md` 原文。 |
+| **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；底部“查找 MCP”可按关键词查找。 |
+| **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 / Bot）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；底部“查找记忆”可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
+| **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
+
+除额度页外，模型、用量、Skill、MCP 与记忆都使用底部“上一页 / 下一页”翻页，每页 10 条；Skill 与 MCP 已拆成两个独立模块，不再有资源库按钮和合并列表；Skill 模块先按来源收纳，再点进来源查看该来源的 Skill。
+
+### 通过网关使用 Magpie 技能
+
+只要消息里包含 `Magpie`（不区分大小写），插件就会通过 Kettu 的 `session.beforeSend` 钩子查找技能：可以写 `用 Magpie 的技能 ponytail 来实现…`、`用 Magpie 的 ponytail`（“技能”可省略）、`使用 Magpie 技能 magpie-sessions`；消息中单独出现的、与当前 Magpie Library 技能名相同的英文单词也会被当作技能名。命中的技能通过网关 MCP 路由的 `get_skill` 读取 `SKILL.md`，并附加到这条消息里，当前智能体直接按技能内容执行；技能文件夹不会被下载或保存到本机。多个技能可用“和 / 与 / 、 / 逗号”并列（最多 5 个）；只有 Magpie、没有技能名时不附加内容。
 
 <p align="center">
   <img src="./assets/preview-models.svg" width="100%" alt="模型模块：模型名、供应商、上下文长度、最大输出和能力标签">
 </p>
 
 <p align="center">
-  <img src="./assets/preview-library.svg" width="100%" alt="资源库模块：Skill、指令集与 MCP 服务，以及 MCP 今日调用次数">
+  <img src="./assets/preview-library.svg" width="100%" alt="Skill 与 MCP 模块：Skill 列表、MCP 服务及今日调用次数">
 </p>
 
 <p align="center">
@@ -94,16 +101,17 @@
 插件只向你在设置里填写的网关地址发出这些请求：
 
 - 只读 `GET`：`/v1/models`、`/v1/magpie/quotas?kept=1`、`/v1/magpie/usage?period=today`、`/v1/magpie/admin/library/skills`、`/v1/magpie/admin/library/instructions`、`/v1/magpie/usage/requests`
-- 只读 MCP JSON-RPC：`POST /mcp/magpie/hub`（`tools/list`、`tools/call get_skill`）、`POST /mcp/magpie/memory`（`tools/call memory_search`）
-- 唯一写入：`POST /v1/chat/completions`，只在主动调用 `invoke_model` 工具时发送
+- 只读 MCP JSON-RPC：`POST /mcp/magpie/hub`（`tools/list`、`tools/call get_skill`；触发技能时也会自动调用 `get_skill`）、`POST /mcp/magpie/memory`（`tools/call memory_search`、`memory_context`；Kettu 记忆后端读取时也会调用）
+- 记忆写入：`POST /mcp/magpie/memory` 的 `memory_save`、`memory_forget`，只在你把 Magpie 记忆选为 Kettu 记忆后端并执行 Kettu 的记忆操作时发送；请求带 `X-Magpie-Mcp-Client: Kettu`，Magpie 里来源显示「来自 kettu」
+- `POST /v1/chat/completions`：只在主动调用 `invoke_model` 工具时发送，会消耗额度
 
 <a id="隐私与安全"></a>
 
 ## 隐私与安全
 
-- 插件声明 `tools`、`network.custom` 与 `network:open.er-api.com` 三个权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。
+- 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach` 与 `sessions.content` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach` 与 `sessions.content` 只用于 `session.beforeSend` 钩子匹配“用 Magpie 的技能 …”触发词并把该技能的 `SKILL.md` 附加到消息，消息原文不会保存或发往别处，只有技能名发给已配置的网关。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
-- 面板所有视图只发只读请求；唯一会写入并消耗额度的是 `invoke_model` 工具。插件不写记忆、不改网关设置。
+- 面板所有视图只发只读请求；`invoke_model` 是唯一会消耗额度的工具。插件不改网关设置。当你把 Magpie 记忆选为 Kettu 记忆后端后，Kettu 自己的记忆工具（`remember`、`update_memory`、`forget_memory` 等）会通过插件读写 Magpie 共享记忆。
 - 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。
 
 ## 工具
@@ -124,9 +132,13 @@
 
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
-| `dashboard` | list | 会话右侧面板 | 额度、用量、模型、资源库、记忆五个模块切换 |
+| `dashboard` | list | 会话右侧面板 | 额度、用量、模型、Skill、MCP、记忆六个模块切换，除额度外每页 10 条 |
 | `status` | list | 插件页 | 顶栏显示今日概览，直接显示额度面板（可切换模块） |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
+| `skill-search` | form | 二级 | 输入关键词查找 Skill（文本输入框 + 查找提交），可查找全部来源或单个来源 |
+| `mcp-search` | form | 二级 | 输入关键词查找 MCP（文本输入框 + 查找提交） |
+| `memory-search` | form | 二级 | 输入关键词查找记忆（文本输入框 + 查找提交） |
+| `skill-group` | list | 二级 | 某个来源下的 Skill 列表，每页 10 条，可翻页 |
 | `skill` | detail | 二级 | `SKILL.md` 原文，只读显示 |
 | `resource-detail` | detail | 二级 | MCP 的介绍、今日调用次数和工具清单 |
 | `memory-detail` | detail | 二级 | 单条记忆的完整正文和元数据 |
@@ -134,10 +146,31 @@
 ## 已知限制
 
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；插件只使用 Kettu 支持的文字和原生圆角标签。
-- 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条。
+- 除额度页外，模型、用量、Skill、MCP 与记忆每页显示 10 条，用底部“上一页 / 下一页”翻页；切换模块或刷新会回到第一页。
+- 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条；Kettu 记忆后端同样受此限制，列表看不到第 50 条以后。插件响应上限 256 KiB，记忆很长时 `memory_search` 会自动减少条数重试（50→25→…→1），单页条数可能变少，单条超过 256 KiB 时无法读取。
+- Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。
+- 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 400 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16 KB、合计 32 KB，插件最多识别 5 个并列技能。
 - 面板刷新由 Kettu 控制：当前插件视图接口没有定时自动刷新，点击右上角刷新、切换模块或插件设置变更后会重新读取。
 - Kettu Tier 2 插件不能在运行时注册 MCP 服务器。要在 Kettu 里直接使用 Magpie 的 MCP 工具，请在 Kettu 的 MCP 库手动添加一个 Streamable HTTP 服务器：URL 填 `http://<网关地址>/mcp/magpie/hub`，请求头填 `Authorization: Bearer <网关密钥>`。
+
+<a id="kettu-memory"></a>
+
+## Kettu 记忆后端
+
+插件声明了 Kettu 的 `memoryBackend`（id `magpie`），可以在「设置 → 记忆」里把 global / project / bot 任一层的记忆提供方选为 **Magpie 记忆**。选好后，Kettu 自带的记忆工具、会话启动记忆和 Kettu 记忆页都读写 Magpie 共享记忆，Kettu 的智能体和 Magpie 的智能体共用同一份记忆。
+
+Magpie 的 scope 不使用（Docker 部署下只有「所有地方」），层完全靠保留标签区分：
+
+| Kettu 层 | Magpie 里的记忆 |
+| --- | --- |
+| global | 不带任何 `kettu-project-*` / `kettu-bot-*` 标签的记忆（带普通用户标签的也算） |
+| project（项目 k） | 带标签 `kettu-project-<k>` 的记忆；`<k>` 由 Kettu 的 projectKey 规范化（小写、非法字符转 `-`，最长 40 字，超长截断加短哈希）。一条记忆可以带多个项目标签，出现在多个项目里 |
+| bot（Bot id） | 带标签 `kettu-bot-<id>` 的记忆 |
+
+字段映射：Magpie 记忆的 `text` 是 Kettu 条目的正文；`title` 取正文第一行（最多 80 字）；`description` 取 `why`（为空时显示「类型 · #标签」）；`createdAt` / `updatedAt` 取记忆的更新时间。通过 Kettu 新增记忆时，正文写入 Magpie 的 `text`、`description` 写入 `why`、`kind` 固定为 `fact`、`scope` 为所有地方，项目 / Bot 层自动附加对应保留标签；更新只改正文与原因，保留原有标签和类型；删除调用 `memory_forget`（归档）。面板里的记忆视图仍只读。
+
+几个细节：所有层都存 Magpie 的「所有地方」，而 Magpie 会按文本（忽略大小写、空白和末尾句号）在同一 scope 内合并，所以插件在新增前先搜索（搜索无结果时再列出当前层和全部记忆核对，纯标点/表情文本也能发现重复）：同一文本已在另一层时返回 `duplicate`，不会把标签加到旧记忆上；同层重复由 Magpie 合并。`read_memory`、更新和删除每次都会先在当前层重新查找（找不到时再用缓存条目的首行做带标签的查询），在 Magpie 里被编辑、归档或删除后会立即体现，归档的记忆不能再编辑或再次删除；会话启动记忆按更新时间从新到旧取最多 20 条并受字节预算限制，`total` 告诉 Kettu 还有多少条；无关键词时列表也按更新时间从新到旧，带关键词搜索时保持 Magpie 的相关度顺序。
 
 <a id="开发与测试"></a>
 
@@ -149,7 +182,7 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`：本地 mock 的契约与视图测试（`plugins/magpie-gateway/test/`，76 项），不访问网络。
+- `npm test`：本地 mock 的契约与视图测试（`plugins/magpie-gateway/test/`，94 项），不访问网络。
 - `npm run typecheck`：用 JSDoc 对插件入口和源码做 TypeScript 检查。
 - `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、文件路径、大小、疑似密钥和图标格式。
 

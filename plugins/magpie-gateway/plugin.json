@@ -1,98 +1,237 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "magpie-gateway",
-  "version": "0.17.18",
-  "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、资源库、记忆与今日用量. Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会话右侧的插件面板中，以只读方式查看额度、模型、资源库、记忆和今日用量，并把 7 个工具交给智能体调用。额度：按供应商汇总总积分或余额，显示剩余/已用百分比和重置倒计时；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。模型：网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。资源库：Magpie Library 里的 Skill、指令集和 MCP 服务；可以阅读 Skill 的 SKILL.md 原文、查看 MCP 服务的工具清单和今日调用次数。记忆：网关里的有效记忆，可查看正文、类型、范围、更新时间和原因。用量：今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可以切换美元 / 人民币，按汇率换算花费。配置：在插件设置里填写 Magpie 网关地址（例如 http://192.168.1.10:3425）和 Magpie 网关 API 密钥（保存在 Kettu 的系统钥匙串中）。读取资源库需要密钥具备「可写资源库」权限，读取记忆需要「任何电脑可用记忆」权限。工具：list_models、list_quotas、get_usage、list_resources、read_skill、query_memory 与 invoke_model，通过 Kettu 自带的 MCP 服务暴露为 magpie_gateway__<工具名>；只有 invoke_model 会发送对话请求并消耗额度。隐私与安全：插件声明 tools、network.custom 和 network:open.er-api.com 权限；网关请求只发往你填写的网关地址，不跟随重定向；只有在面板选择人民币显示时才向 open.er-api.com 请求汇率（不带密钥），失败时用 7.2 的默认汇率；密钥只放在 Authorization 请求头里，不出现在界面、日志或工具返回值中；面板视图只发出只读请求；插件在 QuickJS 沙箱中运行，不读取文件、不调用 shell、不使用 Node 模块。",
+  "version": "0.18.0",
+  "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量. Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会话右侧的插件面板中，以只读方式查看额度、模型、Skill、MCP、记忆和今日用量，并把 7 个工具交给智能体调用。额度：按供应商汇总总积分或余额，显示剩余/已用百分比和重置倒计时；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。模型：网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。Skill 与 MCP：Skill 按来源收纳，可用“查找 Skill”按关键词查找并点进去查看该来源下的全部 Skill、阅读 SKILL.md 原文；MCP 服务可查看工具清单和今日调用次数，并可“查找 MCP”；记忆可“查找记忆”。只要消息里包含 Magpie（不区分大小写）就会查找 Library 里的 Skill；提到技能名（如 ponytail，无需“技能”二字）时通过网关加载 SKILL.md 附加到消息（不下载到本机）。记忆：网关里的有效记忆，以原因作为标题、详细正文作为小字说明，标题后显示中文类型（如“事实”）、层（全局/项目/Bot）与 Magpie 标签，不显示 Magpie 的 scope。用量：今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可以切换美元 / 人民币，按汇率换算花费。除额度外，各列表每页 10 条，可用上一页 / 下一页翻页。插件也可作为 Kettu 的记忆后端（设置 → 记忆）：全局层是不带保留标签的记忆，项目层用 kettu-project-<key> 标签，Bot 层用 kettu-bot-<id> 标签。配置：在插件设置里填写 Magpie 网关地址（例如 http://192.168.1.10:3425）和 Magpie 网关 API 密钥（保存在 Kettu 的系统钥匙串中）。读取 Skill 与 MCP 需要密钥具备「可写资源库」权限，读取记忆需要「任何电脑可用记忆」权限。工具：list_models、list_quotas、get_usage、list_resources、read_skill、query_memory 与 invoke_model，通过 Kettu 自带的 MCP 服务暴露为 magpie_gateway__<工具名>；只有 invoke_model 会发送对话请求并消耗额度。隐私与安全：插件声明 tools、network.custom 和 network:open.er-api.com 权限；网关请求只发往你填写的网关地址，不跟随重定向；只有在面板选择人民币显示时才向 open.er-api.com 请求汇率（不带密钥），失败时用 7.2 的默认汇率；密钥只放在 Authorization 请求头里，不出现在界面、日志或工具返回值中；面板视图只发出只读请求；插件在 QuickJS 沙箱中运行，不读取文件、不调用 shell、不使用 Node 模块。",
   "license": "MIT",
-  "keywords": ["magpie", "gateway", "models", "quota", "kettu"],
+  "keywords": [
+    "magpie",
+    "gateway",
+    "models",
+    "quota",
+    "kettu"
+  ],
   "extensions": {
     "sh.kettu": {
       "format": 1,
-      "title": { "en": "Magpie · 喜鹊与狐狸", "zh-CN": "Magpie · 喜鹊与狐狸" },
+      "title": {
+        "en": "Magpie · 喜鹊与狐狸",
+        "zh-CN": "Magpie · 喜鹊与狐狸"
+      },
       "description": {
-        "en": "Read-only view of Magpie gateway quotas, models, Library, memory and today's usage in Kettu's side panel.",
-        "zh-CN": "在 Kettu 侧栏只读查看 Magpie 网关的额度、模型、资源库、记忆与今日用量。"
+        "en": "Read-only view of Magpie gateway quotas, models, Skill, MCP, memory and today's usage in Kettu's side panel.",
+        "zh-CN": "在 Kettu 侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量。"
       },
       "category": "development",
-      "tags": ["magpie", "gateway", "quota", "models", "library", "memory", "usage", "kettu"],
+      "tags": [
+        "magpie",
+        "gateway",
+        "quota",
+        "models",
+        "library",
+        "memory",
+        "usage",
+        "kettu"
+      ],
       "locales": {
         "zh-CN": {
           "title": "Magpie · 喜鹊与狐狸",
           "description": "在 Kettu 侧栏只读查看 Magpie 网关的额度、模型、资源库、记忆与今日用量。",
-          "about": "Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会话右侧的插件面板中，以只读方式查看额度、模型、资源库、记忆和今日用量，并把 7 个工具交给智能体调用。\n\n可以看到什么：\n- 额度：按供应商汇总总积分或余额，显示剩余/已用百分比和重置倒计时；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。\n- 模型：网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。\n- 资源库：Magpie Library 里的 Skill、指令集和 MCP 服务；可以阅读 Skill 的 SKILL.md 原文、查看 MCP 服务的工具清单和今日调用次数。\n- 记忆：网关里的有效记忆，可查看正文、类型、范围、更新时间和原因；每页 10 条。\n- 用量：今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可以切换美元 / 人民币，按汇率换算花费。\n\n安装与配置：\n在 Kettu 的市场里搜索 Magpie 安装，或在「市场 → 已安装」里从文件夹安装本仓库的 plugins/magpie-gateway 目录。安装后在插件设置里填写 Magpie 网关地址（例如 http://192.168.1.10:3425）和 Magpie 网关 API 密钥（在 Magpie 中创建的网关密钥，保存在 Kettu 的系统钥匙串中）。读取资源库需要密钥具备「可写资源库」权限，读取记忆需要「任何电脑可用记忆」权限；额度、模型、用量与 MCP 调用次数用普通网关密钥即可。插件页的「状态」顶栏显示今日概览（模型数、账号额度、今日调用与今日花费），下面直接显示额度面板（默认额度模块，可切换模块）。\n\n智能体工具：\nlist_models、list_quotas、get_usage、list_resources、read_skill、query_memory 与 invoke_model，在 Kettu 中通过自带的 MCP 服务暴露为 magpie_gateway__<工具名>。只有 invoke_model 会向网关发送一次对话请求并消耗额度。\n\n隐私与安全：\n- 插件声明 tools、network.custom 和 network:open.er-api.com 权限：网关请求只会访问你填写的那个网关地址，不跟随重定向；只有在面板选择人民币显示时，才会向 open.er-api.com 请求美元兑人民币汇率（不带任何密钥），失败时使用 7.2 的默认汇率。\n- 网关密钥只放在发往该网关的 Authorization 请求头里，不会出现在界面、日志或工具返回值中；list_quotas 不包含账号名称。\n- 面板视图只发出只读请求；只有主动调用 invoke_model 工具时，才会向网关发送一次对话请求并消耗额度。\n- 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。\n- 插件不修改 Kettu 的模型配置；模型注入由 Kettu 自带的 Magpie 供应商预设完成。\n\n已知限制：\n- Kettu Tier 2 列表每行最多 4 个原生标签、每个最多 40 个字符，不能显示自定义图片，也没有原生进度条字段。\n- 记忆最多读取 50 条（网关 memory_search 的上限），每页显示 10 条。\n- MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。\n- 面板刷新由 Kettu 控制，当前插件视图接口没有定时自动刷新；点击右上角刷新、切换模块或在插件设置变更后会重新读取。\n- Kettu Tier 2 插件不能在运行时注册 MCP 服务器；要在 Kettu 里直接使用 Magpie 的 MCP 工具，请在 Kettu MCP 库手动添加 http://<网关地址>/mcp/magpie/hub，请求头 Authorization: Bearer <网关密钥>。"
+          "about": "Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会话右侧的插件面板中，以只读方式查看额度、模型、Skill、MCP、记忆和今日用量，并把 7 个工具交给智能体调用。\n\n可以看到什么：\n- 额度：按供应商汇总总积分或余额，显示剩余/已用百分比和重置倒计时；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。\n- 模型：网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。\n- Skill：按来源（仓库）收纳 Magpie Library 里的 Skill；点“查找 Skill”会打开带文字输入框的表单，可按名称、介绍或来源查找全部或某个来源；每个来源点进去列出该来源的全部 Skill 并可阅读 SKILL.md 原文；来源和 Skill 列表每页 10 条，可翻页。\n- MCP：MCP Hub 里的 MCP 服务，查看工具清单和今日调用次数；每页 10 条，可翻页；点“查找 MCP”可按名称、介绍、传输方式或命令查找。\n- 记忆：网关里的有效记忆，以原因作为标题、详细正文作为小字说明，标题后显示中文类型（如“事实”）、层（全局/项目/Bot）与 Magpie 标签，不显示 Magpie 的 scope；每页 10 条；点“查找记忆”可按正文、原因、类型或标签查找。\n- 用量：今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可以切换美元 / 人民币，按汇率换算花费。\n\n安装与配置：\n在 Kettu 的市场里搜索 Magpie 安装，或在「市场 → 已安装」里从文件夹安装本仓库的 plugins/magpie-gateway 目录。安装后在插件设置里填写 Magpie 网关地址（例如 http://192.168.1.10:3425）和 Magpie 网关 API 密钥（在 Magpie 中创建的网关密钥，保存在 Kettu 的系统钥匙串中）。读取 Skill 与 MCP 需要密钥具备「可写资源库」权限，读取记忆需要「任何电脑可用记忆」权限；额度、模型、用量与 MCP 调用次数用普通网关密钥即可。插件页的「状态」顶栏显示今日概览（模型数、账号额度、今日调用与今日花费），下面直接显示额度面板（默认额度模块，可切换模块）。\n\n智能体工具：\nlist_models、list_quotas、get_usage、list_resources、read_skill、query_memory 与 invoke_model，在 Kettu 中通过自带的 MCP 服务暴露为 magpie_gateway__<工具名>。只有 invoke_model 会向网关发送一次对话请求并消耗额度。\n\n通过网关使用 Magpie 技能：\n只要消息里包含 Magpie（不区分大小写），插件的 session.beforeSend 钩子就会查找 Magpie Library 里的 Skill：识别 “用/使用/调用/走/借助/通过 Magpie [的] [技能] <名字> [技能]” 这类句式（“技能”可省略，也支持引号和多个名字并列），并把消息中出现的、与当前 Library 技能名相同的 ASCII 单词也视为技能名（不区分大小写）；命中的技能通过网关 MCP 路由的 get_skill 读取 SKILL.md，并附加到这条消息上，由当前智能体照做；不下载或保存技能文件夹到本机。最多附加 5 个技能；只有 Magpie 但没有技能名时不附加任何内容。插件为此申请 prompt.attach 与 sessions.content 权限：只用于查找技能，消息文本不会保存或发往别处，只有匹配到的技能名会发给已配置的 Magpie 网关。\n\nKettu 记忆：\n在 Kettu 的「设置 → 记忆」里可以选择「Magpie 记忆」作为 global / project / bot 层的后端。Magpie 的 scope 不使用（Docker 部署下只有「所有地方」）：全局层是不带保留标签的记忆，项目层用 kettu-project-<key> 标签，Bot 层用 kettu-bot-<id> 标签，一条记忆可以带多个项目标签。Kettu 写入的记忆在 Magpie 里 kind 为事实、来源为 kettu；删除在 Magpie 里是归档（memory_forget）。\n\n隐私与安全：\n- 插件声明 tools、network.custom、network:open.er-api.com、prompt.attach 与 sessions.content 权限：网关请求只会访问你填写的那个网关地址，不跟随重定向；只有在面板选择人民币显示时，才会向 open.er-api.com 请求美元兑人民币汇率（不带任何密钥），失败时使用 7.2 的默认汇率。prompt.attach 与 sessions.content 只用于 session.beforeSend 钩子匹配“用 Magpie 的技能 …”触发词并附加技能内容，消息原文不会保存或外发。\n- 网关密钥只放在发往该网关的 Authorization 请求头里，不会出现在界面、日志或工具返回值中；list_quotas 不包含账号名称。\n- 面板视图只发出只读请求；只有主动调用 invoke_model 工具时，才会向网关发送一次对话请求并消耗额度。选择 Magpie 记忆后，Kettu 自己的记忆操作（remember / update_memory / forget_memory）会写入 Magpie 共享记忆。\n- 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。\n- 插件不修改 Kettu 的模型配置；模型注入由 Kettu 自带的 Magpie 供应商预设完成。\n\n已知限制：\n- Kettu Tier 2 列表每行最多 4 个原生标签、每个最多 40 个字符，不能显示自定义图片，也没有原生进度条字段。\n- 记忆最多读取 50 条（网关 memory_search 的上限），每页显示 10 条。\n- Kettu 记忆后端受 Magpie memory_search 50 条上限影响，列表看不到第 50 条以后；没有按 id 读取，读取依赖列表缓存；清空描述不会清掉 Magpie 已有 why；Kettu 写入的记忆 kind 为事实，项目与 Bot 层靠保留标签区分。\n- MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。\n- 面板刷新由 Kettu 控制，当前插件视图接口没有定时自动刷新；点击右上角刷新、切换模块或在插件设置变更后会重新读取。\n- Kettu Tier 2 插件不能在运行时注册 MCP 服务器；要在 Kettu 里直接使用 Magpie 的 MCP 工具，请在 Kettu MCP 库手动添加 http://<网关地址>/mcp/magpie/hub，请求头 Authorization: Bearer <网关密钥>。"
         },
         "en": {
           "title": "Magpie · 喜鹊与狐狸",
           "description": "Read-only view of Magpie gateway quotas, models, Library, memory and today's usage in Kettu's side panel.",
-          "about": "Magpie · 喜鹊与狐狸 brings your LAN Magpie gateway into Kettu: a read-only panel in the session side panel for quotas, models, Library, memory and today's usage, plus seven tools for your agents.\n\nWhat it shows:\n- Quotas: per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh.\n- Models: the gateway's model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF).\n- Library: Skills, instruction sets and MCP servers from Magpie's Library; read a Skill's SKILL.md, see an MCP server's tools and today's call count.\n- Memory: the gateway's active memories with text, kind, scope, updated time and reason; 10 per page.\n- Usage: today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate.\n\nInstall and setup:\nSearch for Magpie in Kettu's Marketplace and install it, or install from the plugins/magpie-gateway folder of this repository via Marketplace → Installed. Then fill in the Magpie gateway origin (for example http://192.168.1.10:3425) and a Magpie gateway API key (a gateway key created in Magpie, stored in Kettu's system keychain). Reading the Library needs the key's write-library permission, reading memory needs memory-on-any-computer; quotas, models, usage and MCP call counts work with a regular gateway key. The plugin page's Status shows a one-line today's overview (models, account quotas, today's calls, tokens and cost) in the top bar, with the quota panel directly below (quotas module by default, modules switchable).\n\nAgent tools:\nlist_models, list_quotas, get_usage, list_resources, read_skill, query_memory and invoke_model, exposed through Kettu's own MCP service as magpie_gateway__<tool>. Only invoke_model sends a chat completion and spends quota.\n\nPrivacy and security:\n- The plugin declares the tools, network.custom and network:open.er-api.com permissions: gateway requests only go to the exact origin you enter and redirects are rejected; only when CNY display is chosen does it fetch the USD→CNY rate from open.er-api.com (no key sent), falling back to 7.2 if the lookup fails.\n- The gateway key is sent only in the Authorization header of requests to that gateway and never appears in views, logs or tool results; list_quotas carries no account names.\n- Panel views only make read-only requests; only the invoke_model tool sends a chat completion and spends quota when you call it.\n- The plugin runs in Kettu's QuickJS sandbox: no file access, no shell, no Node modules.\n- The plugin does not change Kettu's model configuration; model injection is done by Kettu's built-in Magpie provider preset.\n\nKnown limitations:\n- Kettu Tier 2 list rows allow at most 4 native badges of 40 characters each, no custom images and no native progress bar.\n- Memory reads at most 50 entries (the gateway memory_search cap), shown 10 per page.\n- MCP details show only the tool list and today's call count, not Magpie's MCP address, transport or sign-in state.\n- Panel refresh is controlled by Kettu; the plugin view API has no timed auto-refresh. Data is re-read with the refresh button, on switching modules or after plugin settings change.\n- Kettu Tier 2 plugins cannot register MCP servers at runtime. To use Magpie's MCP tools directly in Kettu, add http://<gateway-origin>/mcp/magpie/hub with header Authorization: Bearer <gateway key> manually in Kettu's MCP library."
+          "about": "Magpie · 喜鹊与狐狸 brings your LAN Magpie gateway into Kettu: a read-only panel in the session side panel for quotas, models, Skill, MCP, memory and today's usage, plus seven tools for your agents.\n\nWhat it shows:\n- Quotas: per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh.\n- Models: the gateway's model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF).\n- Skill: grouped by source; the Find button opens a text input (all or one source); open a source for skills and SKILL.md; 10 per page.\n- MCP: MCP Hub servers with tools, today's calls, 10 per page and a Find button.\n- Memory: 10 per page and a Find button for text, reason, kind or tags; the short reason is the title, the detailed text the small line below, and badges show Chinese kind (e.g. 事实), layer and Magpie tags, not scope.\n- Usage: today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate.\n\nInstall and setup:\nInstall from Kettu's Marketplace or the plugins/magpie-gateway folder; enter the gateway origin (e.g. http://192.168.1.10:3425) and a Magpie gateway key (kept in Kettu's keychain). Reading Skill and MCP needs write-library; reading memory needs memory-on-any-computer; quotas, models, usage and call counts need a regular key. Other lists page 10 rows at a time and have Find buttons with a text input. The plugin page's Status shows a one-line today's overview in the top bar with the quota panel below.\n\nAgent tools:\nlist_models, list_quotas, get_usage, list_resources, read_skill, query_memory and invoke_model, exposed through Kettu's own MCP service as magpie_gateway__<tool>. Only invoke_model sends a chat completion and spends quota.\n\nMagpie skills via the gateway:\nany message with Magpie (any case) makes session.beforeSend find Library skills: a “用 Magpie [的] [技能] <name>” name (技能 optional; quotes/several allowed) or a standalone word equal to a Library skill name is loaded with get_skill and attached; nothing is saved locally. Up to 5; no name, no attach.\n\nKettu memory:\nChoose Magpie Memory in Settings → Memory. Scope is unused; layers map by tags — global: no reserved tag, project: kettu-project-<key>, bot: kettu-bot-<id> (multiple tags allowed). Kettu writes kind fact, origin kettu; forget archives (memory_forget).\n\nPrivacy and security:\n- Permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content. Gateway requests go only to the origin you enter (no redirects); CNY display fetches USD→CNY from open.er-api.com (no key sent), fallback 7.2. sessions.content is used only to match the skill phrase; message text is not stored or sent.\n- The gateway key stays in the Authorization header and never appears in views, logs or results; list_quotas carries no account names.\n- Panel views are read-only; only invoke_model sends a chat completion and spends quota. With Magpie Memory chosen, Kettu memory tools write Magpie memory.\n- The plugin runs in Kettu's QuickJS sandbox: no file access, no shell, no Node modules.\n- It does not change Kettu's model configuration; Kettu's Magpie preset injects models.\n\nKnown limitations:\n- Kettu Tier 2 rows allow at most 4 badges of 40 characters, no custom images or progress bar.\n- Memory reads at most 50 entries (memory_search cap), 10 per page.\n- MCP details show only the tool list and today's call count, not address, transport or sign-in state.\n- Panel refresh is controlled by Kettu (no timed auto-refresh); data is re-read with refresh, module switch or settings change.\n- Kettu Tier 2 plugins cannot register MCP servers; for direct MCP tools, add http://<gateway-origin>/mcp/magpie/hub with Authorization: Bearer <gateway key> in Kettu's MCP library."
         }
       },
       "api": 1,
       "script": "./sh.kettu/main.js",
-      "permissions": ["tools", "network.custom", "network:open.er-api.com"],
+      "permissions": [
+        "tools",
+        "network.custom",
+        "network:open.er-api.com",
+        "prompt.attach",
+        "sessions.content"
+      ],
       "settings": [
         {
           "key": "origin",
           "type": "url",
           "required": true,
-          "title": { "en": "Magpie gateway origin", "zh-CN": "Magpie 网关地址" },
-          "description": { "en": "Full URL of the Magpie gateway, for example http://192.168.1.10:3425", "zh-CN": "Magpie 网关的完整地址，例如 http://192.168.1.10:3425（含协议和端口，结尾不带路径）" }
+          "title": {
+            "en": "Magpie gateway origin",
+            "zh-CN": "Magpie 网关地址"
+          },
+          "description": {
+            "en": "Full URL of the Magpie gateway, for example http://192.168.1.10:3425",
+            "zh-CN": "Magpie 网关的完整地址，例如 http://192.168.1.10:3425（含协议和端口，结尾不带路径）"
+          }
         },
         {
           "key": "credential",
           "type": "secret",
           "required": true,
-          "title": { "en": "Magpie gateway API key", "zh-CN": "Magpie 网关 API 密钥" },
-          "description": { "en": "Gateway key used for the /v1 models, quotas, usage and chat completions, and the gateway-key Library, Skill, memory and MCP call-count reads", "zh-CN": "在 Magpie 中创建的网关密钥，用于读取模型、额度、用量，以及资源库、Skill、记忆和 MCP 调用次数；密钥保存在 Kettu 的系统钥匙串中" }
+          "title": {
+            "en": "Magpie gateway API key",
+            "zh-CN": "Magpie 网关 API 密钥"
+          },
+          "description": {
+            "en": "Gateway key used for the /v1 models, quotas, usage and chat completions, and the gateway-key Skill, memory and MCP call-count reads",
+            "zh-CN": "在 Magpie 中创建的网关密钥，用于读取模型、额度、用量，以及 Skill、记忆和 MCP 调用次数；密钥保存在 Kettu 的系统钥匙串中"
+          }
         }
       ],
       "views": [
         {
           "id": "dashboard",
           "kind": "list",
-          "title": { "en": "Magpie · 喜鹊与狐狸", "zh-CN": "Magpie · 喜鹊与狐狸" },
-          "description": { "en": "Quotas, models, Library, memory and usage in one panel", "zh-CN": "在一个面板中切换额度、模型、资源库、记忆和用量" },
+          "title": {
+            "en": "Magpie · 喜鹊与狐狸",
+            "zh-CN": "Magpie · 喜鹊与狐狸"
+          },
+          "description": {
+            "en": "Quotas, models, Skill, MCP, memory and usage in one panel",
+            "zh-CN": "在一个面板中切换额度、模型、Skill、MCP、记忆和用量"
+          },
           "icon": "sparkles",
           "pane": true
         },
         {
           "id": "status",
           "kind": "list",
-          "title": { "en": "Magpie status", "zh-CN": "Magpie 状态" },
-          "description": { "en": "Today's overview in the top bar, with the quota panel directly below (modules switchable)", "zh-CN": "顶栏显示今日概览，直接显示额度面板（可切换模块）" },
+          "title": {
+            "en": "Magpie status",
+            "zh-CN": "Magpie 状态"
+          },
+          "description": {
+            "en": "Today's overview in the top bar, with the quota panel directly below (modules switchable)",
+            "zh-CN": "顶栏显示今日概览，直接显示额度面板（可切换模块）"
+          },
           "icon": "info",
           "page": true
         },
         {
           "id": "quota",
           "kind": "list",
-          "title": { "en": "Account totals", "zh-CN": "账号总积分" },
+          "title": {
+            "en": "Account totals",
+            "zh-CN": "账号总积分"
+          },
           "icon": "chart"
+        },
+        {
+          "id": "skill-search",
+          "kind": "form",
+          "title": {
+            "en": "Find Skills",
+            "zh-CN": "查找 Skill"
+          },
+          "description": {
+            "en": "Type a keyword to find Skills",
+            "zh-CN": "输入关键词查找 Skill"
+          },
+          "icon": "search"
+        },
+        {
+          "id": "mcp-search",
+          "kind": "form",
+          "title": {
+            "en": "Find MCP",
+            "zh-CN": "查找 MCP"
+          },
+          "description": {
+            "en": "Type a keyword to find MCP servers",
+            "zh-CN": "输入关键词查找 MCP 服务"
+          },
+          "icon": "search"
+        },
+        {
+          "id": "skill-group",
+          "kind": "list",
+          "title": {
+            "en": "Skill source",
+            "zh-CN": "Skill 来源"
+          },
+          "description": {
+            "en": "Skills of one source",
+            "zh-CN": "某个来源下的 Skill"
+          },
+          "icon": "list"
         },
         {
           "id": "skill",
           "kind": "detail",
-          "title": { "en": "Skill", "zh-CN": "Skill" },
+          "title": {
+            "en": "Skill",
+            "zh-CN": "Skill"
+          },
           "icon": "file"
         },
         {
           "id": "resource-detail",
           "kind": "detail",
-          "title": { "en": "Resource detail", "zh-CN": "资源详情" },
+          "title": {
+            "en": "Resource detail",
+            "zh-CN": "资源详情"
+          },
           "icon": "info"
+        },
+        {
+          "id": "memory-search",
+          "kind": "form",
+          "title": {
+            "en": "Find Memory",
+            "zh-CN": "查找记忆"
+          },
+          "description": {
+            "en": "Type a keyword to find memories",
+            "zh-CN": "输入关键词查找记忆"
+          },
+          "icon": "search"
         },
         {
           "id": "memory-detail",
           "kind": "detail",
-          "title": { "en": "Memory detail", "zh-CN": "记忆详情" },
+          "title": {
+            "en": "Memory detail",
+            "zh-CN": "记忆详情"
+          },
           "icon": "database"
         }
       ],
+      "memoryBackend": {
+        "id": "magpie",
+        "title": {
+          "en": "Magpie Memory",
+          "zh-CN": "Magpie 记忆"
+        },
+        "description": {
+          "en": "Kettu's memory stored in Magpie's shared memory: global entries are memories without reserved tags; project and Bot layers use kettu-project-<key> and kettu-bot-<id> tags.",
+          "zh-CN": "把 Kettu 的记忆存到 Magpie 共享记忆：全局层是不带保留标签的记忆；项目层与 Bot 层分别用 kettu-project-<key>、kettu-bot-<id> 标签区分。"
+        },
+        "layers": [
+          "global",
+          "project",
+          "bot"
+        ],
+        "capabilities": {
+          "semanticSearch": false,
+          "write": true,
+          "update": true,
+          "delete": true,
+          "sessionContext": true
+        }
+      },
       "tools": [
         {
           "name": "list_models",
           "description": "List models exposed by the configured Magpie gateway.",
-          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
         },
         {
           "name": "invoke_model",
@@ -100,25 +239,42 @@
           "inputSchema": {
             "type": "object",
             "properties": {
-              "model": { "type": "string" },
-              "prompt": { "type": "string" }
+              "model": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              }
             },
-            "required": ["model", "prompt"],
+            "required": [
+              "model",
+              "prompt"
+            ],
             "additionalProperties": false
           }
         },
         {
           "name": "list_resources",
           "description": "List Magpie Library read-only: skills and instruction sets from the Library API, and MCP servers from the gateway MCP hub.",
-          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
         },
         {
           "name": "read_skill",
           "description": "Read a Skill's SKILL.md from the Magpie Library read-only.",
           "inputSchema": {
             "type": "object",
-            "properties": { "name": { "type": "string" } },
-            "required": ["name"],
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
             "additionalProperties": false
           }
         },
@@ -127,21 +283,38 @@
           "description": "Search Magpie persistent memory read-only and return matching entries.",
           "inputSchema": {
             "type": "object",
-            "properties": { "query": { "type": "string" } },
-            "required": ["query"],
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
             "additionalProperties": false
           }
         },
         {
           "name": "list_quotas",
           "description": "List Magpie provider quota readings read-only, without account names: per-window used and remaining percent, display amounts and wallet balances.",
-          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
         },
         {
           "name": "get_usage",
           "description": "Read today's Magpie usage read-only: calls, errors, tokens and cost in total and per model.",
-          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
         }
+      ],
+      "events": [
+        "session.beforeSend"
       ]
     }
   }

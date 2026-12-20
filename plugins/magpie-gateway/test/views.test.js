@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.18 dashboard: every declared view is answered by the
+// Contract tests for the 0.18.0 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -36,7 +36,7 @@ const USAGE = {
   providers: [], agents: []
 };
 const LIBRARY = {
-  skills: [{ name: "magpie-api", description: "Read magpie API", check: { commit: "5dede0ee7548cfb3b1aea5da9f6a630c7bf2936b" } }],
+  skills: [{ name: "magpie-api", description: "Read magpie API", repo: "magpie-community/plugins", check: { commit: "5dede0ee7548cfb3b1aea5da9f6a630c7bf2936b" } }],
   instructions: { sets: [{ id: "default", name: "", text: "", on: true }] }
 };
 const MEMORY = {
@@ -74,9 +74,15 @@ function memoryAnswer(memoryData, args) {
   const query = String(args && args.query || "").toLowerCase();
   const limit = Math.min(50, Math.max(1, Number(args && args.limit) || 10));
   const lines = (Array.isArray(memoryData && memoryData.memories) ? memoryData.memories : [])
-    .filter((entry) => !query || [entry.text, entry.why, entry.kind, entry.scope].filter((value) => typeof value === "string").join(" ").toLowerCase().includes(query))
+    .filter((entry) => !query || [entry.text, entry.why, entry.kind, entry.scope, ...(Array.isArray(entry.tags) ? entry.tags : [])].filter((value) => typeof value === "string").join(" ").toLowerCase().includes(query))
     .slice(0, limit)
-    .map((entry) => `[${entry.id}] ${entry.kind}, ${entry.scope}, ${String(entry.updated).slice(0, 16)}Z: ${entry.text}${entry.why ? ` (why: ${entry.why})` : ""}`);
+    .map((entry) => {
+      const tags = Array.isArray(entry.tags) && entry.tags.length ? `, #${entry.tags.join(" #")}` : "";
+      const parts = String(entry.text).split("\n");
+      parts[parts.length - 1] += entry.why ? ` (why: ${entry.why})` : "";
+      const body = parts.map((line, index) => index === 0 ? line : (line ? "  " + line : "")).join("\n");
+      return `[${entry.id}] ${entry.kind}, ${entry.scope || "everywhere"}${tags}, ${String(entry.updated).slice(0, 16)}Z: ${body}`;
+    });
   return lines.join("\n") + (lines.length ? "\n" : "") + "(looked in: everywhere)";
 }
 
@@ -175,7 +181,8 @@ test("V-003 the quota dashboard shows readable totals and native tags without fa
   assert.equal(ac.subtitle, undefined);
   assert.equal(ac.end, undefined);
   assert.deepEqual(ac.badges, [{ text: "$745.19", tone: "success" }]);
-  assert.deepEqual(data.actions.map((action) => action.label), ["额度", "用量", "模型", "资源库", "记忆"]);
+  assert.deepEqual(data.actions.map((action) => action.label), ["额度", "用量", "模型", "Skill", "MCP", "记忆"]);
+  assert.equal(data.actions.some((action) => /prev|next/.test(action.id)), false, "the quota page has no pager");
   assert.equal(data.scope.includes("显示：剩余"), false, "the quota mode is shown only by the fixed top row");
   assert.equal(data.actions.some((action) => /refresh|toggle-quota-mode/.test(action.id)), false);
   assert.equal(JSON.stringify(data).includes("wb-account"), false);
@@ -309,7 +316,7 @@ test("V-006c usage metrics are native rounded tags with actual units", async () 
   } });
   await api.viewAction("dashboard", "module-usage");
   const data = await api.viewData("dashboard");
-  assert.deepEqual(data.scope, ["今日 · 1 次调用", "$0.00", "1.0k 输入 / 200 输出 / 300 缓存"]);
+  assert.deepEqual(data.scope, ["今日 · 1 次调用", "$0.00", "1.0k 输入 / 200 输出 / 300 缓存", "1-1 / 1 个模型 · 第 1/1 页"]);
   const summary = data.rows.find((row) => row.id === "usage-summary");
   assert.deepEqual(summary.badges, [
     { text: "美元", tone: "success" },
@@ -327,26 +334,53 @@ test("V-006c usage metrics are native rounded tags with actual units", async () 
   assert.equal(row.end, undefined);
 });
 
-test("V-007 the inline dashboard switch opens Library and reads Skill content read-only", async () => {
+test("V-007 the inline dashboard switch opens Skill and MCP separately and reads Skill content read-only", async () => {
   const { api } = makeViewHarness();
-  await api.viewAction("dashboard", "module-library");
-  const library = await api.viewData("dashboard");
-  assert.equal(validateView("list", library, IDS), null);
-  const skill = library.rows.find((row) => row.id === "skill:magpie-api");
-  assert.deepEqual(skill.actions, [{ id: "open", label: "读取", icon: "file", open: { view: "skill", params: { name: "magpie-api" } } }]);
-  const mcp = library.rows.find((row) => row.id === "mcp:github");
-  assert.deepEqual(mcp.actions, [{ id: "open", label: "查看介绍", icon: "info", open: { view: "resource-detail", params: { type: "mcp", name: "github" } } }]);
-  assert.deepEqual(mcp.badges, [{ text: "MCP", tone: "info" }, { text: "今日调用 12", tone: "neutral" }]);
-  assert.equal(mcp.subtitle, "工具：2 个");
-  assert.equal(library.rows.some((row) => row.id === "mcp:magpie-memory"), true, "MCP servers come from the hub's tool list");
-  assert.equal(JSON.stringify(library).includes("test-key"), false);
+  await api.viewAction("dashboard", "module-skill");
+  const sources = await api.viewData("dashboard");
+  assert.equal(validateView("list", sources, IDS), null);
+  assert.deepEqual(sources.scope, ["Skill", "1-1 / 1 个来源 · 1 个 Skill", "第 1/1 页"]);
+  const source = sources.rows[0];
+  assert.equal(source.id, "skill-source:magpie-community/plugins");
+  assert.equal(source.title, "magpie-community/plugins");
+  assert.equal(source.subtitle, "1 个 Skill");
+  assert.deepEqual(source.actions, [{ id: "open", label: "查看 Skill", icon: "list", open: { view: "skill-group", params: { source: "magpie-community/plugins" } } }], "rows have one action, so no right-side menu appears");
+  assert.equal(sources.rows.some((row) => row.id.startsWith("mcp:")), false, "Skill and MCP are no longer mixed");
+  assert.equal(sources.actions.some((action) => action.id === "module-library"), false, "no Library button remains");
+  const grouped = await api.viewData("skill-group", { source: "magpie-community/plugins" });
+  assert.equal(validateView("list", grouped, IDS), null);
+  assert.deepEqual(grouped.scope, ["Skill", "magpie-community/plugins · 1-1 / 1 个 Skill", "第 1/1 页"]);
+  assert.deepEqual(grouped.actions.map((action) => action.id), ["back", "skill-filter", "skill-group-prev", "skill-group-next"]);
+  assert.equal(grouped.actions[0].label, "返回 Skill");
+  assert.equal(grouped.actions[1].label, "查找 Skill");
+  assert.equal(grouped.actions[3].disabled, true);
+  const skill = grouped.rows.find((row) => row.id === "skill:magpie-api");
+  assert.equal(skill.badges, undefined, "Skill rows carry no redundant Skill badge");
+  assert.deepEqual(skill.actions, [{ id: "open", label: "读取", icon: "file", open: { view: "skill", params: { name: "magpie-api" } } }], "Skill rows have no right-side menu");
+  const missingSource = await api.viewData("skill-group", { source: "missing/source" });
+  assert.equal(validateView("list", missingSource, IDS), null);
+  assert.equal(missingSource.rows.length, 0);
+  assert.equal(missingSource.empty.title, "没有找到来源");
   const detail = await api.viewData("skill", { name: "magpie-api" });
   assert.equal(detail.body, "# Skill\nbody", "the hub get_skill note is stripped from SKILL.md");
   assert.match(detail.subtitle, /只读/);
+  assert.deepEqual(detail.actions, [{ id: "back", label: "返回 Skill", icon: "list", open: { view: "dashboard" } }]);
+  await api.viewAction("dashboard", "module-mcp");
+  const servers = await api.viewData("dashboard");
+  assert.equal(validateView("list", servers, IDS), null);
+  assert.deepEqual(servers.scope, ["MCP", "1-2 / 2 个 MCP", "第 1/1 页"]);
+  const mcp = servers.rows.find((row) => row.id === "mcp:github");
+  assert.deepEqual(mcp.actions, [{ id: "open", label: "查看介绍", icon: "info", open: { view: "resource-detail", params: { type: "mcp", name: "github" } } }]);
+  assert.deepEqual(mcp.badges, [{ text: "今日调用 12", tone: "neutral" }], "MCP rows carry no redundant MCP badge");
+  assert.equal(mcp.subtitle, "工具：2 个");
+  assert.equal(servers.rows.some((row) => row.id === "mcp:magpie-memory"), true, "MCP servers come from the hub's tool list");
+  assert.equal(servers.rows.some((row) => row.id.startsWith("skill:")), false);
+  assert.equal(JSON.stringify(servers).includes("test-key"), false);
   const mcpDetail = await api.viewData("resource-detail", { type: "mcp", name: "github" });
   assert.equal(validateView("detail", mcpDetail, IDS), null);
   assert.match(JSON.stringify(mcpDetail), /MCP/);
   assert.match(JSON.stringify(mcpDetail), /只读/);
+  assert.deepEqual(mcpDetail.actions, [{ id: "back", label: "返回 MCP", icon: "list", open: { view: "dashboard" } }]);
   assert.deepEqual(mcpDetail.fields.find((field) => field.label === "今日调用"), { label: "今日调用", value: "12 次" });
   assert.deepEqual(mcpDetail.fields.find((field) => field.label === "工具"), { label: "工具", value: "2 个" });
   assert.match(mcpDetail.body, /- `github__get_file_contents`\n  Read a file from a repository/);
@@ -361,7 +395,7 @@ test("V-007d MCP tool descriptions stay plain text on their own line", async () 
     { name: "github__beta", description: "1. numbered *item*" },
     { name: "github__gamma", description: "" }
   ] } } });
-  await api.viewAction("dashboard", "module-library");
+  await api.viewAction("dashboard", "module-mcp");
   const detail = await api.viewData("resource-detail", { type: "mcp", name: "github" });
   assert.equal(validateView("detail", detail, IDS), null);
   assert.equal(detail.body, "- `github__alpha`\n  \\- \\*\\*bold\\*\\* \\`code\\` \\[link\\](https://example.test)\n- `github__beta`\n  1\\. numbered \\*item\\*\n- `github__gamma`");
@@ -379,10 +413,10 @@ test("V-007b an MCP call count that does not belong to the server is not shown",
       "ptrade__": { total: 3, rows: [{ req: "github__list_releases", operation: "execute_tool", kind: "mcp" }] }
     }
   });
-  await api.viewAction("dashboard", "module-library");
-  const library = await api.viewData("dashboard");
-  assert.deepEqual(library.rows.find((row) => row.id === "mcp:github").badges, [{ text: "MCP", tone: "info" }, { text: "今日调用 0", tone: "neutral" }]);
-  assert.deepEqual(library.rows.find((row) => row.id === "mcp:ptrade").badges, [{ text: "MCP", tone: "info" }]);
+  await api.viewAction("dashboard", "module-mcp");
+  const servers = await api.viewData("dashboard");
+  assert.deepEqual(servers.rows.find((row) => row.id === "mcp:github").badges, [{ text: "今日调用 0", tone: "neutral" }]);
+  assert.equal(servers.rows.find((row) => row.id === "mcp:ptrade").badges, undefined);
   const ptrade = await api.viewData("resource-detail", { type: "mcp", name: "ptrade" });
   assert.equal(validateView("detail", ptrade, IDS), null);
   assert.deepEqual(ptrade.fields.find((field) => field.label === "今日调用"), { label: "今日调用", value: "无法统计" });
@@ -390,13 +424,21 @@ test("V-007b an MCP call count that does not belong to the server is not shown",
   assert.match(ptrade.body, /- `ptrade__search_api`\n  Search API/);
 });
 
-test("V-007c an unreadable MCP hub never breaks the Library or the MCP detail", async () => {
+test("V-007c an unreadable MCP hub never breaks Skill or the MCP detail", async () => {
   const { api } = makeViewHarness({ toolsData: { jsonrpc: "2.0", id: 1, error: { code: -32601, message: "Method not found" } } });
-  await api.viewAction("dashboard", "module-library");
-  const library = await api.viewData("dashboard");
-  assert.equal(validateView("list", library, IDS), null);
-  assert.equal(library.rows.some((row) => row.id === "skill:magpie-api"), true);
-  assert.equal(library.rows.some((row) => row.id.startsWith("mcp:")), false);
+  await api.viewAction("dashboard", "module-skill");
+  const sources = await api.viewData("dashboard");
+  assert.equal(validateView("list", sources, IDS), null);
+  assert.equal(sources.rows.some((row) => row.id === "skill-source:magpie-community/plugins"), true);
+  assert.equal(sources.rows.some((row) => row.id.startsWith("mcp:")), false);
+  const grouped = await api.viewData("skill-group", { source: "magpie-community/plugins" });
+  assert.equal(grouped.rows.some((row) => row.id === "skill:magpie-api"), true);
+  await api.viewAction("dashboard", "module-mcp");
+  const servers = await api.viewData("dashboard");
+  assert.equal(validateView("list", servers, IDS), null);
+  assert.equal(servers.rows.length, 0);
+  assert.equal(servers.empty.title, "没有 MCP");
+  assert.equal(servers.actions.some((action) => action.id === "mcp-next" && action.disabled === true), true);
   const detail = await api.viewData("resource-detail", { type: "mcp", name: "github" });
   assert.equal(validateView("detail", detail, IDS), null);
   assert.equal(detail.title, "未找到资源");
@@ -408,6 +450,12 @@ test("V-008 the inline dashboard switch opens recent memory", async () => {
   const data = await api.viewData("dashboard");
   assert.equal(validateView("list", data, IDS), null);
   assert.deepEqual(data.rows.map((row) => row.id), ["m_1", "m_2"]);
+  assert.equal(data.rows[0].title, "why one", "the short reason is the row title");
+  assert.equal(data.rows[0].subtitle, "first", "the detailed memory is the small line below");
+  assert.deepEqual(data.rows[0].badges, [{ text: "偏好", tone: "info" }, { text: "全局", tone: "success" }]);
+  assert.equal(data.rows[1].title, "second", "a memory without a reason falls back to its first line");
+  assert.equal(data.rows[1].subtitle, undefined);
+  assert.deepEqual(data.rows[1].badges, [{ text: "事实", tone: "info" }, { text: "全局", tone: "success" }]);
   const updated = new Date("2026-12-19T03:07:07Z");
   const pad2 = (/** @type {number} */ n) => (n < 10 ? "0" : "") + n;
   assert.equal(data.rows[0].end, `${pad2(updated.getMonth() + 1)}-${pad2(updated.getDate())} ${pad2(updated.getHours())}:${pad2(updated.getMinutes())}`);
@@ -416,8 +464,49 @@ test("V-008 the inline dashboard switch opens recent memory", async () => {
   const detail = await api.viewData("memory-detail", { id: "m_1" });
   assert.equal(validateView("detail", detail, IDS), null);
   assert.equal(detail.body, "first");
-  assert.match(detail.fields[0].value, /preference · global/);
+  assert.deepEqual(detail.fields.map((field) => field.label), ["类型", "层", "更新时间", "原因"]);
+  assert.equal(detail.fields[0].value, "偏好");
+  assert.equal(detail.fields[1].value, "全局");
+  assert.equal(detail.fields[3].value, "why one");
+  assert.equal(detail.fields.some((field) => field.label === "范围"), false);
   assert.deepEqual(detail.actions, [{ id: "back", label: "返回记忆", icon: "list", open: { view: "dashboard" } }]);
+});
+
+test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after the title", async () => {
+  const memoryData = { memories: [
+    { id: "m_g", text: "全局正文", why: "短原因", kind: "fact", scope: "everywhere", tags: ["tagx", "配色"], updated: "2026-12-20T10:00:00Z" },
+    { id: "m_p", text: "项目正文第一行\n项目正文第二行", why: "项目原因", kind: "rule", scope: "everywhere", tags: ["kettu-project-kettu-magpie", "shared", "topic"], updated: "2026-12-20T09:00:00Z" },
+    { id: "m_b", text: "Bot 决定", why: "", kind: "episode", scope: "everywhere", tags: ["kettu-bot-bot1"], updated: "2026-12-20T08:00:00Z" },
+    { id: "m_x", text: "跨层", why: "", kind: "mystery", scope: "everywhere", tags: ["kettu-project-a", "kettu-bot-b", "u1", "u2", "u3"], updated: "2026-12-20T07:00:00Z" }
+  ] };
+  const { api } = makeViewHarness({ memoryData });
+  await api.viewAction("dashboard", "module-memory");
+  const data = await api.viewData("dashboard");
+  assert.equal(validateView("list", data, IDS), null);
+  const row = (/** @type {string} */ id) => data.rows.find((item) => item.id === id);
+  assert.equal(row("m_p").title, "项目原因");
+  assert.equal(row("m_p").subtitle, "项目正文第一行\n项目正文第二行");
+  assert.deepEqual(row("m_p").badges, [
+    { text: "规则", tone: "info" }, { text: "项目", tone: "success" },
+    { text: "#shared", tone: "neutral" }, { text: "#topic", tone: "neutral" }
+  ]);
+  assert.deepEqual(row("m_g").badges, [
+    { text: "事实", tone: "info" }, { text: "全局", tone: "success" },
+    { text: "#tagx", tone: "neutral" }, { text: "#配色", tone: "neutral" }
+  ]);
+  assert.deepEqual(row("m_b").badges, [{ text: "决定", tone: "info" }, { text: "Bot", tone: "success" }]);
+  assert.equal(row("m_b").title, "Bot 决定");
+  assert.equal(row("m_b").subtitle, undefined);
+  assert.deepEqual(row("m_x").badges, [
+    { text: "记忆", tone: "info" }, { text: "项目 + Bot", tone: "success" },
+    { text: "#u1 #u2 #u3", tone: "neutral" }
+  ]);
+  assert.equal(JSON.stringify(data).includes("everywhere"), false, "Magpie's scope word never reaches the panel");
+  const detail = await api.viewData("memory-detail", { id: "m_p" });
+  assert.equal(validateView("detail", detail, IDS), null);
+  assert.equal(detail.fields.find((/** @type {any} */ field) => field.label === "类型").value, "规则");
+  assert.equal(detail.fields.find((/** @type {any} */ field) => field.label === "层").value, "项目");
+  assert.equal(detail.fields.find((/** @type {any} */ field) => field.label === "标签").value, "#shared #topic");
 });
 
 test("V-008b memory is limited to ten rows and paged with previous/next actions", async () => {
@@ -442,6 +531,243 @@ test("V-008b memory is limited to ten rows and paged with previous/next actions"
   await api.viewAction("dashboard", "memory-prev");
   const back = await api.viewData("dashboard");
   assert.equal(back.rows[0].id, "m_1");
+});
+
+test("V-025 Skill find opens a form with a text input and filters sources and skills", async () => {
+  const skills = [
+    { name: "code-review", description: "Review code", repo: "cursor/plugins", check: { commit: "abcdef1234567890" } },
+    { name: "redocly-lint", description: "Lint OpenAPI", repo: "cursor/plugins", check: { commit: "abcdef1234567890" } },
+    { name: "magpie-api", description: "Read magpie API", repo: "magpie-community/plugins", check: { commit: "abcdef1234567890" } }
+  ];
+  const { api } = makeViewHarness({ libraryData: { skills } });
+  await api.viewAction("dashboard", "module-skill");
+  const unfiltered = await api.viewData("dashboard");
+  assert.deepEqual(unfiltered.rows.map((row) => row.title), ["cursor/plugins", "magpie-community/plugins"]);
+  assert.equal(unfiltered.actions.some((action) => action.id === "skill-filter" && action.label === "查找 Skill" && action.open.view === "skill-search"), true);
+  assert.equal(unfiltered.actions.some((action) => action.label.includes("筛选")), false, "the UI says 查找, not 筛选");
+  const form = await api.viewData("skill-search", {});
+  assert.equal(validateView("form", form, IDS), null);
+  assert.equal(form.fields.length, 1);
+  assert.equal(form.fields[0].key, "query");
+  assert.equal(form.fields[0].type, "text");
+  assert.equal(form.fields[0].value, "");
+  assert.equal(form.submit.id, "skill-filter-apply");
+  assert.equal(form.submit.label, "查找");
+  assert.equal(form.scope[2], "查找");
+  const applied = await api.viewAction("skill-search", "skill-filter-apply", { values: { query: "review" }, params: {} });
+  assert.equal(validateActionResult(applied, IDS), null);
+  assert.deepEqual(applied, { open: { view: "dashboard", params: { skillQuery: "review" } } });
+  const filtered = await api.viewData("dashboard", { skillQuery: "review" });
+  assert.equal(validateView("list", filtered, IDS), null);
+  assert.deepEqual(filtered.rows.map((row) => row.title), ["cursor/plugins"]);
+  assert.equal(filtered.rows[0].subtitle, "1 个 Skill");
+  assert.deepEqual(filtered.scope, ["Skill", "1-1 / 1 个来源 · 1 个 Skill", "第 1/1 页", "查找：review"]);
+  assert.equal(filtered.actions.find((action) => action.id === "skill-filter-clear").label, "清除查找");
+  assert.equal(filtered.actions.some((action) => action.id === "skill-filter-clear"), true);
+  const group = await api.viewData("skill-group", { source: "cursor/plugins", skillQuery: "review" });
+  assert.equal(validateView("list", group, IDS), null);
+  assert.deepEqual(group.rows.map((row) => row.id), ["skill:code-review"]);
+  assert.deepEqual(group.scope, ["Skill", "cursor/plugins · 1-1 / 1 个 Skill", "第 1/1 页", "查找：review"]);
+  assert.equal(group.actions.some((action) => action.id === "skill-filter-clear"), true);
+  assert.equal(group.actions.find((action) => action.id === "skill-filter").label, "查找 Skill");
+  assert.deepEqual(group.rows[0].actions.map((action) => action.id), ["open"]);
+  const sourceForm = await api.viewData("skill-search", { source: "cursor/plugins", skillQuery: "review" });
+  assert.equal(validateView("form", sourceForm, IDS), null);
+  assert.equal(sourceForm.fields[0].value, "review");
+  assert.deepEqual(sourceForm.actions[0].open, { view: "skill-group", params: { source: "cursor/plugins", skillQuery: "review" } });
+  const appliedSource = await api.viewAction("skill-search", "skill-filter-apply", { values: { query: "redocly" }, params: { source: "cursor/plugins" } });
+  assert.deepEqual(appliedSource, { open: { view: "skill-group", params: { source: "cursor/plugins", skillQuery: "redocly" } } });
+  const clearedGroup = await api.viewAction("skill-group", "skill-filter-clear", { params: { source: "cursor/plugins" } });
+  assert.deepEqual(clearedGroup, { open: { view: "skill-group", params: { source: "cursor/plugins" } } });
+  const cleared = await api.viewAction("dashboard", "skill-filter-clear", {});
+  assert.deepEqual(cleared, { open: { view: "dashboard" } });
+  const none = await api.viewData("dashboard", { skillQuery: "zzz-nothing" });
+  assert.equal(validateView("list", none, IDS), null);
+  assert.equal(none.rows.length, 0);
+  assert.equal(none.empty.title, "没有匹配的 Skill");
+  const cappedForm = await api.viewData("skill-search", { skillQuery: "x".repeat(150) });
+  assert.equal(cappedForm.fields[0].value.length, 100);
+});
+
+test("V-027 MCP and memory modules also have a Find button and text input form", async () => {
+  const { api } = makeViewHarness();
+  await api.viewAction("dashboard", "module-mcp");
+  const mcpList = await api.viewData("dashboard");
+  assert.equal(mcpList.actions.some((action) => action.id === "mcp-filter" && action.label === "查找 MCP" && action.open.view === "mcp-search"), true);
+  const mcpForm = await api.viewData("mcp-search", {});
+  assert.equal(validateView("form", mcpForm, IDS), null);
+  assert.equal(mcpForm.fields[0].key, "query");
+  assert.equal(mcpForm.fields[0].type, "text");
+  assert.equal(mcpForm.submit.id, "mcp-filter-apply");
+  assert.equal(mcpForm.submit.label, "查找");
+  assert.equal(mcpForm.scope[1], "查找");
+  const mcpApplied = await api.viewAction("mcp-search", "mcp-filter-apply", { values: { query: "github" }, params: {} });
+  assert.equal(validateActionResult(mcpApplied, IDS), null);
+  assert.deepEqual(mcpApplied, { open: { view: "dashboard", params: { mcpQuery: "github" } } });
+  const mcpFound = await api.viewData("dashboard", { mcpQuery: "github" });
+  assert.equal(validateView("list", mcpFound, IDS), null);
+  assert.deepEqual(mcpFound.rows.map((row) => row.id), ["mcp:github"]);
+  assert.deepEqual(mcpFound.scope, ["MCP", "1-1 / 1 个 MCP", "第 1/1 页", "查找：github"]);
+  assert.equal(mcpFound.actions.find((action) => action.id === "mcp-filter-clear").label, "清除查找");
+  const mcpNone = await api.viewData("dashboard", { mcpQuery: "zzz-nothing" });
+  assert.equal(validateView("list", mcpNone, IDS), null);
+  assert.equal(mcpNone.empty.title, "没有匹配的 MCP");
+  const mcpCleared = await api.viewAction("dashboard", "mcp-filter-clear", {});
+  assert.deepEqual(mcpCleared, { open: { view: "dashboard" } });
+
+  await api.viewAction("dashboard", "module-memory");
+  const memoryList = await api.viewData("dashboard");
+  assert.equal(memoryList.actions.some((action) => action.id === "memory-filter" && action.label === "查找记忆" && action.open.view === "memory-search"), true);
+  const memoryForm = await api.viewData("memory-search", {});
+  assert.equal(validateView("form", memoryForm, IDS), null);
+  assert.equal(memoryForm.fields[0].key, "query");
+  assert.equal(memoryForm.submit.id, "memory-filter-apply");
+  assert.equal(memoryForm.submit.label, "查找");
+  const memoryApplied = await api.viewAction("memory-search", "memory-filter-apply", { values: { query: "why one" }, params: {} });
+  assert.deepEqual(memoryApplied, { open: { view: "dashboard", params: { memoryQuery: "why one" } } });
+  const memoryFound = await api.viewData("dashboard", { memoryQuery: "why one" });
+  assert.equal(validateView("list", memoryFound, IDS), null);
+  assert.deepEqual(memoryFound.rows.map((row) => row.id), ["m_1"]);
+  assert.deepEqual(memoryFound.scope, ["记忆", "1-1 / 1 条", "第 1/1 页", "查找：why one"]);
+  assert.equal(memoryFound.actions.find((action) => action.id === "memory-filter-clear").label, "清除查找");
+  const byKind = await api.viewData("dashboard", { memoryQuery: "偏好" });
+  assert.deepEqual(byKind.rows.map((row) => row.id), ["m_1"]);
+  const memoryNone = await api.viewData("dashboard", { memoryQuery: "zzz-nothing" });
+  assert.equal(validateView("list", memoryNone, IDS), null);
+  assert.equal(memoryNone.empty.title, "没有匹配的记忆");
+  const memoryCleared = await api.viewAction("dashboard", "memory-filter-clear", {});
+  assert.deepEqual(memoryCleared, { open: { view: "dashboard" } });
+});
+
+test("V-026 any message containing Magpie finds Library skills and attaches their SKILL.md", async () => {
+  const { api, requests } = makeViewHarness({ libraryData: { skills: [
+    { name: "ponytail", description: "Lazy senior dev", repo: "dietrichgebert/ponytail", check: { commit: "abcdef1234567890" } },
+    { name: "magpie-sessions", description: "Search sessions", repo: "magpie-community/plugins", check: { commit: "abcdef1234567890" } },
+    { name: "magpie-api", description: "Read magpie API", repo: "magpie-community/plugins", check: { commit: "abcdef1234567890" } }
+  ] } });
+  const before = requests.length;
+  assert.deepEqual(await api.skillAttachment({ text: "今天天气怎么样" }), { attach: [] });
+  assert.equal(requests.length, before, "a message without Magpie makes no gateway request");
+  const one = await api.skillAttachment({ text: "用 Magpie 的技能 ponytail 来实现这个需求" });
+  assert.equal(one.attach.length, 1);
+  assert.equal(one.attach[0].title, "Magpie 技能 ponytail");
+  assert.match(one.attach[0].text, /ponytail/);
+  assert.match(one.attach[0].text, /通过 Magpie 网关/);
+  assert.match(one.attach[0].text, /# Skill\nbody/);
+  const hubCall = requests.map((request) => { try { return JSON.parse(request.body || "{}"); } catch { return {}; } })
+    .find((rpc) => rpc.method === "tools/call" && rpc.params && rpc.params.name === "get_skill");
+  assert.deepEqual(hubCall.params.arguments, { name: "ponytail" });
+  const two = await api.skillAttachment({ text: "用Magpie技能 ponytail 和 magpie-sessions 来实现" });
+  assert.deepEqual(two.attach.map((item) => item.title), ["Magpie 技能 ponytail", "Magpie 技能 magpie-sessions"]);
+  assert.match(two.attach[1].text, /magpie-sessions/);
+  const noSkillWord = await api.skillAttachment({ text: "用 Magpie 的 ponytail 来实现" });
+  assert.deepEqual(noSkillWord.attach.map((item) => item.title), ["Magpie 技能 ponytail"], "技能 is optional");
+  const lowerCaseWord = await api.skillAttachment({ text: "用 mAgPiE 的技能 PONYTAIL 来做" });
+  assert.deepEqual(lowerCaseWord.attach.map((item) => item.title), ["Magpie 技能 ponytail"], "Magpie and known names are case-insensitive");
+  const tokenOnly = await api.skillAttachment({ text: "magpie ponytail" });
+  assert.deepEqual(tokenOnly.attach.map((item) => item.title), ["Magpie 技能 ponytail"], "a standalone Library skill token also matches");
+  const noSkill = await api.skillAttachment({ text: "Magpie 网关正常吗" });
+  assert.deepEqual(noSkill, { attach: [] }, "Magpie without a Library skill name attaches nothing");
+  const quoted = await api.skillAttachment({ text: "使用 Magpie 的技能「ponytail」来处理" });
+  assert.deepEqual(quoted.attach.map((item) => item.title), ["Magpie 技能 ponytail"]);
+});
+
+test("V-024 every module except quotas paginates ten items per page", async () => {
+  const models = Array.from({ length: 12 }, (_, i) => ({ id: `model-${i + 1}`, display_name: `Model ${i + 1}`, owned_by: "ac" }));
+  const usageModels = Array.from({ length: 12 }, (_, i) => ({ name: `um-${i + 1}`, provider: "ac", calls: 12 - i, cost: 0, credits: 0 }));
+  const memories = Array.from({ length: 12 }, (_, i) => ({ id: `m_${i + 1}`, text: `memory ${i + 1}`, why: `reason ${i + 1}`, kind: "fact", scope: "everywhere", updated: `2026-12-20T${String(23 - i).padStart(2, "0")}:00:00Z` }));
+  const skills = [
+    ...Array.from({ length: 12 }, (_, i) => ({ name: `big-${String(i + 1).padStart(2, "0")}`, description: `big skill ${i + 1}`, repo: "org/big", check: { commit: "abcdef1234567890" } })),
+    ...Array.from({ length: 10 }, (_, i) => ({ name: `small-${String(i + 1).padStart(2, "0")}`, description: `small skill ${i + 1}`, repo: `org/small-${String(i + 1).padStart(2, "0")}`, check: { commit: "abcdef1234567890" } }))
+  ];
+  const tools = Array.from({ length: 12 }, (_, i) => ({ name: `srv${String(i + 1).padStart(2, "0")}__tool`, description: `tool ${i + 1}` }));
+  const { api } = makeViewHarness({
+    modelData: { data: models },
+    usageData: { period: "today", calls: 78, errors: 0, cost: 0, credits: 0, input: 1000, output: 100, cache_read: 0, models: usageModels },
+    memoryData: { memories },
+    libraryData: { skills },
+    toolsData: { jsonrpc: "2.0", id: 1, result: { tools } }
+  });
+  const quota = await api.viewData("dashboard");
+  assert.equal(quota.actions.some((action) => action.id.startsWith("quotas-")), false, "the quota page has no pager");
+
+  await api.viewAction("dashboard", "module-models");
+  const modelPage1 = await api.viewData("dashboard");
+  assert.equal(modelPage1.rows.length, 10);
+  assert.deepEqual(modelPage1.scope, ["模型", "1-10 / 12 个模型", "第 1/2 页"]);
+  assert.equal(modelPage1.actions.find((action) => action.id === "models-prev").disabled, true);
+  assert.equal(modelPage1.actions.find((action) => action.id === "models-next").disabled, false);
+  await api.viewAction("dashboard", "models-next");
+  const modelPage2 = await api.viewData("dashboard");
+  assert.deepEqual(modelPage2.rows.map((row) => row.id), ["model-11", "model-12"]);
+  assert.deepEqual(modelPage2.scope, ["模型", "11-12 / 12 个模型", "第 2/2 页"]);
+  assert.equal(modelPage2.actions.find((action) => action.id === "models-next").disabled, true);
+  await api.viewAction("dashboard", "models-next");
+  assert.equal((await api.viewData("dashboard")).scope[1], "11-12 / 12 个模型", "a page past the end is clamped");
+  await api.viewAction("dashboard", "refresh");
+  assert.equal((await api.viewData("dashboard")).scope[1], "1-10 / 12 个模型", "refresh returns to the first page");
+
+  await api.viewAction("dashboard", "module-usage");
+  const usagePage1 = await api.viewData("dashboard");
+  assert.equal(usagePage1.rows.length, 11, "the summary row stays above ten model rows");
+  assert.equal(usagePage1.rows[0].id, "usage-summary");
+  assert.equal(usagePage1.rows.filter((row) => row.id !== "usage-summary").length, 10);
+  assert.equal(usagePage1.scope[3], "1-10 / 12 个模型 · 第 1/2 页");
+  assert.equal(usagePage1.actions.find((action) => action.id === "usage-prev").disabled, true);
+  await api.viewAction("dashboard", "usage-next");
+  const usagePage2 = await api.viewData("dashboard");
+  assert.equal(usagePage2.rows.length, 3);
+  assert.equal(usagePage2.rows[0].id, "usage-summary");
+  assert.equal(usagePage2.scope[3], "11-12 / 12 个模型 · 第 2/2 页");
+
+  await api.viewAction("dashboard", "module-skill");
+  const skillPage1 = await api.viewData("dashboard");
+  assert.equal(skillPage1.rows.length, 10);
+  assert.deepEqual(skillPage1.scope, ["Skill", "1-10 / 11 个来源 · 22 个 Skill", "第 1/2 页"]);
+  assert.equal(skillPage1.rows[0].id, "skill-source:org/big");
+  assert.equal(skillPage1.rows[0].subtitle, "12 个 Skill");
+  await api.viewAction("dashboard", "skill-next");
+  const skillPage2 = await api.viewData("dashboard");
+  assert.deepEqual(skillPage2.rows.map((row) => row.id), ["skill-source:org/small-10"]);
+  assert.equal(skillPage2.actions.find((action) => action.id === "skill-next").disabled, true);
+  const groupPage1 = await api.viewData("skill-group", { source: "org/big" });
+  assert.equal(validateView("list", groupPage1, IDS), null);
+  assert.equal(groupPage1.rows.length, 10);
+  assert.deepEqual(groupPage1.scope, ["Skill", "org/big · 1-10 / 12 个 Skill", "第 1/2 页"]);
+  assert.equal(groupPage1.actions.find((action) => action.id === "skill-group-prev").disabled, true);
+  assert.equal(groupPage1.actions.find((action) => action.id === "skill-group-next").disabled, false);
+  await api.viewAction("skill-group", "skill-group-next");
+  const groupPage2 = await api.viewData("skill-group", { source: "org/big" });
+  assert.deepEqual(groupPage2.rows.map((row) => row.id), ["skill:big-11", "skill:big-12"]);
+  assert.equal(groupPage2.scope[2], "第 2/2 页");
+  assert.equal(groupPage2.actions.find((action) => action.id === "skill-group-next").disabled, true);
+  const smallGroup = await api.viewData("skill-group", { source: "org/small-01" });
+  assert.equal(smallGroup.scope[2], "第 1/1 页", "a different source starts at page 1");
+
+  await api.viewAction("dashboard", "module-mcp");
+  const mcpPage1 = await api.viewData("dashboard");
+  assert.equal(mcpPage1.rows.length, 10);
+  assert.deepEqual(mcpPage1.scope, ["MCP", "1-10 / 12 个 MCP", "第 1/2 页"]);
+  await api.viewAction("dashboard", "mcp-next");
+  const mcpPage2 = await api.viewData("dashboard");
+  assert.deepEqual(mcpPage2.rows.map((row) => row.id), ["mcp:srv11", "mcp:srv12"]);
+
+  await api.viewAction("dashboard", "module-memory");
+  assert.equal((await api.viewData("dashboard")).rows.length, 10);
+  await api.viewAction("dashboard", "memory-next");
+  assert.equal((await api.viewData("dashboard")).rows.length, 2);
+
+  await api.viewAction("dashboard", "module-skill");
+  assert.equal((await api.viewData("dashboard")).scope[1], "1-10 / 11 个来源 · 22 个 Skill", "switching back resets the page");
+  await api.viewAction("dashboard", "skill-next");
+  const status = await api.viewData("status");
+  assert.equal(status.rows.length, 1);
+  assert.equal(status.rows[0].id, "skill-source:org/small-10");
+  assert.equal(status.actions.find((action) => action.id === "skill-next").disabled, true);
+  await api.viewAction("status", "skill-prev");
+  const back = await api.viewData("status");
+  assert.equal(back.rows.length, 10);
+  assert.equal(back.rows[0].id, "skill-source:org/big");
 });
 
 test("V-009 the inline toggle switches the mode and the header reload always rereads kept quotas", async () => {
@@ -663,7 +989,7 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   assert.equal(status.rows.some((row) => row.id === "usage-currency"), false);
   assert.equal(status.rows.some((row) => row.id === "status-summary"), false);
   assert.ok(status.rows.some((row) => row.id === "codex"));
-  assert.deepEqual(status.actions.map((action) => action.id), ["module-quotas", "module-usage", "module-models", "module-library", "module-memory"]);
+  assert.deepEqual(status.actions.map((action) => action.id), ["module-quotas", "module-usage", "module-models", "module-skill", "module-mcp", "module-memory"]);
   assert.equal(status.actions.some((action) => action.id === "dashboard"), false, "no separate open-panel button remains");
   assert.equal(status.text, undefined);
   const toggled = await api.viewAction("status", "toggle-quota-mode");

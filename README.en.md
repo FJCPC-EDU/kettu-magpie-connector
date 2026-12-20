@@ -10,7 +10,7 @@
 <h3>Your LAN Magpie gateway, living in Kettu's side panel.</h3>
 
 <p>
-  A Kettu plugin: read-only <b>quotas</b>, <b>models</b>, <b>Library</b>, <b>memory</b> and <b>today's usage</b> from your <b>Magpie</b> gateway in the session side panel, plus seven tools for your agents — without leaving Kettu or handing your key to anyone.
+  A Kettu plugin: read-only <b>quotas</b>, <b>models</b>, <b>Skill</b>, <b>MCP</b>, <b>memory</b> and <b>today's usage</b> from your <b>Magpie</b> gateway in the session side panel, plus seven tools for your agents — without leaving Kettu or handing your key to anyone.
 </p>
 
 <p>
@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.18-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.18"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.0"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
@@ -49,7 +49,7 @@
 | **Magpie gateway origin** | The gateway's full URL, for example `http://192.168.1.10:3425` (scheme and port included, no trailing path). The plugin only talks to this one origin and rejects redirects. |
 | **Magpie gateway API key** | A gateway key created in Magpie, stored in Kettu's system keychain. |
 
-Key permissions: reading the **Library** (Skills and instruction sets) needs the key's write-library permission; reading **memory** needs memory-on-any-computer. Quotas, models, usage and MCP call counts work with a regular gateway key.
+Key permissions: reading **Skill** and **MCP** needs the key's write-library permission; reading **memory** needs memory-on-any-computer. Quotas, models and usage work with a regular gateway key.
 
 Model selection and injection are handled by Kettu's built-in Magpie provider preset (Settings → Model APIs → Magpie); the plugin never writes Kettu's model configuration.
 
@@ -61,16 +61,23 @@ Model selection and injection are handled by Kettu's built-in Magpie provider pr
 | --- | --- |
 | **Quotas** | Per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh. |
 | **Models** | The gateway's current model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF). |
-| **Library** | Skills, instruction sets and MCP servers from Magpie's Library; read a Skill's `SKILL.md`, see an MCP server's tools and today's call count. |
-| **Memory** | The gateway's active memories with text, kind, scope, updated time and reason; 10 per page. |
-| **Usage** | Today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. |
+| **Skill** | Skills from Magpie's Library grouped by source: sources come first with their Skill counts (10 sources per page); the bottom **Find Skill** button opens a form with a text input to find all sources or one source by name, description or source; open a source to list its Skills (10 per page) and read `SKILL.md`. |
+| **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a bottom **Find MCP** button. |
+| **Memory** | The gateway's active memories with the short reason as the title, the detailed text as the small line below, and badges after the title for the Chinese kind (for example 事实), layer (global/project/Bot) and Magpie tags (reserved tags hidden), without Magpie's scope; 10 per page with previous/next paging and a bottom **Find Memory** button. The plugin also works as Kettu's memory backend (see below). |
+| **Usage** | Today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
+
+Every module except quotas uses previous/next paging with 10 rows per page. Skill and MCP are separate modules now; there is no Library button or combined list, and Skill is grouped by source with a source's Skills on the next level.
+
+### Using Magpie skills through the gateway
+
+Any message containing `Magpie` (any case) makes the plugin look for skills through its `session.beforeSend` hook: write `用 Magpie 的技能 ponytail 来实现…`, `用 Magpie 的 ponytail` (技能 is optional), or `使用 Magpie 技能 magpie-sessions`; a standalone English word equal to a current Magpie Library skill name also counts. A matching skill is loaded with `get_skill` through the gateway MCP routing and its `SKILL.md` attached to the message; no skill folder is downloaded or saved locally. Join several names with 和 / 与 / 、 / commas (up to 5); a Magpie mention with no skill name attaches nothing.
 
 <p align="center">
   <img src="./assets/preview-models.svg" width="100%" alt="Models module: model names, providers, context windows, max output and capability tags">
 </p>
 
 <p align="center">
-  <img src="./assets/preview-library.svg" width="100%" alt="Library module: Skills, instruction sets and MCP servers with today's call counts">
+  <img src="./assets/preview-library.svg" width="100%" alt="Skill and MCP modules: Skill list, MCP servers and today's call counts">
 </p>
 
 <p align="center">
@@ -94,16 +101,17 @@ The plugin page's **Status** shows the panel directly (quotas module by default)
 The plugin only sends these requests to the gateway origin you entered:
 
 - Read-only `GET`: `/v1/models`, `/v1/magpie/quotas?kept=1`, `/v1/magpie/usage?period=today`, `/v1/magpie/admin/library/skills`, `/v1/magpie/admin/library/instructions`, `/v1/magpie/usage/requests`
-- Read-only MCP JSON-RPC: `POST /mcp/magpie/hub` (`tools/list`, `tools/call get_skill`), `POST /mcp/magpie/memory` (`tools/call memory_search`)
-- The only write: `POST /v1/chat/completions`, sent only when you call the `invoke_model` tool
+- Read-only MCP JSON-RPC: `POST /mcp/magpie/hub` (`tools/list`, `tools/call get_skill`; also called automatically when a skill is triggered), `POST /mcp/magpie/memory` (`tools/call memory_search`, `memory_context`; also used by the Kettu memory backend)
+- Memory writes: `POST /mcp/magpie/memory` `memory_save` and `memory_forget`, sent only after you choose Magpie Memory as Kettu's memory backend and run a Kettu memory action; requests carry `X-Magpie-Mcp-Client: Kettu`, so Magpie shows the origin as "kettu"
+- `POST /v1/chat/completions`: sent only when you call the `invoke_model` tool, and it spends quota
 
 <a id="privacy--security"></a>
 
 ## Privacy & security
 
-- The plugin declares the `tools`, `network.custom` and `network:open.er-api.com` permissions: gateway requests only go to the exact gateway origin you enter (redirects are rejected and text bodies are capped at 256 KiB); only when CNY display is chosen does it fetch the USD→CNY rate from `open.er-api.com` (no key is sent), falling back to 7.2 if the lookup fails.
+- The plugin declares `tools`, `network.custom`, `network:open.er-api.com`, `prompt.attach` and `sessions.content`: gateway requests only go to the exact gateway origin you enter (redirects are rejected and text bodies are capped at 256 KiB); only when CNY display is chosen does it fetch the USD→CNY rate from `open.er-api.com` (no key is sent), falling back to 7.2 if the lookup fails. `prompt.attach` and `sessions.content` are used only by the `session.beforeSend` hook to match the “用 Magpie 的技能 …” phrase and attach that skill's `SKILL.md`; message text is never stored or sent elsewhere, and only the skill name goes to the configured gateway.
 - The gateway key is sent only in the `Authorization` header of requests to that gateway and never appears in views, logs or tool results; `list_quotas` carries no account names.
-- Every panel view is read-only; the only tool that writes and spends quota is `invoke_model`. The plugin never writes memory or changes gateway settings.
+- Every panel view is read-only; `invoke_model` is the only tool that spends quota. The plugin never changes gateway settings. Once Magpie Memory is chosen as Kettu's memory backend, Kettu's own memory tools (`remember`, `update_memory`, `forget_memory`, ...) read and write Magpie shared memory through the plugin.
 - The plugin runs in Kettu's QuickJS sandbox: no file access, no shell, no Node modules.
 
 ## Tools
@@ -124,9 +132,13 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 
 | View | Kind | Where | Content |
 | --- | --- | --- | --- |
-| `dashboard` | list | Session side panel | Quotas, usage, models, Library and memory modules |
+| `dashboard` | list | Session side panel | Quotas, usage, models, Skill, MCP and memory modules, 10 per page except quotas |
 | `status` | list | Plugin page | Top bar with today's overview, showing the quota panel directly (modules switchable) |
 | `quota` | list | Secondary | Per-account totals / balances and windows under a provider |
+| `skill-search` | form | Secondary | Text input and submit to find Skills across all sources or one source |
+| `mcp-search` | form | Secondary | Text input and submit to find MCP servers |
+| `memory-search` | form | Secondary | Text input and submit to find memories |
+| `skill-group` | list | Secondary | Skills of one source, 10 per page with previous/next paging |
 | `skill` | detail | Secondary | A Skill's `SKILL.md`, read-only |
 | `resource-detail` | detail | Secondary | An MCP server's description, today's calls and tool list |
 | `memory-detail` | detail | Secondary | One memory's full text and metadata |
@@ -134,10 +146,31 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 ## Known limitations
 
 - Kettu Tier 2 list rows allow at most 4 native badges of 40 characters each, no custom images and no native progress bar; the plugin only uses Kettu's text and native rounded badges.
-- Memory reads at most 50 entries (the gateway's `memory_search` cap), shown 10 per page.
+- Every module except quotas shows 10 rows per page with previous/next paging; switching modules or refreshing returns to page 1.
+- Memory reads at most 50 entries (the gateway's `memory_search` cap), shown 10 per page; the Kettu memory backend has the same cap, so entries past 50 are not listed. Plugin responses cap at 256 KiB, so with long memories `memory_search` retries with fewer lines (50→25→…→1) and a page may hold fewer entries; a single memory over 256 KiB cannot be read.
+- The Kettu memory backend has no Magpie API to read one memory by id: `read_memory` re-checks the layer's first 50 entries first (external edits, archives and removals show at once), then retries with the cached entry's first line and the layer tag; before creating, the plugin checks whether the same text already exists in another layer (cross-layer duplicates return `duplicate`, because Magpie merges by text within Everywhere); clearing Kettu's description does not clear an existing Magpie `why`; memories written by Kettu are kind `fact`; lists without a query are newest-updated-first (pinned memories are not forced ahead), keyword searches keep Magpie's relevance order; deleting an archived memory again returns `deleted: false`; a text read directly from Magpie whose last line ends in a literal ` (why: …)` cannot be told apart from why (Magpie's line format has no escaping; entries written by Kettu are unaffected).
 - MCP details show only the tool list and today's call count, not Magpie's MCP address, transport or sign-in state.
+- The `session.beforeSend` hook has a 500 ms Kettu deadline; the plugin gives `get_skill` 400 ms. When the gateway is unavailable or the skill is unknown, the attachment explains the failure and the message is sent anyway. Kettu attaches at most 5 items per message, 16 KB each and 32 KB total; the plugin recognises up to 5 names joined together.
 - Panel refresh is controlled by Kettu: the plugin view API has no timed auto-refresh; data is re-read on the refresh button, on switching modules, or after plugin settings change.
 - Kettu Tier 2 plugins cannot register MCP servers at runtime. To use Magpie's MCP tools directly in Kettu, add a Streamable HTTP server manually in Kettu's MCP library: URL `http://<gateway-origin>/mcp/magpie/hub`, header `Authorization: Bearer <gateway key>`.
+
+<a id="kettu-memory-backend"></a>
+
+## Kettu memory backend
+
+The plugin declares a Kettu `memoryBackend` (id `magpie`); in **Settings → Memory** you can select **Magpie Memory** as the provider for the global, project and bot layers. Kettu's memory tools, session-start context and memory page then read and write Magpie shared memory, so Kettu's agents and Magpie's agents share one memory.
+
+Magpie's scope is not used (only "Everywhere" exists on Docker); layers are told apart by reserved tags:
+
+| Kettu layer | Memory in Magpie |
+| --- | --- |
+| global | memories with no `kettu-project-*` / `kettu-bot-*` tag (ordinary user tags are fine) |
+| project (key k) | memories carrying `kettu-project-<k>`; `<k>` is Kettu's project key normalized (lower case, non `[a-z0-9._-]` to `-`, at most 40 chars, truncated with a short hash). One memory may carry several project tags and appear in several projects |
+| bot (id) | memories carrying `kettu-bot-<id>` |
+
+Field mapping: Magpie `text` is the Kettu entry body; `title` is the first line of the text (up to 80 chars); `description` is `why` (falling back to "kind · #tags"); `createdAt` / `updatedAt` come from the memory's update time. Creating a memory from Kettu writes the body to `text`, `description` to `why`, `kind` is `fact`, scope is Everywhere, and project / Bot layers add the reserved tag; updates change only text and why and keep tags and kind; delete calls `memory_forget` (archive). The panel's own memory view stays read-only.
+
+Details: every layer saves in Magpie's Everywhere scope, and Magpie merges by text (case, spacing and trailing full stop ignored) within one scope, so creation searches first (and, when search finds nothing, lists the layer and all memories to compare, so punctuation- or emoji-only text is covered too): when the same text already lives in another layer the plugin returns `duplicate` instead of adding a tag to the old memory; duplicates in the same layer are merged by Magpie. `read_memory`, update and delete always look again in the current layer first (falling back to a tagged search of the cached entry's first line when the id sits past 50), so edits, archives and removals in Magpie show at once, and archived memories can no longer be edited or deleted again; session-start context takes at most 20 entries newest-updated-first within its byte budget, with `total` telling Kettu how many more exist; lists without a query are newest-updated-first too, while keyword searches keep Magpie's relevance order.
 
 <a id="development--testing"></a>
 
@@ -149,7 +182,7 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 76 cases) with no network access.
+- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 94 cases) with no network access.
 - `npm run typecheck`: TypeScript checking of the plugin entry and sources through JSDoc.
 - `npm run validate`: scans `plugins/magpie-gateway` and checks the manifest, permissions, file paths, sizes, suspected secrets and icon format.
 

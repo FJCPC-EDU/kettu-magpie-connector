@@ -82,7 +82,8 @@ const MODULES = [
   { id: "quotas", label: "额度", icon: "chart" },
   { id: "usage", label: "用量", icon: "clock" },
   { id: "models", label: "模型", icon: "code" },
-  { id: "library", label: "资源库", icon: "folder" },
+  { id: "skill", label: "Skill", icon: "file" },
+  { id: "mcp", label: "MCP", icon: "tool" },
   { id: "memory", label: "记忆", icon: "database" }
 ];
 // Provider logos are intentionally not replaced by unrelated native glyphs.
@@ -91,11 +92,196 @@ const VIEW_ID_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
 const ACTION_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 /** How long a gateway reading is reused before the plugin asks again. */
 const CACHE_MS = 60000;
-const MEMORY_PAGE_SIZE = 10;
+const PAGE_SIZE = 10;
 const FX_FALLBACK = 7.2;
 const FX_TTL_MS = 12 * 60 * 60 * 1000;
 const FX_RETRY_MS = 10 * 60 * 1000;
 const FX_URL = "https://open.er-api.com/v6/latest/USD";
+/** Reserved Magpie memory tags mapping Kettu's project and Bot layers onto shared memory. */
+const MEMORY_PROJECT_PREFIX = "kettu-project-";
+const MEMORY_BOT_PREFIX = "kettu-bot-";
+const MEMORY_MAX_TEXT = 2000;
+const MEMORY_ENTRY_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
+/** @type {Record<string, string>} */
+const MEMORY_KIND_LABELS = { profile: "用户画像", preference: "偏好", rule: "规则", reference: "参考", fact: "事实", procedure: "流程", episode: "决定" };
+/** Deterministic 32-bit FNV-1a hash as 8 hex chars. @param {string} value */
+function shortHash(value) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) { h ^= value.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+/** A reserved Magpie tag (lower case, at most 40 chars) for a Kettu layer key. @param {string} prefix @param {unknown} value */
+function reservedMemoryTag(prefix, value) {
+  const lower = str(value).trim().toLowerCase();
+  const clean = lower.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").replace(/-{2,}/g, "-");
+  const plain = prefix + (clean || "x");
+  if (clean.length > 0 && clean === lower && plain.length <= 40) return plain;
+  const room = Math.max(1, 40 - prefix.length - 9);
+  return prefix + (clean || "x").slice(0, room).replace(/-+$/g, "") + "-" + shortHash(lower || "x");
+}
+/** @param {unknown} tag */
+function isReservedMemoryTag(tag) { const t = str(tag); return t.startsWith(MEMORY_PROJECT_PREFIX) || t.startsWith(MEMORY_BOT_PREFIX); }
+/** Chinese name of a Magpie memory kind for the panel; unknown kinds fall back to a neutral label.
+ * @param {unknown} kind @returns {string} */
+function memoryKindLabel(kind) { return MEMORY_KIND_LABELS[str(kind).toLowerCase()] || "记忆"; }
+/** The Kettu layer a Magpie memory belongs to, read from its reserved tags.
+ * @param {unknown} tags @returns {string} */
+function memoryLayerLabel(tags) {
+  const list = (Array.isArray(tags) ? tags : []).map(str);
+  const project = list.some((tag) => tag.startsWith(MEMORY_PROJECT_PREFIX));
+  const bot = list.some((tag) => tag.startsWith(MEMORY_BOT_PREFIX));
+  if (project && bot) return "项目 + Bot";
+  if (project) return "项目";
+  if (bot) return "Bot";
+  return "全局";
+}
+/** Magpie tags the user set, leaving out the reserved layer tags that the layer badge already shows.
+ * @param {unknown} tags @returns {string[]} */
+function memoryUserTags(tags) {
+  /** @type {string[]} */ const out = [];
+  for (const raw of Array.isArray(tags) ? tags : []) {
+    const tag = str(raw);
+    if (tag && !isReservedMemoryTag(tag) && !out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+/** Magpie's text sameness for merge: case, spacing and trailing sentence marks ignored. @param {unknown} value */
+function memoryNorm(value) {
+  return str(value).toLowerCase().trim().replace(/\s+/g, " ").replace(/[.。!！ ]+$/, "");
+}
+/** The resource (repository/source) a Skill belongs to, as shown in the Skill module.
+ * Uses the gateway's `repo` first and falls back to the first two segments of a URL source;
+ * local paths are not shown. The key stays within a view parameter's 200 characters.
+ * @param {Input} skill @returns {string} */
+function skillSourceKey(skill) {
+  let label = str(skill.repo).trim();
+  if (!label) {
+    const fromUrl = /^https?:\/\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)/i.exec(str(skill.source).trim());
+    label = fromUrl ? `${fromUrl[1].toLowerCase()}/${fromUrl[2]}/${fromUrl[3].replace(/\.git$/i, "")}` : "";
+  }
+  if (!label) return "其他来源";
+  return label.length <= 180 ? label : `${label.slice(0, 160)}-${shortHash(label)}`;
+}
+/** @param {string} source @returns {string} */
+function skillSourceRowId(source) {
+  const safe = source.length <= 100 ? source : `${source.slice(0, 90)}-${shortHash(source)}`;
+  return cutText(`skill-source:${safe}`, VIEW_LIMITS.rowId);
+}
+/** Whether any of the given texts contains the find query (case-insensitive).
+ * @param {string} query @param {...unknown} parts @returns {boolean} */
+function textMatches(query, ...parts) {
+  if (!query) return true;
+  const needle = query.toLowerCase();
+  return parts.some((part) => str(part).toLowerCase().includes(needle));
+}
+/** Whether a Skill matches the Skill find text (name, description or source).
+ * @param {Input} skill @param {string} query @returns {boolean} */
+function skillMatches(skill, query) {
+  return textMatches(query, skill.name, skill.description, skillSourceKey(skill));
+}
+/** Standalone ASCII tokens in a message, lower-cased; used to find Library skill names.
+ * @param {unknown} text @returns {Set<string>} */
+function asciiTokens(text) {
+  /** @type {Set<string>} */ const out = new Set();
+  const source = str(text);
+  const re = /[A-Za-z0-9][A-Za-z0-9._-]*/g;
+  let match;
+  while ((match = re.exec(source)) !== null) out.add(match[0].toLowerCase());
+  return out;
+}
+/** Skill names from an explicit phrase around Magpie. The "技能" word is optional now:
+ * "用/使用/调用/走/借助/通过 Magpie [的] [技能] <name> [技能]" and names joined by
+ * 和/与/及/、/,/，/// all work. A message without Magpie never returns names.
+ * @param {unknown} text @returns {string[]} */
+function skillNamesFromPrompt(text) {
+  const source = str(text);
+  if (!/magpie/i.test(source)) return [];
+  const trigger = /(?:使用|用|调用|走|借助|通过)\s*(?:Magpie|magpie)\s*的?\s*(?:技能\s*)?([\s\S]*)$/i.exec(source);
+  if (!trigger) {
+    const alt = /(?:使用|用|调用|走|借助|通过)\s*(?:Magpie|magpie)\s*的?\s*[「『"'“`*]?([A-Za-z0-9][A-Za-z0-9._-]*)[」』"'”`*]?(?:\s*技能)?/i.exec(source);
+    return alt && alt[1].length <= 100 ? [alt[1]] : [];
+  }
+  const rest = trigger[1].trim();
+  const first = /^[「『"'“`*]?([A-Za-z0-9][A-Za-z0-9._-]*)[」』"'”`*]?/.exec(rest);
+  if (!first || first[1].length > 100) return [];
+  /** @type {string[]} */ const names = [first[1]];
+  let tail = rest.slice(first[0].length);
+  for (let i = 0; i < 4; i++) {
+    const more = /^\s*(?:和|与|及|、|,|，|\/)\s*[「『"'“`*]?([A-Za-z0-9][A-Za-z0-9._-]*)[」』"'”`*]?/.exec(tail);
+    if (!more || more[1].length > 100) break;
+    if (!names.some((name) => name.toLowerCase() === more[1].toLowerCase())) names.push(more[1]);
+    tail = tail.slice(more[0].length);
+  }
+  return names;
+}
+/** A Skill row in a source's skill list; clicking the row reads the Skill. @param {Input} resource @returns {Result} */
+function skillRow(resource) {
+  const description = str(resource.description).trim();
+  return {
+    id: cutText(`skill:${str(resource.name)}`, VIEW_LIMITS.rowId),
+    title: cutText(str(resource.name), VIEW_LIMITS.title),
+    subtitle: cutText(description || "未提供介绍", VIEW_LIMITS.subtitle),
+    mono: false,
+    end: resource.version ? cutText(String(resource.version), VIEW_LIMITS.end) : undefined,
+    actions: [{ id: "open", label: "读取", icon: "file", open: { view: "skill", params: { name: str(resource.name) } } }]
+  };
+}
+/** @param {string} value */
+function utf8Length(value) {
+  let n = 0;
+  for (const ch of value) { const c = /** @type {number} */ (ch.codePointAt(0)); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; }
+  return n;
+}
+/** One memory as Magpie's `memory_search` / `memory_save` text prints it. @param {string[]} lines @returns {Result|null} */
+function parseMemoryBlock(lines) {
+  const m = /^\[([A-Za-z0-9._:/-]{1,128})\] ([a-z]+), (.*)$/.exec(lines[0] || "");
+  if (!m) return null;
+  const rest = m[3];
+  const stamp = /, (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})): /.exec(rest);
+  if (!stamp) return null;
+  const parts = rest.slice(0, stamp.index).split(", ");
+  const where = parts.shift() || "";
+  let pinned = false;
+  /** @type {string[]} */ const tags = [];
+  for (const part of parts) {
+    if (part === "pinned") pinned = true;
+    // Magpie prints `, #` before each tag (`strings.Join(tags, " #")`); tags
+    // never hold spaces, so splitting on ` #` keeps a stored leading `#`.
+    else if (part.startsWith("#")) for (const tag of part.slice(1).split(" #")) { if (tag) tags.push(tag); }
+  }
+  let body = rest.slice(stamp.index + stamp[0].length);
+  if (lines.length > 1) body += "\n" + lines.slice(1).join("\n");
+  body = body.replace(/\s+$/, "");
+  // Magpie appends ` (why: <why>)` at the end of the text's last line; why itself
+  // has no newline. The first marker on that line is the separator, so a why
+  // that contains the marker still round-trips. A text whose own last line ends
+  // in a literal ` (why: …)` is indistinguishable, as Magpie's line has no escaping.
+  let why = "";
+  const lastBreak = body.lastIndexOf("\n");
+  const lastLine = body.slice(lastBreak + 1);
+  const whyAt = lastLine.indexOf(" (why: ");
+  if (whyAt >= 0 && lastLine.endsWith(")")) {
+    why = lastLine.slice(whyAt + 7, -1);
+    body = (lastBreak >= 0 ? body.slice(0, lastBreak + 1) : "") + lastLine.slice(0, whyAt);
+  }
+  const time = Date.parse(stamp[1]);
+  return { id: m[1], kind: m[2], where, tags, pinned, text: body, why, updatedAt: Number.isFinite(time) && time >= 0 ? time : 0 };
+}
+/** Memories in Magpie's printed answer, in order. @param {unknown} text @returns {Result[]} */
+function parseMemoryLines(text) {
+  const source = str(text).replace(/\r\n/g, "\n");
+  /** @type {Result[]} */ const out = [];
+  /** @type {string[]|null} */ let block = null;
+  const flush = () => { if (block && block.length) { const parsed = parseMemoryBlock(block); if (parsed) out.push(parsed); } block = null; };
+  for (const line of source.split("\n")) {
+    if (/^\[[A-Za-z0-9._:/-]{1,128}\] [a-z]+, /.test(line)) { flush(); block = [line]; continue; }
+    if (!block) continue;
+    if (line === "" || line.startsWith("  ")) { block.push(line.startsWith("  ") ? line.slice(2) : ""); continue; }
+    flush();
+  }
+  flush();
+  return out;
+}
 /** @param {unknown} value @returns {string} */
 function str(value) { return typeof value === "string" ? value : ""; }
 /** @param {unknown} value @returns {number|null} */
@@ -202,22 +388,19 @@ function mcpToolBody(tools) {
   const note = lines.length < tools.length ? `\n\n仅显示前 ${lines.length} 个工具，共 ${tools.length} 个` : "";
   return cutText(lines.join("\n") + note, VIEW_LIMITS.body);
 }
-/** Parse the plain lines of Magpie memory_search's answer:
- * `[m_id] kind, scope, 2026-12-19T15:41Z: text (why: ...)`.
+/** Parse the plain lines of Magpie memory_search's answer (`[m_id] kind, where, #tag, time: text (why: ...)`)
+ * into the flat entries the panel and query_memory use, keeping Magpie's tags.
  * @param {string} text @returns {Result[]} */
 function parseMemorySearch(text) {
-  /** @type {Result[]} */ const entries = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    const match = /^\[([^\]\s]+)\] ([^,]+), ([\s\S]+?), (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z): ([\s\S]*)$/.exec(line);
-    if (!match) continue;
-    let body = match[5], why = "";
-    const at = body.lastIndexOf(" (why: ");
-    if (at >= 0 && body.endsWith(")")) { why = body.slice(at + 7, -1); body = body.slice(0, at); }
-    const updated = match[4].length === 17 ? match[4].slice(0, 16) + ":00Z" : match[4];
-    entries.push({ id: match[1], kind: match[2], scope: match[3], updated, text: body, why });
-  }
-  return entries;
+  return parseMemoryLines(text).map((entry) => ({
+    id: entry.id,
+    kind: entry.kind,
+    scope: entry.where,
+    tags: Array.isArray(entry.tags) ? entry.tags : [],
+    updated: new Date(entry.updatedAt).toISOString(),
+    text: entry.text,
+    why: entry.why
+  }));
 }
 /** One tag holds a model's capabilities; fall back to a tighter join when it would not fit.
  * @param {string[]} parts @returns {string} */
@@ -325,7 +508,8 @@ function createPluginApi(options = {}) {
   // Module switches rerender the same view. The quota page has a fixed first-row toggle
   // between used and remaining; the mode starts at remaining and lives with this runtime.
   let activeModule = "quotas";
-  let memoryPage = 0;
+  /** @type {Map<string, number>} */ const modulePages = new Map();
+  let lastSkillSource = "";
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
   /** @type {"usd"|"cny"} */ let currencyMode = "usd";
   const fxState = { rate: 0, at: 0, tried: 0 };
@@ -687,7 +871,7 @@ function createPluginApi(options = {}) {
     const rejected = result.resources.filter(unsafeResource);
     const resources = result.resources.filter((/** @type {unknown} */ r) => !unsafeResource(r)).map((/** @type {Result} */ r) => {
       /** @type {Record<string, any>} */ const row = { name: r.name, version: r.version, type: ["skill", "mcp", "instruction", "subagent", "plugin", "command", "rule", "hook"].includes(r.type) ? r.type : "unknown" };
-      for (const key of ["description", "transport", "address", "command", "args", "signIn"]) if (typeof r[key] === "string" && r[key]) row[key] = r[key];
+      for (const key of ["description", "transport", "address", "command", "args", "signIn", "repo"]) if (typeof r[key] === "string" && r[key]) row[key] = r[key];
       if (Number.isInteger(r.toolCount) && r.toolCount >= 0) row.toolCount = r.toolCount;
       return row;
     });
@@ -704,6 +888,56 @@ function createPluginApi(options = {}) {
     const file = result.files.find((/** @type {Result} */ f) => f.path === "SKILL.md");
     if (!file || typeof file.content !== "string" || !file.content.trim() || bytes(file.content) > Math.min(input.maxBytes || MAX_BYTES, MAX_BYTES)) return fail("SKILL_INVALID", "Non-empty bounded SKILL.md required");
     states.skills = { status: "ok" }; return { version: 1, name, content: file.content };
+  }
+  /** The current Library skill names, cached so a Magpie mention need not refetch them each turn.
+   * @type {{ at: number, names: string[] }|null} */
+  let skillNamesCache = null;
+  /** @param {number} [timeoutMs] @returns {Promise<string[]|null>} */
+  async function knownSkillNames(timeoutMs = 200) {
+    if (skillNamesCache && Date.now() - skillNamesCache.at < 5 * 60 * 1000) return skillNamesCache.names;
+    const result = await fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs });
+    if (result.code) return skillNamesCache ? skillNamesCache.names : null;
+    const skills = Array.isArray(result.skills) ? result.skills : [];
+    /** @type {string[]} */ const names = [];
+    for (const skill of skills) {
+      const name = object(skill) ? str(skill.name) : "";
+      if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(name) && !names.some((item) => item.toLowerCase() === name.toLowerCase())) names.push(name);
+    }
+    skillNamesCache = { at: Date.now(), names };
+    return names;
+  }
+  /** Any user message containing Magpie (case-insensitive) looks for Library skills: names in
+   * an explicit phrase plus standalone skill-name tokens; each matching SKILL.md is loaded
+   * through the gateway's MCP hub and attached, without downloading skill folders locally.
+   * @param {Input} request @returns {Promise<{ attach: { title: string, text: string }[] }>} */
+  async function skillAttachment(request = {}) {
+    const source = str(request && request.text);
+    if (!/magpie/i.test(source)) return { attach: [] };
+    const explicit = skillNamesFromPrompt(source);
+    const known = await knownSkillNames(200);
+    /** @type {Map<string, string>} */ const lookup = new Map((known || []).map((name) => [name.toLowerCase(), name]));
+    /** @type {string[]} */ const names = [];
+    const add = (/** @type {string} */ name) => {
+      const canonical = lookup.get(name.toLowerCase()) || (known ? "" : name);
+      if (canonical && !names.some((item) => item.toLowerCase() === canonical.toLowerCase())) names.push(canonical);
+    };
+    for (const name of explicit) add(name);
+    if (known) {
+      const tokens = asciiTokens(source);
+      for (const name of known) if (tokens.has(name.toLowerCase())) add(name);
+    }
+    const selected = names.slice(0, 5);
+    if (!selected.length) return { attach: [] };
+    const items = await Promise.all(selected.map(async (name) => {
+      const result = await mcpToolCall("/mcp/magpie/hub", "get_skill", { name }, 300);
+      const title = cutText(`Magpie 技能 ${name}`, 200);
+      if (result.code) return { title, text: cutText(`无法通过 Magpie 网关加载技能 ${name}：${describeFailure(result)}`, 16000) };
+      const content = stripSkillPreamble(result.text).trim();
+      if (!content) return { title, text: `Magpie 技能 ${name} 没有可读的 SKILL.md。` };
+      const body = `用户要求使用 Magpie 技能 ${name}（通过 Magpie 网关的 MCP 路由加载，未下载到本机）。请按下面的 SKILL.md 执行任务，不需要把全文复述给用户。\n\n${content}`;
+      return { title, text: cutText(body, 16000) };
+    }));
+    return { attach: items.slice(0, 5) };
   }
   /** @param {Input} input @returns {Promise<Result>} */
   async function queryMemory(input) {
@@ -761,11 +995,26 @@ function createPluginApi(options = {}) {
       id: `module-${item.id}`, label: item.label,
       icon: item.id === module ? "check" : item.icon, primary: false
     }));
-    if (module === "memory" && paging) {
-      actions.push({ id: "memory-prev", label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 });
-      actions.push({ id: "memory-next", label: "下一页", disabled: paging.hasNext !== true });
+    if (paging && module !== "quotas") {
+      actions.push({ id: `${module}-prev`, label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 });
+      actions.push({ id: `${module}-next`, label: "下一页", disabled: paging.hasNext !== true });
     }
     return actions;
+  }
+  /** Clamp the module's page against its item count and return the slice bounds.
+   * @param {string} module @param {number} total @returns {{ page: number, pages: number, start: number, end: number, range: string, pageText: string, paging: { page: number, hasNext: boolean } }} */
+  function pageInfo(module, total) {
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const page = Math.max(0, Math.min(pages - 1, modulePages.get(module) || 0));
+    modulePages.set(module, page);
+    const start = page * PAGE_SIZE;
+    const end = Math.min(total, start + PAGE_SIZE);
+    return {
+      page, pages, start, end,
+      range: total ? `${start + 1}-${end}` : "0",
+      pageText: `第 ${page + 1}/${pages} 页`,
+      paging: { page, hasNext: page < pages - 1 }
+    };
   }
   /** @param {QuotaGroup} group */
   function quotaTitle(group) {
@@ -914,7 +1163,7 @@ function createPluginApi(options = {}) {
   async function resourceDetail(params) {
     const type = str(params.type);
     const name = str(params.name);
-    const back = [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }];
+    const back = [{ id: "back", label: type === "mcp" ? "返回 MCP" : "返回 Skill", icon: "list", open: { view: "dashboard" } }];
     const result = await listResources();
     if (result.code) return { title: "读取失败", badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
     const resource = result.resources.find((/** @type {Input} */ item) => str(item.type) === type && str(item.name) === name);
@@ -953,10 +1202,13 @@ function createPluginApi(options = {}) {
     if (result.code) return { title: "读取失败", badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
     const entry = result.entries.find((/** @type {Input} */ item) => str(item.id) === id);
     if (!entry) return { title: "未找到记忆", fields: [{ label: "ID", value: cutText(id || "—", VIEW_LIMITS.fieldValue) }], actions: back };
+    const tags = memoryUserTags(entry.tags);
     const fields = [
-      { label: "类型", value: `${str(entry.kind) || "?"} · ${str(entry.scope) || "?"}` },
-      { label: "更新时间", value: fmtTime(entry.updated) }
+      { label: "类型", value: memoryKindLabel(entry.kind) },
+      { label: "层", value: memoryLayerLabel(entry.tags) }
     ];
+    if (tags.length) fields.push({ label: "标签", value: cutText(tags.map((tag) => "#" + tag).join(" "), VIEW_LIMITS.fieldValue) });
+    fields.push({ label: "更新时间", value: fmtTime(entry.updated) });
     if (entry.why) fields.push({ label: "原因", value: cutText(str(entry.why), VIEW_LIMITS.fieldValue) });
     return { title: "记忆详情", subtitle: cutText(str(entry.text), VIEW_LIMITS.subtitle), fields, body: cutText(str(entry.text), VIEW_LIMITS.body), actions: back };
   }
@@ -969,7 +1221,9 @@ function createPluginApi(options = {}) {
     const cny = currencyMode === "cny";
     const currencyTone = cny ? "danger" : "success";
     const filter = str(params.provider);
-    const models = [...usage.models].filter((/** @type {Input} */ m) => !filter || m.provider === filter).sort((a, b) => b.calls - a.calls).slice(0, 50);
+    const allModels = [...usage.models].filter((/** @type {Input} */ m) => !filter || m.provider === filter).sort((a, b) => b.calls - a.calls);
+    const page = pageInfo("usage", allModels.length);
+    const models = allModels.slice(page.start, page.end);
     /** @type {Result[]} */ const rows = [];
     for (const model of models) {
       /** @type {Result[]} */ const badges = [];
@@ -1000,9 +1254,9 @@ function createPluginApi(options = {}) {
       ],
       actions: [{ id: "toggle-currency", label: cny ? "切换到美元" : "切换到人民币" }]
     };
-    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(fmtMoney(usage.cost, rate), VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出 / ${fmtCompact(usage.cache_read + usage.cache_write)} 缓存`, VIEW_LIMITS.scopePart)];
+    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(fmtMoney(usage.cost, rate), VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出 / ${fmtCompact(usage.cache_read + usage.cache_write)} 缓存`, VIEW_LIMITS.scopePart), cutText(`${page.range} / ${allModels.length} 个模型 · ${page.pageText}`, VIEW_LIMITS.scopePart)];
     return {
-      rows: [usageSummaryRow, ...rows].slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions(),
+      rows: [usageSummaryRow, ...rows].slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions("usage", page.paging),
       empty: { title: "今天还没有用量", description: "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。" }
     };
   }
@@ -1026,13 +1280,199 @@ function createPluginApi(options = {}) {
     }));
     return { scope: quotaScope(groups), rows: [modeRow, ...providerRows], actions: dashboardActions() };
   }
+  /** The MCP module: ten servers per page with their tool counts and today's calls.
+   * A text find (from the mcp-search form) keeps matching MCP servers.
+   * @param {Input} params @returns {Promise<Result>} */
+  async function mcpModuleView(params = {}) {
+    const query = cutText(str(params.mcpQuery).replace(/\s+/g, " ").trim(), 100);
+    const result = await listResources();
+    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+    const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
+    const resources = allResources.filter((/** @type {Result} */ resource) => textMatches(query, resource.name, resource.description, resource.transport, resource.address, resource.command));
+    const page = pageInfo("mcp", resources.length);
+    const pageResources = resources.slice(page.start, page.end);
+    const calls = await mcpCallCounts(pageResources.map((/** @type {Result} */ resource) => str(resource.name)));
+    /** @type {Record<string, number|null>} */ const todayCalls = calls.code ? {} : calls.counts;
+    const rows = pageResources.map((/** @type {Result} */ resource) => {
+      /** @type {Result[]} */ const badges = [];
+      if (resource.transport) badges.push({ text: str(resource.transport).toUpperCase(), tone: "success" });
+      if (typeof todayCalls[resource.name] === "number") badges.push({ text: `今日调用 ${fmtInt(todayCalls[resource.name] || 0)}`, tone: "neutral" });
+      const lines = [];
+      if (resource.description) lines.push(str(resource.description));
+      if (typeof resource.toolCount === "number") lines.push(`工具：${resource.toolCount} 个`);
+      if (resource.address) lines.push(`地址：${resource.address}`);
+      else if (resource.command) lines.push(`命令：${resource.command}`);
+      if (!lines.length) lines.push("未提供 MCP 介绍");
+      return {
+        id: cutText(`mcp:${resource.name}`, VIEW_LIMITS.rowId), title: cutText(resource.name, VIEW_LIMITS.title),
+        subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle), mono: false,
+        ...(badges.length ? { badges: badges.slice(0, VIEW_LIMITS.badges) } : {}),
+        end: resource.version ? cutText(String(resource.version), VIEW_LIMITS.end) : undefined,
+        actions: [{ id: "open", label: "查看介绍", icon: "info", open: { view: "resource-detail", params: { type: "mcp", name: resource.name } } }]
+      };
+    });
+    /** @type {Result[]} */ const filterActions = [{
+      id: "mcp-filter", label: "查找 MCP", icon: "search",
+      open: query ? { view: "mcp-search", params: { mcpQuery: query } } : { view: "mcp-search" }
+    }];
+    if (query) filterActions.push({ id: "mcp-filter-clear", label: "清除查找" });
+    const scope = ["MCP", cutText(`${page.range} / ${resources.length} 个 MCP`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
+    if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
+    return {
+      scope,
+      rows, actions: [...dashboardActions("mcp", page.paging), ...filterActions],
+      empty: allResources.length === 0
+        ? { title: "没有 MCP", description: "Magpie MCP Hub 里还没有 MCP 服务。" }
+        : query && resources.length === 0
+          ? { title: "没有匹配的 MCP", description: cutText(`没有名称或介绍包含“${query}”的 MCP 服务。`, VIEW_LIMITS.emptyDescription) }
+          : undefined
+    };
+  }
+  /** The Skill module: sources (repositories) first, ten per page; a source opens its skills.
+   * A text filter (from the skill-search form) keeps matching sources and skills.
+   * @param {Input} params @returns {Promise<Result>} */
+  async function skillModuleView(params = {}) {
+    const query = cutText(str(params.skillQuery).replace(/\s+/g, " ").trim(), 100);
+    const result = await listResources();
+    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+    const allSkills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill");
+    const skills = allSkills.filter((/** @type {Result} */ skill) => skillMatches(skill, query));
+    /** @type {Map<string, Result[]>} */ const grouped = new Map();
+    for (const skill of skills) {
+      const source = skillSourceKey(skill);
+      const list = grouped.get(source);
+      if (list) list.push(skill); else grouped.set(source, [skill]);
+    }
+    const sources = [...grouped.keys()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    const page = pageInfo("skill", sources.length);
+    const rows = sources.slice(page.start, page.end).map((source) => ({
+      id: skillSourceRowId(source),
+      title: cutText(source, VIEW_LIMITS.title),
+      subtitle: cutText(`${(grouped.get(source) || []).length} 个 Skill`, VIEW_LIMITS.subtitle),
+      mono: false,
+      actions: [{ id: "open", label: "查看 Skill", icon: "list", open: { view: "skill-group", params: query ? { source, skillQuery: query } : { source } } }]
+    }));
+    /** @type {Result[]} */ const filterActions = [{
+      id: "skill-filter", label: "查找 Skill", icon: "search",
+      open: query ? { view: "skill-search", params: { skillQuery: query } } : { view: "skill-search" }
+    }];
+    if (query) filterActions.push({ id: "skill-filter-clear", label: "清除查找" });
+    const scope = ["Skill", cutText(`${page.range} / ${sources.length} 个来源 · ${skills.length} 个 Skill`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
+    if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
+    return {
+      scope,
+      rows, actions: [...dashboardActions("skill", page.paging), ...filterActions],
+      empty: allSkills.length === 0
+        ? { title: "没有 Skill", description: "Magpie Library 里还没有 Skill。" }
+        : query && skills.length === 0
+          ? { title: "没有匹配的 Skill", description: cutText(`没有名称、介绍或来源包含“${query}”的 Skill。`, VIEW_LIMITS.emptyDescription) }
+          : undefined
+    };
+  }
+  /** The Skill filter form: a text input whose submit returns to the filtered list.
+   * @param {Input} params @returns {Result} */
+  function skillSearchView(params = {}) {
+    const query = cutText(str(params.skillQuery).replace(/\s+/g, " ").trim(), 100);
+    const source = cutText(str(params.source).trim(), 200);
+    const backOpen = source
+      ? { view: "skill-group", params: query ? { source, skillQuery: query } : { source } }
+      : (query ? { view: "dashboard", params: { skillQuery: query } } : { view: "dashboard" });
+    return {
+      scope: ["Skill", source ? cutText(source, VIEW_LIMITS.scopePart) : "全部来源", "查找"],
+      fields: [{
+        key: "query", type: "text", label: "关键词",
+        description: source ? "按该来源下的 Skill 名称或介绍查找" : "按 Skill 名称、介绍或来源查找",
+        placeholder: "输入关键词，例如 review 或 cursor/plugins",
+        value: query, maxLength: 100
+      }],
+      submit: { id: "skill-filter-apply", label: "查找", icon: "search", primary: true },
+      actions: [{ id: "back", label: "返回 Skill", icon: "list", open: backOpen }]
+    };
+  }
+  /** The MCP find form: a text input returning to the filtered MCP module.
+   * @param {Input} params @returns {Result} */
+  function mcpSearchView(params = {}) {
+    const query = cutText(str(params.mcpQuery).replace(/\s+/g, " ").trim(), 100);
+    return {
+      scope: ["MCP", "查找"],
+      fields: [{
+        key: "query", type: "text", label: "关键词",
+        description: "按 MCP 名称、介绍、传输方式或命令查找",
+        placeholder: "输入关键词，例如 github 或 browser",
+        value: query, maxLength: 100
+      }],
+      submit: { id: "mcp-filter-apply", label: "查找", icon: "search", primary: true },
+      actions: [{ id: "back", label: "返回 MCP", icon: "list", open: query ? { view: "dashboard", params: { mcpQuery: query } } : { view: "dashboard" } }]
+    };
+  }
+  /** The memory find form: a text input returning to the filtered memory module.
+   * @param {Input} params @returns {Result} */
+  function memorySearchView(params = {}) {
+    const query = cutText(str(params.memoryQuery).replace(/\s+/g, " ").trim(), 100);
+    return {
+      scope: ["记忆", "查找"],
+      fields: [{
+        key: "query", type: "text", label: "关键词",
+        description: "按记忆正文、原因、中文类型或标签查找",
+        placeholder: "输入关键词，例如 偏好 或 配色",
+        value: query, maxLength: 100
+      }],
+      submit: { id: "memory-filter-apply", label: "查找", icon: "search", primary: true },
+      actions: [{ id: "back", label: "返回记忆", icon: "list", open: query ? { view: "dashboard", params: { memoryQuery: query } } : { view: "dashboard" } }]
+    };
+  }
+  /** The secondary list of one Skill source's skills, ten per page.
+   * @param {Input} params @returns {Promise<Result>} */
+  async function skillGroupView(params = {}) {
+    const source = cutText(str(params.source).trim(), 200);
+    const query = cutText(str(params.skillQuery).replace(/\s+/g, " ").trim(), 100);
+    const back = { id: "back", label: "返回 Skill", icon: "list", open: query ? { view: "dashboard", params: { skillQuery: query } } : { view: "dashboard" } };
+    const result = await listResources();
+    if (result.code) return { rows: [problemRow(result)], actions: [back] };
+    const allSkills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill" && skillSourceKey(resource) === source);
+    if (!allSkills.length) {
+      return {
+        scope: ["Skill", cutText(source || "来源不存在", VIEW_LIMITS.scopePart), "第 1/1 页"],
+        rows: [],
+        actions: [back, { id: "skill-group-prev", label: "上一页", disabled: true }, { id: "skill-group-next", label: "下一页", disabled: true }],
+        empty: { title: "没有找到来源", description: "该来源的 Skill 可能已被移除或刷新。" }
+      };
+    }
+    const skills = allSkills.filter((/** @type {Result} */ skill) => skillMatches(skill, query))
+      .sort((/** @type {Result} */ a, /** @type {Result} */ b) => str(a.name).toLowerCase().localeCompare(str(b.name).toLowerCase()));
+    const filterParams = query ? { source, skillQuery: query } : { source };
+    const filterAction = { id: "skill-filter", label: "查找 Skill", icon: "search", open: { view: "skill-search", params: filterParams } };
+    if (!skills.length) {
+      return {
+        scope: ["Skill", cutText(`${source} · 0 个 Skill`, VIEW_LIMITS.scopePart), "第 1/1 页", cutText(`查找：${query}`, VIEW_LIMITS.scopePart)],
+        rows: [],
+        actions: [back, filterAction, { id: "skill-filter-clear", label: "清除查找" }, { id: "skill-group-prev", label: "上一页", disabled: true }, { id: "skill-group-next", label: "下一页", disabled: true }],
+        empty: { title: "没有匹配的 Skill", description: cutText(`该来源没有包含“${query}”的 Skill。`, VIEW_LIMITS.emptyDescription) }
+      };
+    }
+    const groupKey = `${source}\n${query}`;
+    if (lastSkillSource !== groupKey) { lastSkillSource = groupKey; modulePages.set("skill-group", 0); }
+    const page = pageInfo("skill-group", skills.length);
+    const scope = ["Skill", cutText(`${source} · ${page.range} / ${skills.length} 个 Skill`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
+    if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
+    /** @type {Result[]} */ const actions = [back, filterAction];
+    if (query) actions.push({ id: "skill-filter-clear", label: "清除查找" });
+    actions.push({ id: "skill-group-prev", label: "上一页", disabled: page.page <= 0 });
+    actions.push({ id: "skill-group-next", label: "下一页", disabled: !page.paging.hasNext });
+    return {
+      scope,
+      rows: skills.slice(page.start, page.end).map(skillRow),
+      actions
+    };
+  }
   /** The dashboard module the runtime currently shows. @param {Input} params @returns {Promise<Result>} */
   async function dashboardView(params = {}) {
     if (activeModule === "quotas") return quotaModuleView(await listQuotas({ fresh: true }));
     if (activeModule === "models") {
       const result = await listModels();
       if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
-      const rows = result.models.slice(0, VIEW_LIMITS.rows).map((/** @type {Result} */ model) => {
+      const page = pageInfo("models", result.models.length);
+      const rows = result.models.slice(page.start, page.end).map((/** @type {Result} */ model) => {
         /** @type {Result[]} */ const badges = [];
         if (model.owned_by) badges.push({ text: cutText(model.owned_by, VIEW_LIMITS.badgeText), tone: "success" });
         if (model.context_window) badges.push({ text: `上下文 ${fmtInt(model.context_window)}`, tone: "info" });
@@ -1046,63 +1486,55 @@ function createPluginApi(options = {}) {
           badges: badges.slice(0, VIEW_LIMITS.badges)
         };
       });
-      return { scope: ["模型", cutText(`${result.models.length} 个模型`, VIEW_LIMITS.scopePart)], rows, actions: dashboardActions() };
+      return { scope: ["模型", cutText(`${page.range} / ${result.models.length} 个模型`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)], rows, actions: dashboardActions("models", page.paging) };
     }
-    if (activeModule === "library") {
-      const result = await listResources();
-      if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
-      /** @type {Record<string, string>} */ const typeLabels = { skill: "Skill", mcp: "MCP", plugin: "插件", instruction: "指令", subagent: "子代理", command: "命令", rule: "规则", hook: "Hook", unknown: "未知" };
-      const mcpNames = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp").map((/** @type {Result} */ resource) => str(resource.name));
-      const calls = await mcpCallCounts(mcpNames);
-      /** @type {Record<string, number|null>} */ const todayCalls = calls.code ? {} : calls.counts;
-      const rows = result.resources.slice(0, VIEW_LIMITS.rows).map((/** @type {Result} */ resource) => {
-        /** @type {Result[]} */ const badges = [{ text: typeLabels[resource.type] || resource.type, tone: resource.type === "unknown" ? "neutral" : "info" }];
-        if (resource.type === "mcp" && resource.transport) badges.push({ text: str(resource.transport).toUpperCase(), tone: "success" });
-        if (resource.type === "mcp" && typeof todayCalls[resource.name] === "number") badges.push({ text: `今日调用 ${fmtInt(todayCalls[resource.name] || 0)}`, tone: "neutral" });
-        const lines = [];
-        if (resource.description) lines.push(str(resource.description));
-        if (resource.type === "mcp") {
-          if (typeof resource.toolCount === "number") lines.push(`工具：${resource.toolCount} 个`);
-          if (resource.address) lines.push(`地址：${resource.address}`);
-          else if (resource.command) lines.push(`命令：${resource.command}`);
-          if (!lines.length) lines.push("未提供 MCP 介绍");
-        }
-        if (!lines.length) lines.push("未提供介绍");
-        const actions = resource.type === "skill"
-          ? [{ id: "open", label: "读取", icon: "file", open: { view: "skill", params: { name: resource.name } } }]
-          : resource.type === "mcp"
-            ? [{ id: "open", label: "查看介绍", icon: "info", open: { view: "resource-detail", params: { type: "mcp", name: resource.name } } }]
-            : undefined;
-        return {
-          id: cutText(`${resource.type}:${resource.name}`, VIEW_LIMITS.rowId), title: cutText(resource.name, VIEW_LIMITS.title),
-          subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle), mono: false,
-          badges: badges.slice(0, VIEW_LIMITS.badges),
-          end: resource.version ? cutText(String(resource.version), VIEW_LIMITS.end) : undefined, actions
-        };
-      });
-      const counts = result.resources.reduce((/** @type {Record<string, number>} */ out, /** @type {Result} */ resource) => { out[resource.type] = (out[resource.type] || 0) + 1; return out; }, {});
-      const breakdown = Object.keys(counts).map((type) => `${typeLabels[type] || type} ${counts[type]}`).join(" · ");
-      return { scope: ["资源库", cutText(`${result.resources.length} 项资源`, VIEW_LIMITS.scopePart), cutText(breakdown, VIEW_LIMITS.scopePart)], rows, actions: dashboardActions() };
-    }
+    if (activeModule === "skill") return skillModuleView(params);
+    if (activeModule === "mcp") return mcpModuleView(params);
     if (activeModule === "memory") {
+      const query = cutText(str(params.memoryQuery).replace(/\s+/g, " ").trim(), 100);
       const result = await recentMemory({ limit: 100 });
       if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
-      const total = result.entries.length;
-      const pageCount = Math.max(1, Math.ceil(total / MEMORY_PAGE_SIZE));
-      memoryPage = Math.min(memoryPage, pageCount - 1);
-      const start = memoryPage * MEMORY_PAGE_SIZE;
-      const pageEntries = result.entries.slice(start, start + MEMORY_PAGE_SIZE);
-      const rows = pageEntries.map((/** @type {Result} */ entry) => ({
-        id: cutText(str(entry.id), VIEW_LIMITS.rowId), title: cutText(str(entry.text), VIEW_LIMITS.title),
-        subtitle: cutText(str(entry.why), VIEW_LIMITS.subtitle),
-        badges: [{ text: cutText(`${entry.kind || "?"} · ${entry.scope || "?"}`, VIEW_LIMITS.badgeText), tone: "info" }],
-        end: cutText(fmtTime(entry.updated), VIEW_LIMITS.end),
-        actions: [{ id: "open", label: "查看完整记忆", icon: "info", open: { view: "memory-detail", params: { id: str(entry.id) } } }]
-      }));
-      const range = total ? `${start + 1}-${start + pageEntries.length}` : "0";
+      const allEntries = result.entries;
+      const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags), ...memoryUserTags(entry.tags)));
+      const total = entries.length;
+      const page = pageInfo("memory", total);
+      const pageEntries = entries.slice(page.start, page.end);
+      const rows = pageEntries.map((/** @type {Result} */ entry) => {
+        const text = str(entry.text).trim();
+        const why = str(entry.why).replace(/\s+/g, " ").trim();
+        const firstLine = (text.split("\n")[0] || "").trim();
+        const rest = text.slice(firstLine.length).trim();
+        const tags = memoryUserTags(entry.tags);
+        const badges = [
+          { text: cutText(memoryKindLabel(entry.kind), VIEW_LIMITS.badgeText), tone: "info" },
+          { text: cutText(memoryLayerLabel(entry.tags), VIEW_LIMITS.badgeText), tone: "success" }
+        ];
+        const tagBadges = tags.length > 2
+          ? [{ text: cutText(tags.map((tag) => "#" + tag).join(" "), VIEW_LIMITS.badgeText), tone: "neutral" }]
+          : tags.map((tag) => ({ text: cutText("#" + tag, VIEW_LIMITS.badgeText), tone: "neutral" }));
+        return {
+          id: cutText(str(entry.id), VIEW_LIMITS.rowId),
+          title: cutText(why || firstLine || "记忆", VIEW_LIMITS.title),
+          subtitle: cutText(why ? text : rest, VIEW_LIMITS.subtitle) || undefined,
+          badges: [...badges, ...tagBadges].slice(0, VIEW_LIMITS.badges),
+          end: cutText(fmtTime(entry.updated), VIEW_LIMITS.end),
+          actions: [{ id: "open", label: "查看完整记忆", icon: "info", open: { view: "memory-detail", params: { id: str(entry.id) } } }]
+        };
+      });
+      /** @type {Result[]} */ const filterActions = [{
+        id: "memory-filter", label: "查找记忆", icon: "search",
+        open: query ? { view: "memory-search", params: { memoryQuery: query } } : { view: "memory-search" }
+      }];
+      if (query) filterActions.push({ id: "memory-filter-clear", label: "清除查找" });
+      const scope = ["记忆", cutText(`${page.range} / ${total} 条`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
+      if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
       return {
-        scope: ["记忆", cutText(`${range} / ${total} 条`, VIEW_LIMITS.scopePart), cutText(`第 ${memoryPage + 1}/${pageCount} 页`, VIEW_LIMITS.scopePart)],
-        rows, actions: dashboardActions("memory", { page: memoryPage, hasNext: memoryPage < pageCount - 1 })
+        scope, rows, actions: [...dashboardActions("memory", page.paging), ...filterActions],
+        empty: allEntries.length === 0
+          ? { title: "没有记忆", description: "Magpie 里还没有有效的记忆。" }
+          : query && total === 0
+            ? { title: "没有匹配的记忆", description: cutText(`没有内容、原因、类型或标签包含“${query}”的记忆。`, VIEW_LIMITS.emptyDescription) }
+            : undefined
       };
     }
     if (activeModule === "usage") return usageView(params);
@@ -1134,19 +1566,54 @@ function createPluginApi(options = {}) {
       return { ...panel, scope, rows: baseRows.slice(0, VIEW_LIMITS.rows) };
     }
     if (view === "quota") return quotaDetail(params);
+    if (view === "skill-group") return skillGroupView(params);
+    if (view === "skill-search") return skillSearchView(params);
+    if (view === "mcp-search") return mcpSearchView(params);
+    if (view === "memory-search") return memorySearchView(params);
     if (view === "skill") {
       const name = str(params.name);
       const result = await readSkill(name);
-      if (result.code) return { title: cutText(name || "Skill", VIEW_LIMITS.title), badges: [{ text: str(result.code), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }] };
-      return { title: cutText(name, VIEW_LIMITS.title), subtitle: "只读显示，未执行其中任何指令", icon: "file", body: cutText(result.content, VIEW_LIMITS.body), actions: [{ id: "back", label: "返回资源库", icon: "list", open: { view: "dashboard" } }] };
+      if (result.code) return { title: cutText(name || "Skill", VIEW_LIMITS.title), badges: [{ text: str(result.code), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: [{ id: "back", label: "返回 Skill", icon: "list", open: { view: "dashboard" } }] };
+      return { title: cutText(name, VIEW_LIMITS.title), subtitle: "只读显示，未执行其中任何指令", icon: "file", body: cutText(result.content, VIEW_LIMITS.body), actions: [{ id: "back", label: "返回 Skill", icon: "list", open: { view: "dashboard" } }] };
     }
     if (view === "resource-detail") return resourceDetail(params);
     if (view === "memory-detail") return memoryDetail(params);
     return { rows: [], empty: { title: "未知视图", description: cutText(view, VIEW_LIMITS.emptyDescription) } };
   }
-  /** @param {string} view @param {string} action @returns {Promise<Result>} */
-  async function viewAction(view, action) {
+  /** @param {string} view @param {string} action @param {Input} [request] @returns {Promise<Result>} */
+  async function viewAction(view, action, request = {}) {
     const panel = view === "dashboard" || view === "status";
+    if (view === "skill-search") {
+      if (action === "skill-filter-apply") {
+        const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
+        const source = cutText(str(request.params && request.params.source).trim(), 200);
+        if (source) return { open: { view: "skill-group", params: query ? { source, skillQuery: query } : { source } } };
+        return { open: query ? { view: "dashboard", params: { skillQuery: query } } : { view: "dashboard" } };
+      }
+      if (action !== "refresh") return { notice: "已完成" };
+      await listResources({ fresh: true }); return { notice: "Skill 已刷新" };
+    }
+    if (view === "mcp-search") {
+      if (action === "mcp-filter-apply") {
+        const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
+        return { open: query ? { view: "dashboard", params: { mcpQuery: query } } : { view: "dashboard" } };
+      }
+      if (action !== "refresh") return { notice: "已完成" };
+      await listResources({ fresh: true }); return { notice: "MCP 已刷新" };
+    }
+    if (view === "memory-search") {
+      if (action === "memory-filter-apply") {
+        const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
+        return { open: query ? { view: "dashboard", params: { memoryQuery: query } } : { view: "dashboard" } };
+      }
+      if (action !== "refresh") return { notice: "已完成" };
+      await recentMemory({ limit: 100 }); return { notice: "记忆已刷新" };
+    }
+    if (panel && (action === "skill-filter-clear" || action === "mcp-filter-clear" || action === "memory-filter-clear")) return { open: { view: "dashboard" } };
+    if (view === "skill-group" && action === "skill-filter-clear") {
+      const source = cutText(str(request.params && request.params.source).trim(), 200);
+      return { open: source ? { view: "skill-group", params: { source } } : { view: "dashboard" } };
+    }
     if (panel && action === "toggle-currency") {
       currencyMode = currencyMode === "cny" ? "usd" : "cny";
       return {};
@@ -1155,36 +1622,306 @@ function createPluginApi(options = {}) {
       quotaDisplayMode = quotaDisplayMode === "used" ? "remaining" : "used";
       return {};
     }
-    if (panel && activeModule === "memory" && (action === "memory-prev" || action === "memory-next")) {
-      const result = await recentMemory({ limit: 100 });
-      if (result.code) return {};
-      const lastPage = Math.max(0, Math.ceil(result.entries.length / MEMORY_PAGE_SIZE) - 1);
-      memoryPage = Math.max(0, Math.min(lastPage, memoryPage + (action === "memory-next" ? 1 : -1)));
+    if (view === "skill-group" && (action === "skill-group-prev" || action === "skill-group-next")) {
+      const delta = action === "skill-group-next" ? 1 : -1;
+      modulePages.set("skill-group", Math.max(0, (modulePages.get("skill-group") || 0) + delta));
       return {};
+    }
+    if (panel && (action.endsWith("-prev") || action.endsWith("-next"))) {
+      const target = action.slice(0, action.lastIndexOf("-"));
+      if (target !== "quotas" && target === activeModule && MODULES.some((item) => item.id === target)) {
+        const delta = action.endsWith("-next") ? 1 : -1;
+        modulePages.set(target, Math.max(0, (modulePages.get(target) || 0) + delta));
+        return {};
+      }
     }
     if (panel && action.startsWith("module-")) {
       const target = action.slice("module-".length);
       if (MODULES.some((item) => item.id === target)) {
         activeModule = target;
-        if (target === "memory") memoryPage = 0;
+        if (target !== "quotas") modulePages.set(target, 0);
+        if (target === "skill") lastSkillSource = "";
       }
       return { notice: "" };
     }
     if (action !== "refresh") return { notice: "已完成" };
     if (panel) {
       if (activeModule === "quotas") { await listQuotas({ fresh: true }); return { notice: "额度已刷新" }; }
-      if (activeModule === "models") { await listModels(); return { notice: "模型目录已刷新" }; }
-      if (activeModule === "library") { await listResources({ fresh: true }); return { notice: "资源库已刷新" }; }
-      if (activeModule === "memory") { memoryPage = 0; await recentMemory({ limit: 100 }); return { notice: "记忆已刷新" }; }
-      if (activeModule === "usage") { await getUsage({ fresh: true }); return { notice: "用量已刷新" }; }
+      if (activeModule === "models") { modulePages.set("models", 0); await listModels(); return { notice: "模型目录已刷新" }; }
+      if (activeModule === "skill") { modulePages.set("skill", 0); modulePages.set("skill-group", 0); lastSkillSource = ""; await listResources({ fresh: true }); return { notice: "Skill 已刷新" }; }
+      if (activeModule === "mcp") { modulePages.set("mcp", 0); await listResources({ fresh: true }); return { notice: "MCP 已刷新" }; }
+      if (activeModule === "memory") { modulePages.set("memory", 0); await recentMemory({ limit: 100 }); return { notice: "记忆已刷新" }; }
+      if (activeModule === "usage") { modulePages.set("usage", 0); await getUsage({ fresh: true }); return { notice: "用量已刷新" }; }
     }
     if (view === "quota") { await listQuotas({ fresh: true }); return { notice: "额度已刷新" }; }
-    if (view === "skill" || view === "resource-detail") { await listResources({ fresh: true }); return { notice: "资源库已刷新" }; }
+    if (view === "skill" || view === "skill-group") { await listResources({ fresh: true }); return { notice: "Skill 已刷新" }; }
+    if (view === "resource-detail") { await listResources({ fresh: true }); return { notice: "MCP 已刷新" }; }
     return { notice: "已完成" };
   }
+  // ---- Kettu pluggable memory backend: Magpie shared memory as the store ----
+  /** @type {Map<string, { entry: Result, tags: string[] }>} */ const memoryCache = new Map();
+  /** Call a tool of Magpie's memory MCP server, naming this client Kettu. @param {string} tool @param {Input} args @param {number} [timeoutMs] @returns {Promise<Result>} */
+  async function memoryMcp(tool, args, timeoutMs) {
+    const off = disabled(); if (off) return off;
+    const result = await fetchJson({
+      path: "/mcp/magpie/memory", method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Magpie-Mcp-Client": "Kettu" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
+      timeoutMs: timeoutMs || 15000
+    });
+    if (result.code) return result;
+    if (object(result.error)) return fail("MEMORY_TOOL_ERROR", "Magpie memory answered an error");
+    if (!object(result.result)) return fail("RESPONSE_INVALID", "Memory MCP call failed");
+    const content = Array.isArray(result.result.content) ? result.result.content : [];
+    const text = content.filter((/** @type {unknown} */ item) => object(item) && item.type === "text" && typeof item.text === "string").map((/** @type {Input} */ item) => item.text).join("");
+    if (result.result.isError === true) return fail("MEMORY_TOOL_ERROR", text || "Magpie memory refused the call");
+    if (!text) return fail("RESPONSE_INVALID", "Memory MCP call returned no text");
+    return { text, structured: object(result.result.structuredContent) ? result.result.structuredContent : undefined };
+  }
+  /** @param {{ query?: string, limit?: number, tags?: string[] }} input @param {number} [timeoutMs] @returns {Promise<Result>} */
+  async function memorySearch(input, timeoutMs) {
+    let limit = Math.min(50, Math.max(1, Number(input.limit) || 10));
+    for (;;) {
+      /** @type {Input} */ const args = { limit };
+      if (input.query) args.query = input.query;
+      if (input.tags && input.tags.length) args.tags = input.tags;
+      const result = await memoryMcp("memory_search", args, timeoutMs);
+      if (result.code) {
+        // A page of full memory lines can pass the plugin's 256 KiB response cap;
+        // ask for fewer lines so large memories still list instead of failing.
+        if (limit > 1 && result.code === "RESPONSE_INVALID" && /exceeds/i.test(str(result.message))) { limit = Math.max(1, Math.floor(limit / 2)); continue; }
+        return result;
+      }
+      const text = result.text.trim();
+      if (/^(?:Nothing is remembered here yet\.|Nothing remembered matches )/.test(text)) return { entries: [] };
+      return { entries: parseMemoryLines(text) };
+    }
+  }
+  /** @param {unknown} scope @returns {{ layer: string, tag: string|null }|null} */
+  function memoryLayerOf(scope) {
+    if (!object(scope)) return null;
+    if (scope.layer === "global") return { layer: "global", tag: null };
+    if (scope.layer === "project" && typeof scope.projectKey === "string" && scope.projectKey.trim()) return { layer: "project", tag: reservedMemoryTag(MEMORY_PROJECT_PREFIX, scope.projectKey) };
+    if (scope.layer === "bot" && typeof scope.botId === "string" && scope.botId.trim()) return { layer: "bot", tag: reservedMemoryTag(MEMORY_BOT_PREFIX, scope.botId) };
+    return null;
+  }
+  /** @param {string[]} tags @param {{ layer: string, tag: string|null }} layer */
+  function memoryTagsMatchLayer(tags, layer) {
+    if (layer.layer === "global") return !tags.some(isReservedMemoryTag);
+    return tags.includes(/** @type {string} */ (layer.tag));
+  }
+  /** @param {Result} parsed @returns {Result} */
+  function memoryEntryOf(parsed) {
+    const text = str(parsed.text);
+    const firstLine = (text.split("\n")[0] || "").trim();
+    const kind = str(parsed.kind);
+    const kindLabel = MEMORY_KIND_LABELS[kind] || kind || "记忆";
+    const why = str(parsed.why).replace(/\s+/g, " ").trim();
+    const userTags = (Array.isArray(parsed.tags) ? parsed.tags : []).filter((/** @type {string} */ tag) => !isReservedMemoryTag(tag));
+    const fallback = userTags.length ? `${kindLabel} · #${userTags.join(" #")}` : kindLabel;
+    const updatedAt = typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) && parsed.updatedAt >= 0 ? Math.floor(parsed.updatedAt) : 0;
+    return {
+      id: str(parsed.id),
+      title: cutText(firstLine || kindLabel || "记忆", 80) || "记忆",
+      description: cutText(why || fallback, 200),
+      body: cutText(text, 8000),
+      createdAt: updatedAt,
+      updatedAt
+    };
+  }
+  /** @param {Result} parsed @returns {Result} */
+  function cacheMemoryEntry(parsed) {
+    const entry = memoryEntryOf(parsed);
+    if (MEMORY_ENTRY_ID.test(entry.id)) {
+      memoryCache.set(entry.id, { entry, tags: Array.isArray(parsed.tags) ? [...parsed.tags] : [] });
+      if (memoryCache.size > 1000) { const oldest = memoryCache.keys().next().value; if (oldest !== undefined) memoryCache.delete(oldest); }
+    }
+    return entry;
+  }
+  /** A failed Magpie memory call as a Kettu memory error payload. @param {Result} result @returns {Result} */
+  function memoryFailure(result) {
+    const code = result.code;
+    const mapped = code === "CREDENTIALS_MISSING" || code === "CREDENTIALS_INVALID" || code === "CONFIG_INVALID" || code === "PLUGIN_DISABLED" ? "needs_setup"
+      : code === "AUTH_UNAUTHORIZED" ? "auth_failed"
+      : code === "GATEWAY_RATE_LIMITED" ? "rate_limited"
+      : code === "GATEWAY_UNAVAILABLE" && /timeout/i.test(str(result.detail)) ? "timeout"
+      : code === "RESPONSE_INVALID" ? "invalid_response"
+      : "failed";
+    const message = cutText(str(result.message) || str(code) || "Magpie memory failed", 500).trim() || "Magpie memory failed";
+    return { ok: false, code: mapped, message };
+  }
+  /** @param {Result} result @returns {Error} */
+  function memoryReadError(result) { return new Error(memoryFailure(result).message); }
+  /** @param {{ layer: string, tag: string|null }} layer @param {string} query @returns {Promise<Result[]>} */
+  async function loadMemoryLayer(layer, query) {
+    const result = await memorySearch(layer.tag ? { query, limit: 50, tags: [layer.tag] } : { query, limit: 50 });
+    if (result.code) throw memoryReadError(result);
+    return result.entries.filter((/** @type {Result} */ e) => memoryTagsMatchLayer(e.tags, layer));
+  }
+  /** Kettu lists memories newest-updated-first when there is no keyword query. @param {Result[]} entries @returns {Result[]} */
+  function memorySortedByUpdate(entries) {
+    return entries.map((entry, index) => ({ entry, index })).sort((a, b) => (b.entry.updatedAt - a.entry.updatedAt) || (a.index - b.index)).map((item) => item.entry);
+  }
+  /** @returns {Promise<Result>} */
+  async function memoryGetStatus() {
+    const off = disabled(); if (off) return { healthy: false, summary: "插件已停用" };
+    const result = await memoryMcp("memory_context", {}, 4000);
+    if (result.code) return { healthy: false, summary: cutText(str(result.message) || str(result.code) || "Magpie memory unavailable", 500) };
+    const structured = object(result.structured) ? result.structured : {};
+    const server = object(structured.server) ? structured.server : {};
+    const version = str(server.version);
+    return { healthy: true, summary: cutText(`Magpie Memory${version ? " · " + version : ""}`, 500) };
+  }
+  /** @param {unknown} scope @param {Input} payload @returns {Promise<Result>} */
+  async function memoryGetSessionContext(scope, payload = {}) {
+    const layer = memoryLayerOf(scope);
+    if (!layer) return { kind: "entries", entries: [], total: 0 };
+    const maxBytes = Number.isInteger(payload.maxBytes) && Number(payload.maxBytes) > 0 ? Number(payload.maxBytes) : 0;
+    const result = await memorySearch(layer.tag ? { limit: 50, tags: [layer.tag] } : { limit: 50 }, 1200);
+    if (result.code) return { kind: "entries", entries: [], total: 0 };
+    const parsed = result.entries.filter((/** @type {Result} */ e) => memoryTagsMatchLayer(e.tags, layer));
+    /** @type {Result[]} */ const entries = [];
+    let used = 0;
+    for (const item of memorySortedByUpdate(parsed)) {
+      if (entries.length >= 20) break;
+      const entry = cacheMemoryEntry(item);
+      const cost = utf8Length(`- [${entry.id}] ${entry.title}: ${entry.description}\n`);
+      if (maxBytes > 0 && used + cost > maxBytes) break;
+      used += cost;
+      entries.push({ id: entry.id, title: entry.title, description: entry.description, updatedAt: entry.updatedAt });
+    }
+    return { kind: "entries", entries, total: Math.max(entries.length, parsed.length) };
+  }
+  /** @param {unknown} scope @param {Input} payload @returns {Promise<Result>} */
+  async function memoryList(scope, payload = {}) {
+    const layer = memoryLayerOf(scope); if (!layer) throw new Error("Invalid memory scope");
+    const offset = Number.isInteger(payload.offset) && Number(payload.offset) > 0 ? Number(payload.offset) : 0;
+    const limit = Number.isInteger(payload.limit) && Number(payload.limit) > 0 ? Math.min(100, Number(payload.limit)) : 10;
+    const query = str(payload.query).trim();
+    if (query.length > 200) throw new Error("Memory query is too long");
+    const parsed = await loadMemoryLayer(layer, query);
+    const ordered = query ? parsed : memorySortedByUpdate(parsed);
+    return { items: ordered.slice(offset, offset + limit).map(cacheMemoryEntry), hasMore: parsed.length > offset + limit };
+  }
+  /** Freshly resolve one id inside a layer, so edits, archives and removals elsewhere show up.
+   * The cache only supplies the text for a retry when the id sits past the layer's first 50.
+   * @param {{ layer: string, tag: string|null }} layer @param {string} id @returns {Promise<Result|null>} */
+  async function memoryResolve(layer, id) {
+    const parsed = await loadMemoryLayer(layer, "");
+    for (const item of parsed) if (item.id === id) return cacheMemoryEntry(item);
+    const cached = memoryCache.get(id);
+    if (!cached || !memoryTagsMatchLayer(cached.tags, layer)) return null;
+    const query = cutText((str(cached.entry.body).split("\n")[0] || str(cached.entry.title)).trim(), 120);
+    if (!query) return null;
+    const result = await memorySearch(layer.tag ? { query, limit: 20, tags: [layer.tag] } : { query, limit: 20 });
+    if (result.code) return null;
+    const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
+    return found ? cacheMemoryEntry(found) : null;
+  }
+  /** @param {unknown} scope @param {unknown} id @returns {Promise<Result|null>} */
+  async function memoryGet(scope, id) {
+    const layer = memoryLayerOf(scope); if (!layer) throw new Error("Invalid memory scope");
+    if (typeof id !== "string" || !MEMORY_ENTRY_ID.test(id)) return null;
+    return memoryResolve(layer, id);
+  }
+  /** @param {unknown} draft @returns {{ text?: string, why?: string, error?: Result }} */
+  function memoryDraftText(draft) {
+    const value = object(draft) ? draft : {};
+    const title = str(value.title).replace(/\s+/g, " ").trim();
+    const body = str(value.body).trim();
+    const description = str(value.description).replace(/\s+/g, " ").trim();
+    if (!title) return { error: { ok: false, code: "invalid_params", message: "A memory needs a title" } };
+    const text = body || title;
+    if ([...text].length > MEMORY_MAX_TEXT) return { error: { ok: false, code: "invalid_params", message: `Magpie keeps a memory of at most ${MEMORY_MAX_TEXT} characters` } };
+    return { text, why: description };
+  }
+  /** @param {unknown} scope @param {unknown} draft @param {Input} [_source] @returns {Promise<Result>} */
+  async function memoryCreate(scope, draft, _source = {}) {
+    const layer = memoryLayerOf(scope); if (!layer) return { ok: false, code: "invalid_params", message: "Invalid memory scope" };
+    const prepared = memoryDraftText(draft); if (prepared.error) return prepared.error;
+    // Magpie merges a save whose text matches one memory in the same scope, adding
+    // the tags; since every layer saves in scope global, the same text in another
+    // layer would move or be refused. Check first and report duplicate instead.
+    const norm = memoryNorm(prepared.text);
+    let precheckFailed = false;
+    if (norm) {
+      const scan = await memorySearch({ query: prepared.text, limit: 50 });
+      if (scan.code) precheckFailed = true;
+      else {
+        let same = scan.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm) || null;
+        if (!same) {
+          // Magpie indexes words only, so a punctuation- or emoji-only text finds nothing
+          // by query; list the layer (and, for another layer, the unfiltered list) to compare.
+          const listed = await memorySearch(layer.tag ? { limit: 50, tags: [layer.tag] } : { limit: 50 });
+          if (!listed.code) same = listed.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm) || null;
+          if (!same && layer.tag) {
+            const all = await memorySearch({ limit: 50 });
+            if (!all.code) same = all.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm) || null;
+          }
+        }
+        if (same && !memoryTagsMatchLayer(same.tags, layer)) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
+      }
+    }
+    /** @type {Input} */ const args = { text: prepared.text, kind: "fact", scope: "global" };
+    if (prepared.why) args.why = prepared.why;
+    if (layer.tag) args.tags = [layer.tag];
+    const result = await memoryMcp("memory_save", args);
+    if (result.code) return memoryFailure(result);
+    const merged = /^Already remembered, merged: /.test(result.text);
+    const parsed = parseMemoryLines(result.text.replace(/^(?:Remembered|Already remembered, merged|Changed): /, ""))[0];
+    if (!parsed || !MEMORY_ENTRY_ID.test(str(parsed.id))) return { ok: false, code: "invalid_response", message: "Magpie did not confirm the saved memory" };
+    if (!memoryTagsMatchLayer(parsed.tags, layer)) {
+      if (merged) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
+      return { ok: false, code: "invalid_response", message: "Magpie saved the memory outside the requested layer" };
+    }
+    if (merged && precheckFailed) return { ok: false, code: "duplicate", message: "A memory with the same text may already exist in another layer" };
+    // Magpie's printed line cannot escape ` (why: `, so trust the values we sent
+    // for the text (and why, when given) of our own write's confirmation.
+    parsed.text = /** @type {string} */ (prepared.text);
+    parsed.why = /** @type {string} */ (prepared.why);
+    return { ok: true, entry: cacheMemoryEntry(parsed) };
+  }
+  /** @param {unknown} scope @param {unknown} id @param {unknown} draft @param {Input} [_source] @returns {Promise<Result>} */
+  async function memoryUpdate(scope, id, draft, _source = {}) {
+    const layer = memoryLayerOf(scope); if (!layer) return { ok: false, code: "invalid_params", message: "Invalid memory scope" };
+    if (typeof id !== "string" || !MEMORY_ENTRY_ID.test(id)) return { ok: false, code: "invalid_params", message: "Invalid memory id" };
+    const prepared = memoryDraftText(draft); if (prepared.error) return prepared.error;
+    const existing = await memoryResolve(layer, id);
+    if (!existing) return { ok: false, code: "not_found", message: "Memory not found in this layer" };
+    /** @type {Input} */ const args = { id, text: prepared.text };
+    if (prepared.why) args.why = prepared.why;
+    const result = await memoryMcp("memory_save", args);
+    if (result.code) return memoryFailure(result);
+    const parsed = parseMemoryLines(result.text.replace(/^(?:Changed|Remembered|Already remembered, merged): /, ""))[0];
+    if (!parsed || str(parsed.id) !== id) return { ok: false, code: "invalid_response", message: "Magpie did not confirm the change" };
+    if (!memoryTagsMatchLayer(parsed.tags, layer)) return { ok: false, code: "invalid_response", message: "Magpie changed a memory outside the requested layer" };
+    parsed.text = /** @type {string} */ (prepared.text);
+    if (prepared.why) parsed.why = /** @type {string} */ (prepared.why);
+    return { ok: true, entry: cacheMemoryEntry(parsed) };
+  }
+  /** @param {unknown} scope @param {unknown} id @returns {Promise<Result>} */
+  async function memoryDelete(scope, id) {
+    const layer = memoryLayerOf(scope); if (!layer) return { ok: false, code: "invalid_params", message: "Invalid memory scope" };
+    if (typeof id !== "string" || !MEMORY_ENTRY_ID.test(id)) return { ok: false, code: "invalid_params", message: "Invalid memory id" };
+    const existing = await memoryResolve(layer, id);
+    if (!existing) return { ok: true, deleted: false };
+    const result = await memoryMcp("memory_forget", { id });
+    if (result.code) {
+      if (/not found|no memory|no such|unknown memory|isn't a memory|does not exist/i.test(str(result.message))) return { ok: true, deleted: false };
+      return memoryFailure(result);
+    }
+    if (!result.text.startsWith("Forgotten:")) return { ok: false, code: "invalid_response", message: "Magpie did not confirm the removal" };
+    memoryCache.delete(id);
+    return { ok: true, deleted: true };
+  }
+  const memoryBackend = {
+    getStatus: memoryGetStatus, getSessionContext: memoryGetSessionContext, list: memoryList, get: memoryGet,
+    create: memoryCreate, update: memoryUpdate, delete: memoryDelete
+  };
   return {
+    memoryBackend,
     loadCredentials: async () => { const off = disabled(); if (off) return off; const value = await credential(); return value.code ? value : { version: 1, ok: true }; },
-    buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, queryMemory, writeMemory, mcpTools, mcpToolCall,
+    buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, skillAttachment, queryMemory, writeMemory, mcpTools, mcpToolCall,
     listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction,
     getCapabilities: async () => ({ version: 1, tools: tools.map(name => ({ name, exposedName: `magpie-gateway__${name}` })) }),
     /** @param {Input} [input] */
@@ -1220,7 +1957,7 @@ function createGatewayAdapters(api) {
         if (instructions.code) return instructions;
         /** @type {Result[]} */ const resources = [];
         const add = (/** @type {string} */ type, /** @type {unknown} */ name, /** @type {Input} */ extra = {}) => { if (typeof name === "string" && name.trim()) resources.push({ type, name, ...extra }); };
-        for (const skill of Array.isArray(skills.skills) ? skills.skills : []) add("skill", skill.name, { description: typeof skill.description === "string" ? skill.description : "", version: skill.check && skill.check.commit ? String(skill.check.commit).slice(0, 12) : "" });
+        for (const skill of Array.isArray(skills.skills) ? skills.skills : []) add("skill", skill.name, { description: typeof skill.description === "string" ? skill.description : "", version: skill.check && skill.check.commit ? String(skill.check.commit).slice(0, 12) : "", repo: typeof skill.repo === "string" ? skill.repo : "" });
         const sets = object(instructions.instructions) && Array.isArray(instructions.instructions.sets) ? instructions.instructions.sets : [];
         for (const set of sets) add("instruction", set.name || set.id, { description: "instruction set" });
         if (!tools.code && object(tools.tools)) {
@@ -1395,8 +2132,8 @@ exports.validateActionResult = validateActionResult;
 // The following is the only Kettu binding. No Node/browser-only globals run here.
 if (typeof kettu !== "undefined") {
   /** @type {ReturnType<typeof createPluginApi>|undefined} */ let api;
-  const allViews = ["dashboard", "quota", "skill", "resource-detail", "memory-detail", "status"];
-  /** @type {Record<string, string>} */ const viewKinds = { dashboard: "list", quota: "list", skill: "detail", "resource-detail": "detail", "memory-detail": "detail", status: "list" };
+  const allViews = ["dashboard", "quota", "skill-search", "skill-group", "mcp-search", "memory-search", "skill", "resource-detail", "memory-detail", "status"];
+  /** @type {Record<string, string>} */ const viewKinds = { dashboard: "list", quota: "list", "skill-search": "form", "skill-group": "list", "mcp-search": "form", "memory-search": "form", skill: "detail", "resource-detail": "detail", "memory-detail": "detail", status: "list" };
   /** An answer of the right shape that says why a view could not be read.
    * @param {string} kind @param {string} message @returns {Result} */
   function failedView(kind, message) {
@@ -1463,8 +2200,34 @@ if (typeof kettu !== "undefined") {
     const view = request && typeof request.view === "string" ? request.view : "";
     const action = request && typeof request.action === "string" ? request.action : "";
     if (!allViews.includes(view)) return undefined;
-    try { return await (await runtime()).viewAction(view, action); }
+    try { return await (await runtime()).viewAction(view, action, request); }
     catch (error) { return { error: cutText(String(error), VIEW_LIMITS.error) }; }
+  });
+  kettu.on("session.beforeSend", async (/** @type {Input} */ request) => {
+    try { return await (await runtime()).skillAttachment(request || {}); }
+    catch { return { attach: [] }; }
+  });
+  kettu.on("memory.getStatus", async () => {
+    try { return await (await runtime()).memoryBackend.getStatus(); }
+    catch (error) { return { healthy: false, summary: cutText((error instanceof Error ? error.message : String(error)), 500) }; }
+  });
+  kettu.on("memory.getSessionContext", async (/** @type {Input} */ request) => {
+    try { return await (await runtime()).memoryBackend.getSessionContext(request && request.scope, request || {}); }
+    catch { return { kind: "entries", entries: [], total: 0 }; }
+  });
+  kettu.on("memory.list", async (/** @type {Input} */ request) => (await (await runtime()).memoryBackend.list(request && request.scope, request || {})));
+  kettu.on("memory.get", async (/** @type {Input} */ request) => (await (await runtime()).memoryBackend.get(request && request.scope, request && request.id)));
+  kettu.on("memory.create", async (/** @type {Input} */ request) => {
+    try { return await (await runtime()).memoryBackend.create(request && request.scope, request && request.draft, request && request.source); }
+    catch (error) { return { ok: false, code: "failed", message: cutText((error instanceof Error ? error.message : String(error)), 500) }; }
+  });
+  kettu.on("memory.update", async (/** @type {Input} */ request) => {
+    try { return await (await runtime()).memoryBackend.update(request && request.scope, request && request.id, request && request.draft, request && request.source); }
+    catch (error) { return { ok: false, code: "failed", message: cutText((error instanceof Error ? error.message : String(error)), 500) }; }
+  });
+  kettu.on("memory.delete", async (/** @type {Input} */ request) => {
+    try { return await (await runtime()).memoryBackend.delete(request && request.scope, request && request.id); }
+    catch (error) { return { ok: false, code: "failed", message: cutText((error instanceof Error ? error.message : String(error)), 500) }; }
   });
   kettu.on("settings.changed", async () => { if (api) await api.close(); api = undefined; });
 }

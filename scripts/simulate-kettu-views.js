@@ -72,7 +72,7 @@ function answer(name, payload) {
     if (problem) fail(`view.data ${id}`, problem);
   }
 
-  for (const module of ["quotas", "models", "library", "memory", "usage"]) {
+  for (const module of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
     const change = await answer("view.action", { view: "dashboard", action: `module-${module}` });
     const data = await answer("view.data", { view: "dashboard", params: {} });
     const problem = validateActionResult(change, ids) || validateView("list", data, ids);
@@ -96,11 +96,58 @@ function answer(name, payload) {
   const mcpTools = (mcpDetail.fields || []).find((field) => field.label === "工具");
   console.log("mcp tools/github:", mcpTools ? mcpTools.value : "MISSING", "| body chars:", (mcpDetail.body || "").length);
   if (!mcpTools || !/\d+ 个/.test(mcpTools.value)) fail("resource-detail/github", "the MCP tool count is missing");
-  await answer("view.action", { view: "dashboard", action: "module-library" });
-  const libraryView = await answer("view.data", { view: "dashboard", params: {} });
-  const githubRow = (libraryView.rows || []).find((row) => row.id === "mcp:github");
-  console.log("library mcp/github tags:", githubRow ? githubRow.badges.map((badge) => badge.text).join(" | ") : "MISSING");
-  if (!githubRow || !githubRow.badges.some((badge) => /^今日调用 \d+$/.test(badge.text))) fail("library/github", "today's MCP call count tag is missing");
+  await answer("view.action", { view: "dashboard", action: "module-mcp" });
+  const mcpView = await answer("view.data", { view: "dashboard", params: {} });
+  const githubRow = (mcpView.rows || []).find((row) => row.id === "mcp:github");
+  console.log("mcp/github tags:", githubRow ? githubRow.badges.map((badge) => badge.text).join(" | ") : "MISSING");
+  if (!githubRow || !githubRow.badges.some((badge) => /^今日调用 [\d,]+$/.test(badge.text))) fail("mcp/github", "today's MCP call count tag is missing");
+  await answer("view.action", { view: "dashboard", action: "module-skill" });
+  const skillView = await answer("view.data", { view: "dashboard", params: {} });
+  console.log("skill module:", `${(skillView.rows || []).length} sources, scope ${JSON.stringify(skillView.scope || [])}`);
+  if (!skillView || (skillView.rows || []).length > 10 || !skillView.actions.some((action) => action.id === "skill-next")) fail("skill module", "pagination actions are missing");
+  const sourceRow = (skillView.rows || [])[0];
+  const source = sourceRow && sourceRow.actions && sourceRow.actions[0] && sourceRow.actions[0].open && sourceRow.actions[0].open.params && sourceRow.actions[0].open.params.source;
+  const groupView = await answer("view.data", { view: "skill-group", params: { source } });
+  console.log("skill source:", source, `${(groupView.rows || []).length} rows, scope ${JSON.stringify(groupView.scope || [])}`);
+  if (!source || !groupView || (groupView.rows || []).length === 0 || (groupView.rows || []).length > 10 || !groupView.actions.some((action) => action.id === "skill-group-next")) fail("skill-group", "source group did not list skills with paging");
+  const searchForm = await answer("view.data", { view: "skill-search", params: {} });
+  const formProblem = validateView("form", searchForm, ids);
+  console.log("skill filter form:", formProblem ? `FAILED ${formProblem}` : `ok (${searchForm.fields.length} field)`);
+  if (formProblem) fail("skill-search", formProblem);
+  const applied = await answer("view.action", { view: "skill-search", action: "skill-filter-apply", params: {}, values: { query: "magpie" } });
+  if (!applied || !applied.open || applied.open.view !== "dashboard") fail("skill-search/apply", JSON.stringify(applied));
+  else {
+    const filteredView = await answer("view.data", { view: "dashboard", params: applied.open.params || {} });
+    const filteredProblem = validateView("list", filteredView, ids);
+    console.log("skill filter apply:", filteredProblem ? `FAILED ${filteredProblem}` : `ok (${(filteredView.rows || []).length} sources, scope ${JSON.stringify(filteredView.scope || [])})`);
+    if (filteredProblem || !(filteredView.scope || []).some((part) => String(part).startsWith("查找："))) fail("skill-search/filtered", filteredProblem || "find query is not shown in scope");
+  }
+  await answer("view.action", { view: "dashboard", action: "module-mcp" });
+  const mcpForm = await answer("view.data", { view: "mcp-search", params: {} });
+  const mcpFormProblem = validateView("form", mcpForm, ids);
+  console.log("mcp find form:", mcpFormProblem ? `FAILED ${mcpFormProblem}` : `ok (${mcpForm.fields.length} field)`);
+  if (mcpFormProblem) fail("mcp-search", mcpFormProblem);
+  const mcpApplied = await answer("view.action", { view: "mcp-search", action: "mcp-filter-apply", params: {}, values: { query: "github" } });
+  if (!mcpApplied || !mcpApplied.open || mcpApplied.open.view !== "dashboard") fail("mcp-search/apply", JSON.stringify(mcpApplied));
+  else {
+    const mcpView = await answer("view.data", { view: "dashboard", params: mcpApplied.open.params || {} });
+    const mcpProblem = validateView("list", mcpView, ids);
+    console.log("mcp find apply:", mcpProblem ? `FAILED ${mcpProblem}` : `ok (${(mcpView.rows || []).length} rows, scope ${JSON.stringify(mcpView.scope || [])})`);
+    if (mcpProblem || !(mcpView.scope || []).some((part) => String(part).startsWith("查找："))) fail("mcp-search/found", mcpProblem || "find query is not shown in scope");
+  }
+  await answer("view.action", { view: "dashboard", action: "module-memory" });
+  const memoryForm = await answer("view.data", { view: "memory-search", params: {} });
+  const memoryFormProblem = validateView("form", memoryForm, ids);
+  console.log("memory find form:", memoryFormProblem ? `FAILED ${memoryFormProblem}` : `ok (${memoryForm.fields.length} field)`);
+  if (memoryFormProblem) fail("memory-search", memoryFormProblem);
+  const memoryApplied = await answer("view.action", { view: "memory-search", action: "memory-filter-apply", params: {}, values: { query: "开发" } });
+  if (!memoryApplied || !memoryApplied.open || memoryApplied.open.view !== "dashboard") fail("memory-search/apply", JSON.stringify(memoryApplied));
+  else {
+    const memoryView = await answer("view.data", { view: "dashboard", params: memoryApplied.open.params || {} });
+    const memoryProblem = validateView("list", memoryView, ids);
+    console.log("memory find apply:", memoryProblem ? `FAILED ${memoryProblem}` : `ok (${(memoryView.rows || []).length} rows, scope ${JSON.stringify(memoryView.scope || [])})`);
+    if (memoryProblem || !(memoryView.scope || []).some((part) => String(part).startsWith("查找："))) fail("memory-search/found", memoryProblem || "find query is not shown in scope");
+  }
 
   const unknown = await answer("view.data", { view: "not-declared", params: {}, locale: "zh-CN" });
   console.log("view.data not-declared:", unknown === undefined ? "ok (no answer)" : "FAILED answered");
@@ -120,6 +167,48 @@ function answer(name, payload) {
     if (problem) fail(`action.run ${action.id}`, problem);
   }
 
+  if (!listeners.has("session.beforeSend")) fail("listeners", "session.beforeSend is not registered");
+  else {
+    for (const name of ["ponytail", "magpie-sessions"]) {
+      const started = Date.now();
+      const hooked = await answer("session.beforeSend", { sessionId: "sim", text: `用 Magpie 的技能 ${name} 来实现` });
+      const items = hooked && Array.isArray(hooked.attach) ? hooked.attach : [];
+      console.log(`session.beforeSend ${name}:`, `${items.length} item(s), ${Date.now() - started}ms`, items[0] ? `(${String(items[0].title).slice(0, 60)}, ${String(items[0].text || "").length} chars)` : "MISSING");
+      if (!items.some((item) => typeof item.text === "string" && item.text.includes(name) && item.text.length > 200)) fail(`session.beforeSend/${name}`, "skill content was not attached");
+    }
+    const noSkillWord = await answer("session.beforeSend", { sessionId: "sim", text: "用 Magpie 的 ponytail 来实现" });
+    const noSkillItems = noSkillWord && Array.isArray(noSkillWord.attach) ? noSkillWord.attach : [];
+    console.log("session.beforeSend no-技能:", noSkillItems.length, noSkillItems[0] ? String(noSkillItems[0].title) : "MISSING");
+    if (!noSkillItems.some((item) => String(item.title).includes("ponytail"))) fail("session.beforeSend/no-skill-word", "the optional 技能 phrase did not attach ponytail");
+    const tokenOnly = await answer("session.beforeSend", { sessionId: "sim", text: "mAgPiE ponytail" });
+    const tokenItems = tokenOnly && Array.isArray(tokenOnly.attach) ? tokenOnly.attach : [];
+    console.log("session.beforeSend token-only:", tokenItems.length, tokenItems[0] ? String(tokenItems[0].title) : "MISSING");
+    if (!tokenItems.some((item) => String(item.title).includes("ponytail"))) fail("session.beforeSend/token-only", "a case-insensitive Magpie mention with a skill token did not attach");
+    const noSkill = await answer("session.beforeSend", { sessionId: "sim", text: "Magpie 网关正常吗" });
+    if (!noSkill || !Array.isArray(noSkill.attach) || noSkill.attach.length !== 0) fail("session.beforeSend/no-skill", "attached a skill without a Library skill name");
+    const plain = await answer("session.beforeSend", { sessionId: "sim", text: "今天天气怎么样" });
+    if (!plain || !Array.isArray(plain.attach) || plain.attach.length !== 0) fail("session.beforeSend/plain", "attached something without a Magpie mention");
+  }
+
+  const memoryEvents = ["memory.getStatus", "memory.getSessionContext", "memory.list", "memory.get", "memory.create", "memory.update", "memory.delete"];
+  for (const event of memoryEvents) if (!listeners.has(event)) fail("listeners", `${event} is not registered`);
+  if (listeners.has("memory.getStatus")) {
+    const status = await answer("memory.getStatus", {});
+    console.log("memory.getStatus:", status && status.healthy ? "ok" : "not healthy", status && status.summary ? `(${String(status.summary).slice(0, 80)})` : "");
+    if (!status || typeof status.healthy !== "boolean") fail("memory.getStatus", "answer does not have a healthy boolean");
+  }
+  if (listeners.has("memory.list")) {
+    const shape = (entry) => entry && typeof entry.id === "string" && typeof entry.title === "string" && entry.title.length > 0 && entry.title.length <= 80 && typeof entry.description === "string" && entry.description.length <= 200 && typeof entry.body === "string" && typeof entry.createdAt === "number" && typeof entry.updatedAt === "number";
+    const global = await answer("memory.list", { scope: { layer: "global" }, offset: 0, limit: 10 });
+    console.log("memory.list global:", global && Array.isArray(global.items) ? `${global.items.length} items, hasMore ${global.hasMore}` : "FAILED");
+    if (!global || !Array.isArray(global.items) || typeof global.hasMore !== "boolean" || !global.items.every(shape)) fail("memory.list", "global list does not fit Kettu entries");
+    const project = await answer("memory.list", { scope: { layer: "project", projectKey: "kettu-magpie", projectName: "kettu-magpie" }, offset: 0, limit: 5 });
+    if (!project || !Array.isArray(project.items)) fail("memory.list", "project list failed");
+    else console.log("memory.list project:", `${project.items.length} items`);
+    const context = await answer("memory.getSessionContext", { scope: { layer: "global" }, maxBytes: 4000 });
+    if (!context || context.kind !== "entries" || !Array.isArray(context.entries)) fail("memory.getSessionContext", "did not return entries");
+    else console.log("memory.getSessionContext global:", `${context.entries.length} entries`);
+  }
   const shown = JSON.stringify([...listeners.keys()]);
   console.log("listeners:", shown);
   console.log("status.set lines:", statuses.map((line) => JSON.stringify(line)).join(", "));
@@ -136,7 +225,7 @@ function answer(name, payload) {
     const rpc = JSON.parse(call.args[1].body);
     const tool = rpc.method === "tools/call" && rpc.params ? rpc.params.name : "";
     return (pathname === "/mcp/magpie/hub" && (rpc.method === "tools/list" || tool === "get_skill"))
-      || (pathname === "/mcp/magpie/memory" && tool === "memory_search");
+      || (pathname === "/mcp/magpie/memory" && (tool === "memory_search" || tool === "memory_context"));
   });
   if (posts.length !== mcpReads.length + (process.argv.includes("--invoke") ? 1 : 0)) fail("network", "a view or refresh made a request that is not a read");
   if (!process.argv.includes("--invoke") && posts.some((call) => new URL(call.args[0]).pathname === "/v1/chat/completions")) fail("network", "an unrequested model call was sent");
