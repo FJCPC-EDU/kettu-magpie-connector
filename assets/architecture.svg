@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="470" viewBox="0 0 1080 470" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif">
+<defs><radialGradient id="bg" cx="50%" cy="-10%" r="120%"><stop offset="0" stop-color="#1c1e28"/><stop offset="0.6" stop-color="#111218"/><stop offset="1" stop-color="#0b0c10"/></radialGradient>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#6a7080"/></marker></defs>
+<rect width="1080" height="470" fill="url(#bg)"/>
+<rect x="30" y="60" width="250" height="250" rx="16" fill="#171922" stroke="#2c2f3b"/><text x="50" y="92" font-size="15" font-weight="700" fill="#f3f4f6">Kettu</text><text x="50" y="111" font-size="11.5" fill="#8c92a1">会话侧栏 · 插件面板</text>
+<g transform="translate(48 118)"><rect width="34" height="34" rx="10" fill="#fa5615"/><path d="M8 23 C10 12 17 9 23 11 C27 12 28 17 24 20 C21 22 16 22 12 20" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></g>
+<text x="92" y="132" font-size="13.5" font-weight="700" fill="#f3f4f6">Magpie · 喜鹊与狐狸</text>
+<text x="92" y="149" font-size="11" fill="#8c92a1">侧栏面板视图</text>
+<rect x="48" y="172" width="214" height="30" rx="9" fill="#1c1e27" stroke="#2e3140"/>
+<text x="64" y="191.5" font-size="12.5" fill="#c8ccd6">额度</text>
+<rect x="48" y="210" width="214" height="30" rx="9" fill="#1c1e27" stroke="#2e3140"/>
+<text x="64" y="229.5" font-size="12.5" fill="#c8ccd6">模型 · 资源库</text>
+<rect x="48" y="248" width="214" height="30" rx="9" fill="#1c1e27" stroke="#2e3140"/>
+<text x="64" y="267.5" font-size="12.5" fill="#c8ccd6">记忆 · 用量</text>
+<rect x="390" y="60" width="330" height="290" rx="16" fill="#171922" stroke="#2c2f3b"/><text x="410" y="92" font-size="15" font-weight="700" fill="#f3f4f6">Tier 2 插件</text><text x="410" y="111" font-size="11.5" fill="#8c92a1">sh.kettu/main.js · QuickJS 沙箱</text>
+<rect x="410" y="128" width="45.4" height="22" rx="11" fill="#14253a" stroke="#24415f"/><text x="432.7" y="143" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">tools</text>
+<rect x="461.4" y="128" width="108.9" height="22" rx="11" fill="#14253a" stroke="#24415f"/><text x="515.9" y="143" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">network.custom</text>
+<rect x="410" y="158" width="147.1" height="22" rx="11" fill="#12271c" stroke="#1f4a30"/><text x="483.6" y="173" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">只读 GET / JSON-RPC</text>
+<rect x="410" y="188" width="120" height="22" rx="11" fill="#35270f" stroke="#5c4217"/><text x="470" y="203" text-anchor="middle" font-size="11.5" font-weight="500" fill="#f2b34b">invoke_model 按需</text>
+<circle cx="416" cy="232" r="2.5" fill="#fa5615"/><text x="428" y="236" font-size="12" fill="#a9aebb">只访问你在设置里填写的网关地址</text>
+<circle cx="416" cy="256" r="2.5" fill="#fa5615"/><text x="428" y="260" font-size="12" fill="#a9aebb">不跟随重定向 · 响应上限 256 KiB</text>
+<circle cx="416" cy="280" r="2.5" fill="#fa5615"/><text x="428" y="284" font-size="12" fill="#a9aebb">密钥只放进 Authorization 请求头</text>
+<circle cx="416" cy="304" r="2.5" fill="#fa5615"/><text x="428" y="308" font-size="12" fill="#a9aebb">不读文件 · 不调 Shell · 不用 Node 模块</text>
+<rect x="780" y="60" width="270" height="350" rx="16" fill="#171922" stroke="#2c2f3b"/><text x="800" y="92" font-size="15" font-weight="700" fill="#f3f4f6">Magpie 网关</text><text x="800" y="111" font-size="11.5" fill="#8c92a1">局域网 · 你填写的 origin</text>
+<text x="800" y="142" font-size="11.5" font-weight="700" fill="#5fd68a">只读 GET</text>
+<text x="800" y="161" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/v1/models</text>
+<text x="800" y="178" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/v1/magpie/quotas?kept=1</text>
+<text x="800" y="195" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/v1/magpie/usage?period=today</text>
+<text x="800" y="212" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/v1/magpie/admin/library/*</text>
+<text x="800" y="229" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/v1/magpie/usage/requests</text>
+<text x="800" y="256" font-size="11.5" font-weight="700" fill="#7fb9f2">只读 MCP JSON-RPC</text>
+<text x="800" y="275" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/mcp/magpie/hub · tools/list, get_skill</text>
+<text x="800" y="292" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/mcp/magpie/memory · memory_search</text>
+<text x="800" y="319" font-size="11.5" font-weight="700" fill="#f2b34b">唯一写入（主动调用）</text>
+<text x="800" y="338" font-size="11" fill="#9aa0ad" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">/v1/chat/completions</text>
+<line x1="284" y1="150" x2="386" y2="150" stroke="#6a7080" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 5"/>
+<line x1="386" y1="196" x2="284" y2="196" stroke="#6a7080" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="336" y="140" text-anchor="middle" font-size="10.5" fill="#8c92a1">view.data</text>
+<text x="336" y="212" text-anchor="middle" font-size="10.5" fill="#8c92a1">渲染结果</text>
+<line x1="724" y1="150" x2="776" y2="150" stroke="#6a7080" stroke-width="1.6" marker-end="url(#arrow)" stroke-dasharray="5 5"/>
+<line x1="776" y1="196" x2="724" y2="196" stroke="#6a7080" stroke-width="1.6" marker-end="url(#arrow)"/>
+<text x="750" y="140" text-anchor="middle" font-size="10.5" fill="#8c92a1">HTTP</text>
+<text x="750" y="212" text-anchor="middle" font-size="10.5" fill="#8c92a1">JSON</text>
+<rect x="30" y="372" width="1020" height="64" rx="14" fill="#15171f" stroke="#282b36"/>
+<rect x="54" y="392" width="44.72" height="24" rx="8" fill="#232530" stroke="#343746"/>
+<text x="64" y="408.5" font-size="12" font-weight="700" fill="#f2b34b">密钥</text>
+<text x="108.72" y="408.5" font-size="12" fill="#a9aebb">Kettu 系统钥匙串（settings.secret）</text>
+<rect x="384" y="392" width="57.08" height="24" rx="8" fill="#232530" stroke="#343746"/>
+<text x="394" y="408.5" font-size="12" font-weight="700" fill="#f2b34b">智能体</text>
+<text x="451.08" y="408.5" font-size="12" fill="#a9aebb">通过 Kettu 自带 MCP 服务调用 7 个插件工具</text>
+<rect x="714" y="392" width="69.44" height="24" rx="8" fill="#232530" stroke="#343746"/>
+<text x="724" y="408.5" font-size="12" font-weight="700" fill="#f2b34b">默认只读</text>
+<text x="793.44" y="408.5" font-size="12" fill="#a9aebb">只有 invoke_model 会发送对话请求并消耗额度</text>
+</svg>
