@@ -23,10 +23,10 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.17-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.17"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.18-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.18"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/gateway-Magpie-fa5615?style=flat-square&labelColor=27272a" alt="Magpie gateway"></a>
 </p>
 
@@ -63,7 +63,7 @@ Model selection and injection are handled by Kettu's built-in Magpie provider pr
 | **Models** | The gateway's current model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF). |
 | **Library** | Skills, instruction sets and MCP servers from Magpie's Library; read a Skill's `SKILL.md`, see an MCP server's tools and today's call count. |
 | **Memory** | The gateway's active memories with text, kind, scope, updated time and reason; 10 per page. |
-| **Usage** | Today's calls, cost, credits and tokens, listed per model. |
+| **Usage** | Today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. |
 
 <p align="center">
   <img src="./assets/preview-models.svg" width="100%" alt="Models module: model names, providers, context windows, max output and capability tags">
@@ -101,7 +101,7 @@ The plugin only sends these requests to the gateway origin you entered:
 
 ## Privacy & security
 
-- The plugin declares only the `tools` and `network.custom` permissions and only ever talks to the exact gateway origin you enter; redirects are rejected and text bodies are capped at 256 KiB.
+- The plugin declares the `tools`, `network.custom` and `network:open.er-api.com` permissions: gateway requests only go to the exact gateway origin you enter (redirects are rejected and text bodies are capped at 256 KiB); only when CNY display is chosen does it fetch the USD→CNY rate from `open.er-api.com` (no key is sent), falling back to 7.2 if the lookup fails.
 - The gateway key is sent only in the `Authorization` header of requests to that gateway and never appears in views, logs or tool results; `list_quotas` carries no account names.
 - Every panel view is read-only; the only tool that writes and spends quota is `invoke_model`. The plugin never writes memory or changes gateway settings.
 - The plugin runs in Kettu's QuickJS sandbox: no file access, no shell, no Node modules.
@@ -149,7 +149,7 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 75 cases) with no network access.
+- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 76 cases) with no network access.
 - `npm run typecheck`: TypeScript checking of the plugin entry and sources through JSDoc.
 - `npm run validate`: scans `plugins/magpie-gateway` and checks the manifest, permissions, file paths, sizes, suspected secrets and icon format.
 

@@ -13,17 +13,17 @@
 <line x1="0" y1="38" x2="780" y2="38" stroke="#252833"/>
 <text x="22" y="24" font-size="12.5" font-weight="500" fill="#969ba9">今日 · 568 次调用  ·  $22.50  ·  7.3M 输入 / 679k 输出 / 67M 缓存</text>
 <g transform="translate(754 19)" fill="none" stroke="#969ba9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"><path d="M5.6 -0.6 A5.9 5.9 0 1 1 2.4 5.2"/><path d="M5.9 -3.8 L5.7 -0.4 L2.4 -0.7"/></g>
-<g><rect x="14" y="49" width="80.3" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="54.2" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">金额 $22.50</text></g>
-<g><rect x="100.3" y="49" width="50.9" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="125.8" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">积分 0</text></g>
-<g><rect x="157.2" y="49" width="106.3" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="210.4" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">Token 总数 75M</text></g>
-<g><rect x="269.5" y="49" width="215.6" height="20" rx="10" fill="#14253a" stroke="#24415f"/><text x="377.3" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#7fb9f2">输入 7.3M · 输出 679k · 缓存 67M</text></g>
+<g><rect x="14" y="49" width="38" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="33" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">美元</text></g>
+<g><rect x="58" y="49" width="50.9" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="83.4" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">$22.50</text></g>
+<g><rect x="114.9" y="49" width="50.9" height="20" rx="10" fill="#35270f" stroke="#5c4217"/><text x="140.3" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#f2b34b">积分 0</text></g>
+<g><rect x="171.8" y="49" width="106.3" height="20" rx="10" fill="#232530" stroke="#343746"/><text x="224.9" y="63" text-anchor="middle" font-size="11.5" font-weight="500" fill="#aeb4c2">Token 总数 75M</text></g>
 <line x1="14" y1="78" x2="766" y2="78" stroke="#2b2d38"/>
 <text x="14" y="103" font-size="14" font-weight="600" fill="#f3f4f6">M4</text>
-<g><rect x="43.6" y="89" width="50.9" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="69.1" y="103" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">积分 7</text></g>
+<g><rect x="43.6" y="89" width="50.9" height="20" rx="10" fill="#35270f" stroke="#5c4217"/><text x="69.1" y="103" text-anchor="middle" font-size="11.5" font-weight="500" fill="#f2b34b">积分 7</text></g>
 <text x="14" y="121" font-size="12.5" fill="#9aa0ad">workbuddy · 30 次调用</text>
 <line x1="14" y1="136" x2="766" y2="136" stroke="#2b2d38"/>
 <text x="14" y="161" font-size="14" font-weight="600" fill="#f3f4f6">K3</text>
-<g><rect x="41.6" y="147" width="50.9" height="20" rx="10" fill="#12271c" stroke="#1f4a30"/><text x="67" y="161" text-anchor="middle" font-size="11.5" font-weight="500" fill="#5fd68a">积分 2</text></g>
+<g><rect x="41.6" y="147" width="50.9" height="20" rx="10" fill="#35270f" stroke="#5c4217"/><text x="67" y="161" text-anchor="middle" font-size="11.5" font-weight="500" fill="#f2b34b">积分 2</text></g>
 <text x="14" y="179" font-size="12.5" fill="#9aa0ad">workbuddy · 10 次调用</text>
 <line x1="14" y1="194" x2="766" y2="194" stroke="#2b2d38"/>
 <rect x="14" y="206" width="49" height="30" rx="9" fill="#1f2129" stroke="#363947" opacity="1"/>

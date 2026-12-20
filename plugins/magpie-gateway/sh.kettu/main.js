@@ -92,6 +92,10 @@ const ACTION_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 /** How long a gateway reading is reused before the plugin asks again. */
 const CACHE_MS = 60000;
 const MEMORY_PAGE_SIZE = 10;
+const FX_FALLBACK = 7.2;
+const FX_TTL_MS = 12 * 60 * 60 * 1000;
+const FX_RETRY_MS = 10 * 60 * 1000;
+const FX_URL = "https://open.er-api.com/v6/latest/USD";
 /** @param {unknown} value @returns {string} */
 function str(value) { return typeof value === "string" ? value : ""; }
 /** @param {unknown} value @returns {number|null} */
@@ -323,6 +327,21 @@ function createPluginApi(options = {}) {
   let activeModule = "quotas";
   let memoryPage = 0;
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
+  /** @type {"usd"|"cny"} */ let currencyMode = "usd";
+  const fxState = { rate: 0, at: 0, tried: 0 };
+  /** USD → CNY rate, fetched lazily only when costs are shown in yuan. @returns {Promise<number>} */
+  async function cnyRate() {
+    const now = Date.now();
+    if (fxState.rate > 0 && now - fxState.at < FX_TTL_MS) return fxState.rate;
+    if (fxState.tried === 0 || now - fxState.tried >= FX_RETRY_MS) {
+      fxState.tried = now;
+      try {
+        const value = host.fx && typeof host.fx.rate === "function" ? await host.fx.rate() : null;
+        if (typeof value === "number" && Number.isFinite(value) && value > 0) { fxState.rate = value; fxState.at = now; return value; }
+      } catch {}
+    }
+    return fxState.rate > 0 ? fxState.rate : FX_FALLBACK;
+  }
   /** @type {Record<string, Result>} */ const states = {
     models: { status: "unknown" }, resources: { status: "unavailable" },
     skills: { status: "unavailable" }, memory: { status: "unavailable" },
@@ -730,8 +749,12 @@ function createPluginApi(options = {}) {
     const [whole, fraction] = String(Number(value.toFixed(2))).split(".");
     return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? "." + fraction : "");
   }
-  /** @param {number} value */
-  function fmtMoney(value) { return Number.isFinite(value) ? `$${Number(value).toFixed(2)}` : "金额未知"; }
+  /** @param {number} value @param {number} [rate] */
+  function fmtMoney(value, rate) {
+    if (!Number.isFinite(value)) return "金额未知";
+    if (currencyMode === "cny") return `¥${Number(value * (rate || FX_FALLBACK)).toFixed(2)}`;
+    return `$${Number(value).toFixed(2)}`;
+  }
   /** @param {string} module @param {{ page?: number, hasNext?: boolean }} [paging] */
   function dashboardActions(module = activeModule, paging) {
     /** @type {Result[]} */ const actions = MODULES.map(item => ({
@@ -942,13 +965,16 @@ function createPluginApi(options = {}) {
     const result = await getUsage({ fresh: true });
     if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
     const usage = result.usage;
+    const rate = currencyMode === "cny" ? await cnyRate() : FX_FALLBACK;
+    const cny = currencyMode === "cny";
+    const currencyTone = cny ? "danger" : "success";
     const filter = str(params.provider);
     const models = [...usage.models].filter((/** @type {Input} */ m) => !filter || m.provider === filter).sort((a, b) => b.calls - a.calls).slice(0, 50);
     /** @type {Result[]} */ const rows = [];
     for (const model of models) {
       /** @type {Result[]} */ const badges = [];
-      if (model.credits > 0) badges.push({ text: `积分 ${fmtAmount(model.credits)}`, tone: "success" });
-      else if (model.cost > 0) badges.push({ text: `金额 ${fmtMoney(model.cost)}`, tone: "info" });
+      if (model.credits > 0) badges.push({ text: `积分 ${fmtAmount(model.credits)}`, tone: "warning" });
+      else if (model.cost > 0) badges.push({ text: fmtMoney(model.cost, rate), tone: currencyTone });
       const totalTokens = model.input + model.output + model.cacheRead + model.cacheWrite + model.reasoning;
       if (totalTokens > 0) badges.push({ text: `Token 总数 ${fmtCompact(totalTokens)}`, tone: "neutral" });
       const traffic = [];
@@ -967,13 +993,14 @@ function createPluginApi(options = {}) {
     const usageSummaryRow = {
       id: "usage-summary", title: "\u200b",
       badges: [
-        { text: `金额 ${fmtMoney(usage.cost)}`, tone: "info" },
-        { text: `积分 ${fmtAmount(usage.credits)}`, tone: "success" },
-        { text: `Token 总数 ${fmtCompact(totalTokens)}`, tone: "neutral" },
-        { text: cutText(`输入 ${fmtCompact(usage.input)} · 输出 ${fmtCompact(usage.output)} · 缓存 ${fmtCompact(usage.cache_read + usage.cache_write)}`, VIEW_LIMITS.badgeText), tone: "info" }
-      ]
+        { text: cny ? "人民币" : "美元", tone: currencyTone },
+        { text: fmtMoney(usage.cost, rate), tone: currencyTone },
+        { text: `积分 ${fmtAmount(usage.credits)}`, tone: "warning" },
+        { text: `Token 总数 ${fmtCompact(totalTokens)}`, tone: "neutral" }
+      ],
+      actions: [{ id: "toggle-currency", label: cny ? "切换到美元" : "切换到人民币" }]
     };
-    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(`$${usage.cost.toFixed(2)}`, VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出 / ${fmtCompact(usage.cache_read + usage.cache_write)} 缓存`, VIEW_LIMITS.scopePart)];
+    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(fmtMoney(usage.cost, rate), VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出 / ${fmtCompact(usage.cache_read + usage.cache_write)} 缓存`, VIEW_LIMITS.scopePart)];
     return {
       rows: [usageSummaryRow, ...rows].slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions(),
       empty: { title: "今天还没有用量", description: "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。" }
@@ -989,7 +1016,7 @@ function createPluginApi(options = {}) {
     const nextMode = quotaDisplayMode === "used" ? "剩余" : "已用";
     const modeRow = {
       id: "quota-mode", title: "​",
-      badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "info" : "success" }],
+      badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "danger" : "success" }],
       actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }]
     };
     const providerRows = groups.slice(0, VIEW_LIMITS.rows - 1).map((group) => ({
@@ -1095,15 +1122,16 @@ function createPluginApi(options = {}) {
       if (!usage.code) {
         const totalTokens = usage.usage.input + usage.usage.output + usage.usage.cache_read + usage.usage.cache_write + usage.usage.reasoning;
         parts.push(fmtCompact(totalTokens));
-        parts.push(`花费 $${usage.usage.cost.toFixed(2)}`);
+        const rate = currencyMode === "cny" ? await cnyRate() : FX_FALLBACK;
+        parts.push(`花费 ${fmtMoney(usage.usage.cost, rate)}`);
       }
       const scope = [cutText(parts.join(" · "), VIEW_LIMITS.scopePart)];
       const panel = activeModule === "quotas" ? quotaModuleView(quotas) : await dashboardView(params);
       const panelRows = panel.rows || [];
-      const rows = panelRows.length
+      const baseRows = panelRows.length
         ? panelRows
         : (panel.empty ? [{ id: "status-empty", title: cutText(panel.empty.title, VIEW_LIMITS.title), subtitle: panel.empty.description ? cutText(panel.empty.description, VIEW_LIMITS.subtitle) : undefined }] : []);
-      return { ...panel, scope, rows: rows.slice(0, VIEW_LIMITS.rows) };
+      return { ...panel, scope, rows: baseRows.slice(0, VIEW_LIMITS.rows) };
     }
     if (view === "quota") return quotaDetail(params);
     if (view === "skill") {
@@ -1119,6 +1147,10 @@ function createPluginApi(options = {}) {
   /** @param {string} view @param {string} action @returns {Promise<Result>} */
   async function viewAction(view, action) {
     const panel = view === "dashboard" || view === "status";
+    if (panel && action === "toggle-currency") {
+      currencyMode = currencyMode === "cny" ? "usd" : "cny";
+      return {};
+    }
     if (panel && activeModule === "quotas" && action === "toggle-quota-mode") {
       quotaDisplayMode = quotaDisplayMode === "used" ? "remaining" : "used";
       return {};
@@ -1392,7 +1424,16 @@ if (typeof kettu !== "undefined") {
           } catch {}
           return { authorization: /^Bearer\s+/i.test(token) ? token : "Bearer " + token };
         } },
-        network: { request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, { method: req.method, headers: req.headers, body: req.body, timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) }) }
+        network: { request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, { method: req.method, headers: req.headers, body: req.body, timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) }) },
+        fx: { rate: async () => {
+          try {
+            const response = await kettu.call("network.fetch", FX_URL, { method: "GET", headers: { Accept: "application/json" }, timeoutMs: 8000 });
+            if (!response || response.status !== 200) return null;
+            const data = JSON.parse(response.body);
+            const value = data && data.rates ? data.rates.CNY : null;
+            return typeof value === "number" ? value : null;
+          } catch { return null; }
+        } }
       };
       api = createPluginApi({ defaultOrigin: configured, host });
       Object.assign(host, createGatewayAdapters(api));

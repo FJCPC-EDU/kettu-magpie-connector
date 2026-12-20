@@ -23,10 +23,10 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.17-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.17"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.17.18-fa5615?style=flat-square&labelColor=27272a" alt="release 0.17.18"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/gateway-Magpie-fa5615?style=flat-square&labelColor=27272a" alt="Magpie gateway"></a>
 </p>
 
@@ -63,7 +63,7 @@
 | **模型** | 网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。 |
 | **资源库** | Magpie Library 里的 Skill、指令集和 MCP 服务；可阅读 Skill 的 `SKILL.md` 原文、查看 MCP 服务的工具清单和今日调用次数。 |
 | **记忆** | 网关里的有效记忆，可查看正文、类型、范围、更新时间和原因；每页 10 条。 |
-| **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出。 |
+| **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。 |
 
 <p align="center">
   <img src="./assets/preview-models.svg" width="100%" alt="模型模块：模型名、供应商、上下文长度、最大输出和能力标签">
@@ -101,7 +101,7 @@
 
 ## 隐私与安全
 
-- 插件只声明 `tools` 与 `network.custom` 两个权限，只会访问你在设置里填写的那个网关地址；不跟随重定向，正文响应限制为 256 KiB。
+- 插件声明 `tools`、`network.custom` 与 `network:open.er-api.com` 三个权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
 - 面板所有视图只发只读请求；唯一会写入并消耗额度的是 `invoke_model` 工具。插件不写记忆、不改网关设置。
 - 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。
@@ -149,7 +149,7 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`：本地 mock 的契约与视图测试（`plugins/magpie-gateway/test/`，75 项），不访问网络。
+- `npm test`：本地 mock 的契约与视图测试（`plugins/magpie-gateway/test/`，76 项），不访问网络。
 - `npm run typecheck`：用 JSDoc 对插件入口和源码做 TypeScript 检查。
 - `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、文件路径、大小、疑似密钥和图标格式。
 

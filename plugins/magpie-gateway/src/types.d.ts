@@ -10,6 +10,7 @@ export interface Host {
   network?: { request(input: Input): Promise<{status: number; body: string; headers?: Record<string, string>}> };
   library?: CapabilityAdapter;
   memory?: CapabilityAdapter;
+  fx?: { rate(): Promise<unknown> };
 }
 declare global {
   const kettu: {

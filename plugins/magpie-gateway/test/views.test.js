@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.17.17 dashboard: every declared view is answered by the
+// Contract tests for the 0.17.18 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -105,6 +105,7 @@ function makeViewHarness(overrides = {}, options = {}) {
         : {};
       return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
     } },
+    fx: { rate: async () => 7.2 },
     ...hostOverrides
   };
   const api = createPluginApi({ defaultOrigin: "http://192.0.2.10:3430", host, ...options });
@@ -298,7 +299,7 @@ test("V-006b usage rows keep only the amount metric tag", async () => {
   const data = await api.viewData("dashboard");
   const m4 = data.rows.find((row) => row.id === "workbuddy/M4");
   assert.equal(m4.end, undefined);
-  assert.deepEqual(m4.badges, [{ text: "金额 $1.90", tone: "info" }]);
+  assert.deepEqual(m4.badges, [{ text: "$1.90", tone: "success" }]);
 });
 
 test("V-006c usage metrics are native rounded tags with actual units", async () => {
@@ -311,14 +312,15 @@ test("V-006c usage metrics are native rounded tags with actual units", async () 
   assert.deepEqual(data.scope, ["今日 · 1 次调用", "$0.00", "1.0k 输入 / 200 输出 / 300 缓存"]);
   const summary = data.rows.find((row) => row.id === "usage-summary");
   assert.deepEqual(summary.badges, [
-    { text: "金额 $0.00", tone: "info" },
-    { text: "积分 7", tone: "success" },
-    { text: "Token 总数 1.5k", tone: "neutral" },
-    { text: "输入 1.0k · 输出 200 · 缓存 300", tone: "info" }
+    { text: "美元", tone: "success" },
+    { text: "$0.00", tone: "success" },
+    { text: "积分 7", tone: "warning" },
+    { text: "Token 总数 1.5k", tone: "neutral" }
   ]);
+  assert.deepEqual(summary.actions, [{ id: "toggle-currency", label: "切换到人民币" }]);
   const row = data.rows.find((item) => item.id === "provider/credit-model");
   assert.deepEqual(row.badges, [
-    { text: "积分 7", tone: "success" },
+    { text: "积分 7", tone: "warning" },
     { text: "Token 总数 1.5k", tone: "neutral" },
     { text: "输入 1.0k · 输出 200 · 缓存 300", tone: "info" }
   ]);
@@ -455,6 +457,7 @@ test("V-009 the inline toggle switches the mode and the header reload always rer
   const toggled = await api.viewAction("dashboard", "toggle-quota-mode");
   assert.equal(toggled.notice, undefined);
   const used = await api.viewData("dashboard");
+  assert.deepEqual(used.rows.find((row) => row.id === "quota-mode").badges, [{ text: "已用", tone: "danger" }]);
   const usedCodex = used.rows.find((row) => row.id === "codex");
   assert.match(usedCodex.badges[0].text, /^5h 69% · \d+(?:小时(?:\d+分)?|分)后重置$/);
   assert.match(usedCodex.badges[1].text, /^7d 15% · \d+(?:小时(?:\d+分)?|分)后重置$/);
@@ -466,7 +469,7 @@ test("V-009 the inline toggle switches the mode and the header reload always rer
   assert.equal(refresh.notice, "额度已刷新");
   assert.equal(requests.length, before + 2);
   assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential"]);
-  assert.equal(ext.settings.some((item) => item.type === "select"), false, "the panel-only quota toggle replaces the old setting");
+  assert.equal(ext.settings.some((item) => item.type === "select"), false, "the panel-only toggles replace the old settings");
 });
 
 test("V-010 a view that is not declared is refused, and unknown views answer an empty list", async () => {
@@ -656,7 +659,8 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   assert.equal(status.scope.join(" ").includes("192.0.2.10"), false, "the gateway address is not shown");
   assert.equal(status.scope[0].startsWith("Magpie"), false, "no hardcoded Magpie prefix");
   assert.equal(status.scope.join(" ").includes("全部正常"), false);
-  assert.equal(status.rows[0].id, "quota-mode", "no extra summary row is inserted");
+  assert.equal(status.rows[0].id, "quota-mode", "no extra summary or currency row is inserted on the plugin page");
+  assert.equal(status.rows.some((row) => row.id === "usage-currency"), false);
   assert.equal(status.rows.some((row) => row.id === "status-summary"), false);
   assert.ok(status.rows.some((row) => row.id === "codex"));
   assert.deepEqual(status.actions.map((action) => action.id), ["module-quotas", "module-usage", "module-models", "module-library", "module-memory"]);
@@ -669,11 +673,46 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   const switched = await api.viewAction("status", "module-usage");
   assert.equal(validateActionResult(switched, IDS), null);
   const usage = await api.viewData("status");
-  assert.equal(usage.rows[0].id, "usage-summary");
+  assert.deepEqual(usage.rows.map((row) => row.id).slice(0, 2), ["usage-summary", "workbuddy/M4"]);
   assert.deepEqual(usage.scope, ["1 个模型 · 5 个账号额度 · 今日 568 次调用 · 75M · 花费 $22.50"]);
   const { api: partial } = makeViewHarness({ usageData: null });
   const broken = await partial.viewData("status");
   assert.equal(validateView("list", broken, IDS), null);
   assert.deepEqual(broken.scope, ["1 项读取失败"]);
   assert.equal(broken.rows[0].id, "quota-mode");
+});
+
+test("V-023 the usage summary row toggles costs between USD and CNY", async () => {
+  const { api } = makeViewHarness({ fx: { rate: async () => 7.2 } });
+  const status = await api.viewData("status");
+  assert.match(status.scope[0], /花费 \$22\.50$/);
+  assert.equal(status.rows.some((row) => row.id === "usage-currency"), false, "the plugin page has no currency row");
+  await api.viewAction("dashboard", "module-usage");
+  const usage = await api.viewData("dashboard");
+  const summary = usage.rows.find((row) => row.id === "usage-summary");
+  assert.deepEqual(summary.badges, [
+    { text: "美元", tone: "success" },
+    { text: "$22.50", tone: "success" },
+    { text: "积分 0", tone: "warning" },
+    { text: "Token 总数 75M", tone: "neutral" }
+  ]);
+  assert.deepEqual(summary.actions, [{ id: "toggle-currency", label: "切换到人民币" }]);
+  assert.equal(usage.rows.find((row) => row.id === "workbuddy/M4").badges[0].text, "$1.90");
+  assert.equal(validateView("list", usage, IDS), null);
+  const toggled = await api.viewAction("dashboard", "toggle-currency");
+  assert.equal(validateActionResult(toggled, IDS), null);
+  const cnyUsage = await api.viewData("dashboard");
+  const cnySummary = cnyUsage.rows.find((row) => row.id === "usage-summary");
+  assert.deepEqual(cnySummary.badges.slice(0, 2), [{ text: "人民币", tone: "danger" }, { text: "¥162.00", tone: "danger" }]);
+  assert.deepEqual(cnySummary.actions, [{ id: "toggle-currency", label: "切换到美元" }]);
+  assert.equal(cnyUsage.rows.find((row) => row.id === "workbuddy/M4").badges[0].text, "¥13.68");
+  assert.equal(cnyUsage.scope[1], "¥162.00");
+  const cnyStatus = await api.viewData("status");
+  assert.match(cnyStatus.scope[0], /花费 ¥162\.00$/);
+  assert.equal(cnyStatus.rows.some((row) => row.id === "usage-currency"), false);
+  const { api: fallback } = makeViewHarness({ fx: { rate: async () => null } });
+  await fallback.viewAction("dashboard", "module-usage");
+  await fallback.viewAction("dashboard", "toggle-currency");
+  const fallbackView = await fallback.viewData("dashboard");
+  assert.equal(fallbackView.scope[1], "¥162.00", "a failed rate lookup falls back to 7.2");
 });
