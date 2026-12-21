@@ -38,7 +38,7 @@ globalThis.kettu = {
 const core = require("../plugins/magpie-gateway/sh.kettu/main.js");
 const { validateView, validateActionResult, textWidth, PHONE_TEXT_WIDTH } = core;
 /** The tags of every row fit the text column a narrow phone leaves beside its chevron and right-hand
- * text. The module row and the footer shape are pinned by the unit tests; only the widths depend on
+ * text. The footer buttons and pager order are pinned by the unit tests; only the widths depend on
  * live gateway data, so this is the phone check the live run adds. */
 function widthProblem(data) {
   for (const row of data.rows || []) {
@@ -95,7 +95,7 @@ function answer(name, payload) {
   const anonymous = await core.list_quotas();
   for (const provider of [...new Set((anonymous.entries || []).map((entry) => entry.provider))]) {
     const detail = await answer("view.data", { view: "quota", params: { provider } });
-    // A provider's accounts are a pushed secondary list: no module row, but the same width limit.
+    // A provider's accounts are a pushed secondary list: no module buttons, but the same width limit.
     const problem = validateView("list", detail, ids) || widthProblem(detail);
     console.log(`account totals/${provider}:`, problem ? `FAILED ${problem}` : `ok (${(detail.rows || []).length} accounts)`);
     if (problem || detail.body !== undefined) fail(`account totals/${provider}`, problem || "unexpected breakdown body");
@@ -117,20 +117,20 @@ function answer(name, payload) {
   const skillView = await answer("view.data", { view: "dashboard", params: {} });
   console.log("skill module:", `${(skillView.rows || []).length} rows, scope ${JSON.stringify(skillView.scope || [])}`);
   const skillPages = skillView && skillView.scope && Number(/第 1\/(\d+) 页/.exec(skillView.scope[0] || "")?.[1] || 1);
-  if (!skillView || (skillView.rows || []).length > 12) fail("skill module", "more than the module row, the find row and ten sources");
+  if (!skillView || (skillView.rows || []).length > 11) fail("skill module", "more than the find row and ten sources");
   const skillPager = skillView && (skillView.actions || []).some((action) => action.id === "skill-next");
   if (!skillView || skillPager !== (skillPages > 1)) fail("skill module", "the pager does not match the page count");
   const skillPhone = skillView && widthProblem(skillView);
   if (skillPhone) fail("skill module", skillPhone);
-  if ((skillView.rows || [])[1] && (skillView.rows || [])[1].id !== "skill-find") fail("skill module", "the find row is not right under the module row");
+  if ((skillView.rows || [])[0] && (skillView.rows || [])[0].id !== "skill-find") fail("skill module", "the find row is not the first row");
   const sourceRow = (skillView.rows || []).find((row) => row.id.startsWith("skill-source:"));
   const source = sourceRow && sourceRow.actions && sourceRow.actions[0] && sourceRow.actions[0].open && sourceRow.actions[0].open.params && sourceRow.actions[0].open.params.source;
   const groupView = await answer("view.data", { view: "skill-group", params: { source } });
   console.log("skill source:", source, `${(groupView.rows || []).length} rows, scope ${JSON.stringify(groupView.scope || [])}`);
-  if (!source || !groupView || (groupView.rows || []).length === 0 || (groupView.rows || []).length > 12) fail("skill-group", "source group did not list skills within one page");
+  if (!source || !groupView || (groupView.rows || []).length === 0 || (groupView.rows || []).length > 11) fail("skill-group", "source group did not list skills within one page");
   const groupPhone = groupView && widthProblem(groupView);
   if (groupPhone) fail("skill-group", groupPhone);
-  if ((groupView.rows || [])[1] && (groupView.rows || [])[1].id !== "skill-find") fail("skill-group", "the find row is not right under the module row");
+  if ((groupView.rows || [])[0] && (groupView.rows || [])[0].id !== "skill-find") fail("skill-group", "the find row is not the first row");
   if (!(groupView.actions || []).some((action) => action.id === "back")) fail("skill-group", "the way back to the panel is missing");
   const searchForm = await answer("view.data", { view: "skill-search", params: {} });
   const formProblem = validateView("form", searchForm, ids);

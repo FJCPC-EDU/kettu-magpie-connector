@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.19.0 dashboard: every declared view is answered by the
+// Contract tests for the 0.19.1 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -16,6 +16,14 @@ const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.j
 const ext = manifest.extensions["sh.kettu"];
 const KINDS = Object.fromEntries(ext.views.map((view) => [view.id, view.kind]));
 const IDS = ext.views.map((view) => view.id);
+/** The six module buttons every panel list carries in its footer, the current one checked. */
+const MODULE_BUTTONS = [
+  ["module-quotas", "额度", "chart"], ["module-usage", "用量", "clock"], ["module-models", "模型", "code"],
+  ["module-skill", "Skill", "file"], ["module-mcp", "MCP", "tool"], ["module-memory", "记忆", "database"]
+];
+function moduleActions(current) {
+  return MODULE_BUTTONS.map(([id, label, icon]) => ({ id, label, icon: id === `module-${current}` ? "check" : icon, primary: false }));
+}
 
 const QUOTAS = {
   data: [
@@ -147,13 +155,8 @@ test("V-002 every declared view is answered, and every answer fits Kettu's check
 test("V-003 the quota dashboard shows readable totals and short native tags without fake logos", async () => {
   const { api } = makeViewHarness();
   const data = await api.viewData("dashboard");
-  assert.deepEqual(data.rows.map((row) => row.id), ["module-switch", "quota-mode", "workbuddy", "om", "codex", "ac"]);
-  assert.deepEqual(data.rows[0], {
-    id: "module-switch", icon: "chart", mono: false, title: "额度",
-    subtitle: "供应商额度、余额与倒计时 · 点此切换模块",
-    actions: [{ id: "toggle-modules", label: "切换模块", icon: "list" }]
-  }, "the module row heads the list and is the only way to another module");
-  const mode = data.rows.find((row) => row.id === "quota-mode");
+  assert.deepEqual(data.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
+  const mode = data.rows[0];
   assert.deepEqual(mode, {
     id: "quota-mode", title: "\u200b",
     badges: [{ text: "剩余", tone: "success" }],
@@ -183,12 +186,12 @@ test("V-003 the quota dashboard shows readable totals and short native tags with
     { text: "剩余 70.81%", tone: "success" }
   ]);
   assert.equal(workbuddy.end, undefined);
-  for (const row of data.rows.filter((row) => row.id !== "quota-mode" && row.id !== "module-switch")) assert.equal(row.icon, undefined, "do not mislabel providers with unrelated glyphs");
+  for (const row of data.rows.filter((row) => row.id !== "quota-mode")) assert.equal(row.icon, undefined, "do not mislabel providers with unrelated glyphs");
   const ac = data.rows.find((row) => row.id === "ac");
   assert.equal(ac.subtitle, undefined);
   assert.equal(ac.end, undefined);
   assert.deepEqual(ac.badges, [{ text: "$745.19", tone: "success" }]);
-  assert.deepEqual(data.actions, [], "the footer holds nothing: the modules and the pager are rows");
+  assert.deepEqual(data.actions, moduleActions("quotas"), "the footer holds a button for every module, the current one checked");
   assert.deepEqual(data.scope, ["3/4 个有额度", "2 个账号异常"], "the scope fits the one line a phone draws");
   assert.equal(data.scope.includes("显示：剩余"), false, "the quota mode is shown only by the fixed top row");
   assert.equal(JSON.stringify(data).includes("wb-account"), false);
@@ -217,21 +220,19 @@ test("V-003b reset lines show minutes below one hour, hours above it, days above
   assert.match(fourth, / · 已到点$/, "a reset that has passed is named, not shown as a zero countdown");
 });
 
-test("V-004 a failed reading is shown as one problem row with the code and a hint, under the module row", async () => {
+test("V-004 a failed reading is shown as one problem row with the code and a hint, and the module buttons stay", async () => {
   const { api } = makeViewHarness({ credentials: { async read() { throw new Error("unconfigured"); } } });
   const data = await api.viewData("dashboard");
-  assert.deepEqual(data.rows.map((row) => row.id), ["module-switch", "problem"], "the module row stays, so another module can still be opened");
-  assert.match(data.rows[1].subtitle, /CREDENTIALS_MISSING/);
-  assert.match(data.rows[1].subtitle, /网关 API 密钥/);
-  assert.deepEqual(data.actions, []);
+  assert.deepEqual(data.rows.map((row) => row.id), ["problem"], "a failed reading leaves only the problem row");
+  assert.match(data.rows[0].subtitle, /CREDENTIALS_MISSING/);
+  assert.match(data.rows[0].subtitle, /网关 API 密钥/);
+  assert.deepEqual(data.actions, moduleActions("quotas"), "the module buttons stay so another module can be opened");
   assert.equal(validateView("list", data, IDS), null);
-  const labels = { quotas: "额度", usage: "用量", models: "模型", skill: "Skill", mcp: "MCP", memory: "记忆" };
-  for (const mod of Object.keys(labels)) {
+  for (const mod of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
     await api.viewAction("dashboard", `module-${mod}`);
     const failed = await api.viewData("dashboard");
-    assert.deepEqual(failed.rows.map((row) => row.id), ["module-switch", "problem"], `${mod}: the module row stays above the problem row`);
-    assert.equal(failed.rows[0].title, labels[mod]);
-    assert.equal(failed.rows[0].actions[0].id, "toggle-modules");
+    assert.deepEqual(failed.rows.map((row) => row.id), ["problem"], `${mod}: the problem row is the only row`);
+    assert.deepEqual(failed.actions, moduleActions(mod), `${mod}: the module buttons stay`);
     assert.equal(validateView("list", failed, IDS), null);
   }
 });
@@ -288,10 +289,10 @@ test("V-006 the inline dashboard switch opens usage, folded by model without acc
   await api.viewAction("dashboard", "module-usage");
   const data = await api.viewData("dashboard");
   assert.equal(validateView("list", data, IDS), null);
-  assert.deepEqual(data.rows.map((row) => row.id), ["module-switch", "usage-summary", "workbuddy/M4", "workbuddy/K3"]);
+  assert.deepEqual(data.rows.map((row) => row.id), ["usage-summary", "workbuddy/M4", "workbuddy/K3"]);
   const m4 = data.rows.find((row) => row.id === "workbuddy/M4");
   assert.equal(m4.subtitle, "workbuddy · 55 次调用");
-  assert.deepEqual(data.actions, [], "with one page there is no pager in the footer");
+  assert.deepEqual(data.actions, moduleActions("usage"), "the footer holds the module buttons and no pager on one page");
   assert.deepEqual(data.scope, ["第 1/1 页", "1-2 / 2 个模型"]);
   const summary = data.rows.find((row) => row.id === "usage-summary");
   assert.equal(summary.title, "今日用量", "the summary row is titled, not an empty row of tags");
@@ -303,8 +304,7 @@ test("V-006a model rows list provider and limits as short tags, and the capabili
   const { api } = makeViewHarness();
   await api.viewAction("dashboard", "module-models");
   const data = await api.viewData("dashboard");
-  assert.equal(data.rows[0].id, "module-switch");
-  const model = data.rows[1];
+  const model = data.rows[0];
   assert.deepEqual(model.badges, [
     { text: "workbuddy", tone: "success" },
     { text: "上下文 1M", tone: "info" },
@@ -322,7 +322,7 @@ test("V-006a model rows list provider and limits as short tags, and the capabili
 test("V-006d a model without optional gateway fields keeps only the tags it has", async () => {
   const { api } = makeViewHarness({ modelData: { data: [{ id: "plain/model", display_name: "Plain", owned_by: "ac" }] } });
   await api.viewAction("dashboard", "module-models");
-  const model = (await api.viewData("dashboard")).rows[1];
+  const model = (await api.viewData("dashboard")).rows[0];
   assert.deepEqual(model.badges, [{ text: "ac", tone: "success" }]);
   assert.equal(model.subtitle, "plain/model");
 });
@@ -366,14 +366,13 @@ test("V-007 the inline dashboard switch opens Skill and MCP separately and reads
   const sources = await api.viewData("dashboard");
   assert.equal(validateView("list", sources, IDS), null);
   assert.deepEqual(sources.scope, ["第 1/1 页", "1-1 / 1 个来源"]);
-  assert.deepEqual(sources.rows.map((row) => row.id), ["module-switch", "skill-find", "skill-source:magpie-community/plugins"]);
-  assert.equal(sources.rows[0].title, "Skill");
-  const find = sources.rows[1];
+  assert.deepEqual(sources.rows.map((row) => row.id), ["skill-find", "skill-source:magpie-community/plugins"]);
+  const find = sources.rows[0];
   assert.equal(find.title, "查找 Skill");
   assert.equal(find.icon, "search");
   assert.deepEqual(find.actions, [{ id: "skill-find-open", label: "查找", icon: "search", open: { view: "skill-search" } }]);
-  assert.deepEqual(sources.actions, [], "no find button and no module buttons in the footer");
-  const source = sources.rows[2];
+  assert.deepEqual(sources.actions, moduleActions("skill"), "the footer holds the module buttons and no find button");
+  const source = sources.rows[1];
   assert.equal(source.title, "magpie-community/plugins");
   assert.equal(source.subtitle, "1 个 Skill");
   assert.equal(source.end, undefined, "a source row is its name and its count, nothing else");
@@ -384,18 +383,17 @@ test("V-007 the inline dashboard switch opens Skill and MCP separately and reads
   assert.deepEqual(grouped.scope, ["第 1/1 页", "1-1 / 1 个 Skill"]);
   assert.deepEqual(grouped.actions.map((action) => action.id), ["back"], "with one page the footer holds only the way back");
   assert.equal(grouped.actions[0].label, "返回 Skill");
-  assert.deepEqual(grouped.rows.map((row) => row.id), ["module-switch", "skill-find", "skill:magpie-api"]);
-  assert.equal(grouped.rows[0].title, "magpie-community/plugins", "a source list is titled by its source");
-  assert.deepEqual(grouped.rows[1].actions[0].open, { view: "skill-search", params: { source: "magpie-community/plugins" } });
-  const skill = grouped.rows[2];
+  assert.deepEqual(grouped.rows.map((row) => row.id), ["skill-find", "skill:magpie-api"]);
+  assert.deepEqual(grouped.rows[0].actions[0].open, { view: "skill-search", params: { source: "magpie-community/plugins" } });
+  const skill = grouped.rows[1];
   assert.equal(skill.badges, undefined, "Skill rows carry no redundant Skill badge");
   assert.equal(skill.end, "5dede0ee7548", "the gateway's version text is kept as it comes");
   assert.deepEqual(skill.actions, [{ id: "open", label: "读取", icon: "file", open: { view: "skill", params: { name: "magpie-api", source: "magpie-community/plugins" } } }], "Skill rows have no right-side menu");
   const missingSource = await api.viewData("skill-group", { source: "missing/source" });
   assert.equal(validateView("list", missingSource, IDS), null);
-  assert.deepEqual(missingSource.rows.map((row) => row.id), ["module-switch", "skill-group-note"]);
-  assert.equal(missingSource.rows[1].title, "没有找到来源");
-  assert.equal(missingSource.rows[1].subtitle, "该来源的 Skill 可能已被移除或刷新。");
+  assert.deepEqual(missingSource.rows.map((row) => row.id), ["skill-group-note"]);
+  assert.equal(missingSource.rows[0].title, "没有找到来源");
+  assert.equal(missingSource.rows[0].subtitle, "该来源的 Skill 可能已被移除或刷新。");
   const detail = await api.viewData("skill", { name: "magpie-api", source: "magpie-community/plugins" });
   assert.equal(detail.body, "# Skill\nbody", "the hub get_skill note is stripped from SKILL.md");
   assert.match(detail.subtitle, /只读/);
@@ -406,8 +404,7 @@ test("V-007 the inline dashboard switch opens Skill and MCP separately and reads
   const servers = await api.viewData("dashboard");
   assert.equal(validateView("list", servers, IDS), null);
   assert.deepEqual(servers.scope, ["第 1/1 页", "1-2 / 2 个 MCP"]);
-  assert.deepEqual(servers.rows.map((row) => row.id), ["module-switch", "mcp-find", "mcp:github", "mcp:magpie-memory"]);
-  assert.equal(servers.rows[0].title, "MCP");
+  assert.deepEqual(servers.rows.map((row) => row.id), ["mcp-find", "mcp:github", "mcp:magpie-memory"]);
   const mcp = servers.rows.find((row) => row.id === "mcp:github");
   assert.deepEqual(mcp.actions, [{ id: "open", label: "查看介绍", icon: "info", open: { view: "resource-detail", params: { type: "mcp", name: "github" } } }]);
   assert.deepEqual(mcp.badges, [{ text: "今日调用 12", tone: "neutral" }], "MCP rows carry no redundant MCP badge");
@@ -475,9 +472,9 @@ test("V-007c an unreadable MCP hub never breaks Skill or the MCP detail", async 
   await api.viewAction("dashboard", "module-mcp");
   const servers = await api.viewData("dashboard");
   assert.equal(validateView("list", servers, IDS), null);
-  assert.deepEqual(servers.rows.map((row) => row.id), ["module-switch", "mcp-note"]);
-  assert.equal(servers.rows[1].title, "没有 MCP", "an empty list is a note row, not a blank panel");
-  assert.deepEqual(servers.actions, []);
+  assert.deepEqual(servers.rows.map((row) => row.id), ["mcp-note"]);
+  assert.equal(servers.rows[0].title, "没有 MCP", "an empty list is a note row, not a blank panel");
+  assert.deepEqual(servers.actions, moduleActions("mcp"));
   assert.deepEqual(servers.scope, ["0 个 MCP"]);
   const detail = await api.viewData("resource-detail", { type: "mcp", name: "github" });
   assert.equal(validateView("detail", detail, IDS), null);
@@ -489,11 +486,10 @@ test("V-008 the inline dashboard switch opens recent memory", async () => {
   await api.viewAction("dashboard", "module-memory");
   const data = await api.viewData("dashboard");
   assert.equal(validateView("list", data, IDS), null);
-  assert.deepEqual(data.rows.map((row) => row.id), ["module-switch", "memory-find", "m_1", "m_2"]);
-  assert.equal(data.rows[0].title, "记忆");
-  assert.equal(data.rows[1].title, "查找记忆");
-  assert.deepEqual(data.rows[1].actions, [{ id: "memory-find-open", label: "查找", icon: "search", open: { view: "memory-search" } }]);
-  assert.deepEqual(data.actions, []);
+  assert.deepEqual(data.rows.map((row) => row.id), ["memory-find", "m_1", "m_2"]);
+  assert.equal(data.rows[0].title, "查找记忆");
+  assert.deepEqual(data.rows[0].actions, [{ id: "memory-find-open", label: "查找", icon: "search", open: { view: "memory-search" } }]);
+  assert.deepEqual(data.actions, moduleActions("memory"));
   const m1 = data.rows.find((row) => row.id === "m_1");
   const m2 = data.rows.find((row) => row.id === "m_2");
   assert.equal(m1.title, "why one", "the short reason is the row title");
@@ -571,30 +567,25 @@ test("V-008b memory is limited to ten rows and paged with previous/next actions"
   const { api } = makeViewHarness({ memoryData });
   await api.viewAction("dashboard", "module-memory");
   const first = await api.viewData("dashboard");
-  assert.equal(first.rows.length, 12, "the module row and the find row stay above ten memories");
-  assert.deepEqual(first.rows.slice(0, 2).map((row) => row.id), ["module-switch", "memory-find"]);
-  assert.equal(first.rows[2].id, "m_1");
-  assert.equal(first.rows[11].id, "m_10");
+  assert.equal(first.rows.length, 11, "the find row stays above ten memories");
+  assert.equal(first.rows[0].id, "memory-find");
+  assert.equal(first.rows[1].id, "m_1");
+  assert.equal(first.rows[10].id, "m_10");
   assert.deepEqual(first.scope, ["第 1/2 页", "1-10 / 12 条"]);
-  assert.deepEqual(first.actions.map((action) => action.id), ["memory-next", "memory-prev"], "next comes first: iOS draws only two list actions");
-  assert.equal(first.actions.find((action) => action.id === "memory-prev").disabled, true);
-  assert.equal(first.actions.find((action) => action.id === "memory-next").disabled, false);
+  assert.deepEqual(first.actions, [
+    ...moduleActions("memory"),
+    { id: "memory-prev", label: "上一页", disabled: true },
+    { id: "memory-next", label: "下一页", disabled: false }
+  ], "the module buttons come first and the pager stays last");
   assert.deepEqual(await api.viewAction("dashboard", "memory-next"), {});
   const second = await api.viewData("dashboard");
-  assert.deepEqual(second.rows.map((row) => row.id), ["module-switch", "memory-find", "m_11", "m_12"]);
+  assert.deepEqual(second.rows.map((row) => row.id), ["memory-find", "m_11", "m_12"]);
   assert.deepEqual(second.scope, ["第 2/2 页", "11-12 / 12 条"]);
   assert.equal(second.actions.find((action) => action.id === "memory-next").disabled, true);
   assert.equal(second.actions.find((action) => action.id === "memory-prev").disabled, false);
   await api.viewAction("dashboard", "memory-prev");
   const back = await api.viewData("dashboard");
-  assert.equal(back.rows[2].id, "m_1");
-  // The same pager exists as rows, so it is reachable where the footer is not drawn at all.
-  await api.viewAction("dashboard", "toggle-modules");
-  const menu = await api.viewData("dashboard");
-  assert.deepEqual(menu.rows.find((row) => row.id === "menu-prev").actions[0].id, "memory-prev");
-  assert.deepEqual(menu.rows.find((row) => row.id === "menu-next").actions[0].id, "memory-next");
-  await api.viewAction("dashboard", "toggle-modules");
-  assert.equal((await api.viewData("dashboard")).rows[0].title, "记忆");
+  assert.equal(back.rows[1].id, "m_1");
 });
 
 test("V-025 Skill find opens a form with a text input and filters sources and skills", async () => {
@@ -606,9 +597,9 @@ test("V-025 Skill find opens a form with a text input and filters sources and sk
   const { api } = makeViewHarness({ libraryData: { skills } });
   await api.viewAction("dashboard", "module-skill");
   const unfiltered = await api.viewData("dashboard");
-  assert.deepEqual(unfiltered.rows.map((row) => row.title), ["Skill", "查找 Skill", "cursor/plugins", "magpie-community/plugins"]);
-  assert.deepEqual(unfiltered.rows[1].actions, [{ id: "skill-find-open", label: "查找", icon: "search", open: { view: "skill-search" } }]);
-  assert.deepEqual(unfiltered.actions, [], "no find button and no module buttons in the footer");
+  assert.deepEqual(unfiltered.rows.map((row) => row.title), ["查找 Skill", "cursor/plugins", "magpie-community/plugins"]);
+  assert.deepEqual(unfiltered.rows[0].actions, [{ id: "skill-find-open", label: "查找", icon: "search", open: { view: "skill-search" } }]);
+  assert.deepEqual(unfiltered.actions, moduleActions("skill"), "the footer holds the module buttons and no find button");
   assert.equal(JSON.stringify(unfiltered).includes("筛选"), false, "the UI says 查找, not 筛选");
   const form = await api.viewData("skill-search", {});
   assert.equal(validateView("form", form, IDS), null);
@@ -625,19 +616,19 @@ test("V-025 Skill find opens a form with a text input and filters sources and sk
   assert.deepEqual(applied, { open: { view: "dashboard", params: { skillQuery: "review" } } });
   const filtered = await api.viewData("dashboard", { skillQuery: "review" });
   assert.equal(validateView("list", filtered, IDS), null);
-  assert.deepEqual(filtered.rows.map((row) => row.title), ["Skill", "查找 Skill：review", "cursor/plugins"]);
-  assert.equal(filtered.rows[1].icon, "search");
-  assert.deepEqual(filtered.rows[1].actions[0].open, { view: "skill-search", params: { skillQuery: "review" } }, "the find row carries the current keyword into the form");
-  assert.equal(filtered.rows[2].subtitle, "1 个 Skill");
+  assert.deepEqual(filtered.rows.map((row) => row.title), ["查找 Skill：review", "cursor/plugins"]);
+  assert.equal(filtered.rows[0].icon, "search");
+  assert.deepEqual(filtered.rows[0].actions[0].open, { view: "skill-search", params: { skillQuery: "review" } }, "the find row carries the current keyword into the form");
+  assert.equal(filtered.rows[1].subtitle, "1 个 Skill");
   assert.deepEqual(filtered.scope, ["第 1/1 页", "1-1 / 1 个来源"], "the keyword is on the find row, not in the one-line scope");
-  assert.equal(filtered.actions.some((action) => /clear|filter/.test(action.id)), false, "clearing lives in the module menu, not the footer");
+  assert.deepEqual(filtered.actions, [...moduleActions("skill"), { id: "skill-filter-clear", label: "清除查找" }], "the find reset is a footer button after the module buttons");
   const group = await api.viewData("skill-group", { source: "cursor/plugins", skillQuery: "review" });
   assert.equal(validateView("list", group, IDS), null);
-  assert.deepEqual(group.rows.map((row) => row.id), ["module-switch", "skill-find", "skill:code-review"]);
+  assert.deepEqual(group.rows.map((row) => row.id), ["skill-find", "skill:code-review"]);
   assert.deepEqual(group.scope, ["第 1/1 页", "1-1 / 1 个 Skill"]);
-  assert.equal(group.actions.some((action) => action.id === "skill-filter-clear"), false);
-  assert.deepEqual(group.rows[1].actions[0].open, { view: "skill-search", params: { source: "cursor/plugins", skillQuery: "review" } });
-  assert.deepEqual(group.rows[2].actions.map((action) => action.id), ["open"]);
+  assert.deepEqual(group.actions.map((action) => action.id), ["back", "skill-filter-clear"], "the source list carries the way back and the find reset");
+  assert.deepEqual(group.rows[0].actions[0].open, { view: "skill-search", params: { source: "cursor/plugins", skillQuery: "review" } });
+  assert.deepEqual(group.rows[1].actions.map((action) => action.id), ["open"]);
   const sourceForm = await api.viewData("skill-search", { source: "cursor/plugins", skillQuery: "review" });
   assert.equal(validateView("form", sourceForm, IDS), null);
   assert.equal(sourceForm.fields[0].value, "review");
@@ -649,19 +640,16 @@ test("V-025 Skill find opens a form with a text input and filters sources and sk
   const clearedGroup = await api.viewData("skill-group", { source: "cursor/plugins", skillQuery: "review" });
   assert.equal(clearedGroup.rows.some((row) => row.id === "skill:code-review"), true);
   assert.equal(clearedGroup.rows.some((row) => row.id === "skill:redocly-lint"), true, "the filter is gone although the view's parameters still carry it");
-  assert.equal(clearedGroup.rows[1].title, "查找 Skill");
-  assert.deepEqual((await api.viewData("dashboard", { skillQuery: "review" })).rows[1].title, "查找 Skill");
+  assert.equal(clearedGroup.rows[0].title, "查找 Skill");
+  assert.deepEqual((await api.viewData("dashboard", { skillQuery: "review" })).rows[0].title, "查找 Skill");
   const cleared = await api.viewAction("dashboard", "skill-filter-clear", { params: { skillQuery: "review" } });
   assert.deepEqual(cleared, {});
   const none = await api.viewData("dashboard", { skillQuery: "zzz-nothing" });
   assert.equal(validateView("list", none, IDS), null);
-  assert.deepEqual(none.rows.map((row) => row.id), ["module-switch", "skill-find", "skill-no-match"], "no match keeps the module row, the find row and one explanation row");
-  assert.equal(none.rows[2].title, "没有匹配的 Skill");
+  assert.deepEqual(none.rows.map((row) => row.id), ["skill-find", "skill-no-match"], "no match keeps the find row and one explanation row");
+  assert.equal(none.rows[1].title, "没有匹配的 Skill");
   assert.equal(none.empty, undefined);
-  await api.viewAction("dashboard", "toggle-modules");
-  const menu = await api.viewData("dashboard", { skillQuery: "zzz-nothing" });
-  assert.deepEqual(menu.rows.find((row) => row.id === "menu-clear").actions[0].id, "skill-filter-clear", "clearing is a row of the unfolded menu");
-  await api.viewAction("dashboard", "toggle-modules");
+  assert.deepEqual(none.actions, [...moduleActions("skill"), { id: "skill-filter-clear", label: "清除查找" }], "the find reset is a footer button");
   const cappedForm = await api.viewData("skill-search", { skillQuery: "x".repeat(150) });
   assert.equal(cappedForm.fields[0].value.length, 100);
 });
@@ -670,10 +658,10 @@ test("V-027 MCP and memory modules also have a Find button and text input form",
   const { api } = makeViewHarness();
   await api.viewAction("dashboard", "module-mcp");
   const mcpList = await api.viewData("dashboard");
-  assert.deepEqual(mcpList.rows.map((row) => row.id).slice(0, 2), ["module-switch", "mcp-find"]);
-  assert.equal(mcpList.rows[1].title, "查找 MCP");
-  assert.deepEqual(mcpList.rows[1].actions, [{ id: "mcp-find-open", label: "查找", icon: "search", open: { view: "mcp-search" } }]);
-  assert.deepEqual(mcpList.actions, [], "no find button in the footer");
+  assert.equal(mcpList.rows[0].id, "mcp-find");
+  assert.equal(mcpList.rows[0].title, "查找 MCP");
+  assert.deepEqual(mcpList.rows[0].actions, [{ id: "mcp-find-open", label: "查找", icon: "search", open: { view: "mcp-search" } }]);
+  assert.deepEqual(mcpList.actions, moduleActions("mcp"), "the footer holds the module buttons and no find button");
   const mcpForm = await api.viewData("mcp-search", {});
   assert.equal(validateView("form", mcpForm, IDS), null);
   assert.equal(mcpForm.fields[0].key, "query");
@@ -688,28 +676,28 @@ test("V-027 MCP and memory modules also have a Find button and text input form",
   assert.deepEqual(mcpApplied, { open: { view: "dashboard", params: { mcpQuery: "memory_search" } } });
   const mcpFound = await api.viewData("dashboard", { mcpQuery: "memory_search" });
   assert.equal(validateView("list", mcpFound, IDS), null);
-  assert.deepEqual(mcpFound.rows.map((row) => row.id), ["module-switch", "mcp-find", "mcp:magpie-memory"], "MCP find matches tool names, not server names");
-  assert.equal(mcpFound.rows[1].title, "查找 MCP：memory_search");
-  assert.match(mcpFound.rows[2].subtitle.split("\n")[0], /匹配工具：magpie-memory__memory_search/);
+  assert.deepEqual(mcpFound.rows.map((row) => row.id), ["mcp-find", "mcp:magpie-memory"], "MCP find matches tool names, not server names");
+  assert.equal(mcpFound.rows[0].title, "查找 MCP：memory_search");
+  assert.match(mcpFound.rows[1].subtitle.split("\n")[0], /匹配工具：magpie-memory__memory_search/);
   assert.deepEqual(mcpFound.scope, ["第 1/1 页", "1-1 / 1 个 MCP"]);
   // Clearing works with the keyword in the action's parameters, and also when a host sends none:
   // then the keyword the list was showing is the one cleared.
   assert.deepEqual(await api.viewAction("dashboard", "mcp-filter-clear", {}), {});
   const mcpCleared = await api.viewData("dashboard", { mcpQuery: "memory_search" });
   assert.equal(mcpCleared.rows.some((row) => row.id === "mcp:github"), true, "the cleared list shows every server again");
-  assert.equal(mcpCleared.rows[1].title, "查找 MCP");
+  assert.equal(mcpCleared.rows[0].title, "查找 MCP");
   const mcpNone = await api.viewData("dashboard", { mcpQuery: "zzz-nothing" });
   assert.equal(validateView("list", mcpNone, IDS), null);
-  assert.deepEqual(mcpNone.rows.map((row) => row.id), ["module-switch", "mcp-find", "mcp-no-match"]);
-  assert.equal(mcpNone.rows[2].title, "没有匹配的 MCP");
+  assert.deepEqual(mcpNone.rows.map((row) => row.id), ["mcp-find", "mcp-no-match"]);
+  assert.equal(mcpNone.rows[1].title, "没有匹配的 MCP");
   assert.deepEqual(await api.viewAction("dashboard", "mcp-filter-clear", { params: { mcpQuery: "zzz-nothing" } }), {});
   assert.equal((await api.viewData("dashboard", { mcpQuery: "zzz-nothing" })).rows.some((row) => row.id === "mcp:github"), true);
 
   await api.viewAction("dashboard", "module-memory");
   const memoryList = await api.viewData("dashboard");
-  assert.deepEqual(memoryList.rows.map((row) => row.id).slice(0, 2), ["module-switch", "memory-find"]);
-  assert.equal(memoryList.rows[1].title, "查找记忆");
-  assert.deepEqual(memoryList.rows[1].actions, [{ id: "memory-find-open", label: "查找", icon: "search", open: { view: "memory-search" } }]);
+  assert.equal(memoryList.rows[0].id, "memory-find");
+  assert.equal(memoryList.rows[0].title, "查找记忆");
+  assert.deepEqual(memoryList.rows[0].actions, [{ id: "memory-find-open", label: "查找", icon: "search", open: { view: "memory-search" } }]);
   const memoryForm = await api.viewData("memory-search", {});
   assert.equal(validateView("form", memoryForm, IDS), null);
   assert.equal(memoryForm.fields[0].key, "query");
@@ -719,14 +707,14 @@ test("V-027 MCP and memory modules also have a Find button and text input form",
   assert.deepEqual(memoryApplied, { open: { view: "dashboard", params: { memoryQuery: "why one" } } });
   const memoryFound = await api.viewData("dashboard", { memoryQuery: "why one" });
   assert.equal(validateView("list", memoryFound, IDS), null);
-  assert.deepEqual(memoryFound.rows.map((row) => row.id), ["module-switch", "memory-find", "m_1"]);
+  assert.deepEqual(memoryFound.rows.map((row) => row.id), ["memory-find", "m_1"]);
   assert.deepEqual(memoryFound.scope, ["第 1/1 页", "1-1 / 1 条"]);
   const byKind = await api.viewData("dashboard", { memoryQuery: "偏好" });
-  assert.deepEqual(byKind.rows.map((row) => row.id), ["module-switch", "memory-find", "m_1"]);
+  assert.deepEqual(byKind.rows.map((row) => row.id), ["memory-find", "m_1"]);
   const memoryNone = await api.viewData("dashboard", { memoryQuery: "zzz-nothing" });
   assert.equal(validateView("list", memoryNone, IDS), null);
-  assert.deepEqual(memoryNone.rows.map((row) => row.id), ["module-switch", "memory-find", "memory-no-match"]);
-  assert.equal(memoryNone.rows[2].title, "没有匹配的记忆");
+  assert.deepEqual(memoryNone.rows.map((row) => row.id), ["memory-find", "memory-no-match"]);
+  assert.equal(memoryNone.rows[1].title, "没有匹配的记忆");
   assert.deepEqual(await api.viewAction("dashboard", "memory-filter-clear", { params: { memoryQuery: "why one" } }), {});
   assert.equal((await api.viewData("dashboard", { memoryQuery: "why one" })).rows.some((row) => row.id === "m_2"), true);
 });
@@ -737,16 +725,16 @@ test("V-028 find and detail navigation returns to the view it was opened from", 
   // The plugin page (status) keeps its own origin through find, clear and detail.
   await api.viewAction("status", "module-skill");
   const statusSkills = await api.viewData("status");
-  assert.deepEqual(statusSkills.rows.map((row) => row.id).slice(0, 2), ["module-switch", "skill-find"]);
-  assert.deepEqual(statusSkills.rows[1].actions[0].open, { view: "skill-search", params: { from: "status" } });
+  assert.equal(statusSkills.rows[0].id, "skill-find");
+  assert.deepEqual(statusSkills.rows[0].actions[0].open, { view: "skill-search", params: { from: "status" } });
   const statusForm = await api.viewData("skill-search", { from: "status" });
   assert.deepEqual(statusForm.actions[0].open, { view: "status", params: { from: "status" } }, "the form opened from the plugin page returns to the plugin page");
   const statusApplied = await api.viewAction("skill-search", "skill-filter-apply", { values: { query: "magpie" }, params: { from: "status" } });
   assert.deepEqual(statusApplied, { open: { view: "status", params: { skillQuery: "magpie", from: "status" } } });
   const statusFound = await api.viewData("status", { skillQuery: "magpie", from: "status" });
-  assert.equal(statusFound.rows[1].title, "查找 Skill：magpie", "the plugin page shows the keyword the form handed back");
+  assert.equal(statusFound.rows[0].title, "查找 Skill：magpie", "the plugin page shows the keyword the form handed back");
   assert.deepEqual(await api.viewAction("status", "skill-filter-clear", { params: { skillQuery: "magpie", from: "status" } }), {}, "clearing stays in place");
-  assert.equal((await api.viewData("status", { skillQuery: "magpie", from: "status" })).rows[1].title, "查找 Skill");
+  assert.equal((await api.viewData("status", { skillQuery: "magpie", from: "status" })).rows[0].title, "查找 Skill");
   const statusSource = (await api.viewData("status")).rows.find((row) => row.id === "skill-source:magpie-community/plugins");
   assert.deepEqual(statusSource.actions[0].open, { view: "skill-group", params: { source: "magpie-community/plugins", from: "status" } });
   const statusSkill = await api.viewData("skill", { name: "magpie-api", source: "magpie-community/plugins", skillQuery: "magpie", from: "status" });
@@ -755,8 +743,8 @@ test("V-028 find and detail navigation returns to the view it was opened from", 
   // The side panel keeps the keyword when a detail is opened and when going back.
   await api.viewAction("dashboard", "module-mcp");
   const mcpRows = (await api.viewData("dashboard", { mcpQuery: "get_file" })).rows;
-  assert.deepEqual(mcpRows[1].actions[0].open, { view: "mcp-search", params: { mcpQuery: "get_file" } });
-  assert.deepEqual(mcpRows[2].actions[0].open, { view: "resource-detail", params: { type: "mcp", name: "github", mcpQuery: "get_file" } });
+  assert.deepEqual(mcpRows[0].actions[0].open, { view: "mcp-search", params: { mcpQuery: "get_file" } });
+  assert.deepEqual(mcpRows[1].actions[0].open, { view: "resource-detail", params: { type: "mcp", name: "github", mcpQuery: "get_file" } });
   const mcpDetail = await api.viewData("resource-detail", { type: "mcp", name: "github", mcpQuery: "get_file" });
   assert.deepEqual(mcpDetail.actions[0].open, { view: "dashboard", params: { mcpQuery: "get_file" } }, "the MCP detail returns to the list with its keyword");
   const mcpApplied = await api.viewAction("mcp-search", "mcp-filter-apply", { values: { query: "" }, params: {} });
@@ -764,7 +752,7 @@ test("V-028 find and detail navigation returns to the view it was opened from", 
 
   await api.viewAction("dashboard", "module-memory");
   const memoryRows = (await api.viewData("dashboard", { memoryQuery: "why" })).rows;
-  assert.deepEqual(memoryRows[2].actions[0].open, { view: "memory-detail", params: { id: "m_1", memoryQuery: "why" } });
+  assert.deepEqual(memoryRows[1].actions[0].open, { view: "memory-detail", params: { id: "m_1", memoryQuery: "why" } });
   const memoryDetail = await api.viewData("memory-detail", { id: "m_1", memoryQuery: "why" });
   assert.deepEqual(memoryDetail.actions[0].open, { view: "dashboard", params: { memoryQuery: "why" } }, "the memory detail returns to the list with its keyword");
 
@@ -775,15 +763,9 @@ test("V-028 find and detail navigation returns to the view it was opened from", 
   const quotaRow = (await api.viewData("status")).rows.find((row) => row.id === "codex");
   assert.deepEqual(quotaRow.actions[0].open, { view: "quota", params: { provider: "codex", from: "status" } });
 
-  // Switching modules from a source's own list hands the panel back, keeping the origin.
+  // A source's own list returns to the page it came from.
   const group = await api.viewData("skill-group", { source: "magpie-community/plugins", from: "status" });
-  assert.equal(group.rows[0].actions[0].id, "toggle-modules");
-  await api.viewAction("skill-group", "toggle-modules", { params: { source: "magpie-community/plugins", from: "status" } });
-  const menu = await api.viewData("skill-group", { source: "magpie-community/plugins", from: "status" });
-  assert.deepEqual(menu.rows.find((row) => row.id === "group-back").actions[0].open, { view: "status", params: { from: "status" } }, "the menu offers the way back to the page it came from");
-  const switched = await api.viewAction("skill-group", "module-mcp", { params: { source: "magpie-community/plugins", from: "status" } });
-  assert.deepEqual(switched, { open: { view: "status", params: { from: "status" } } });
-  assert.equal((await api.viewData("status")).rows[0].title, "MCP");
+  assert.deepEqual(group.actions[0].open, { view: "status", params: { from: "status" } }, "the way back keeps the page it came from");
 });
 
 test("V-026 any message containing Magpie finds Library skills and attaches their SKILL.md", async () => {
@@ -836,17 +818,18 @@ test("V-024 every module except quotas paginates ten items per page", async () =
     toolsData: { jsonrpc: "2.0", id: 1, result: { tools } }
   });
   const quota = await api.viewData("dashboard");
-  assert.deepEqual(quota.actions, [], "the quota page has no pager");
+  assert.deepEqual(quota.actions, moduleActions("quotas"), "the quota page has the module buttons and no pager");
 
   await api.viewAction("dashboard", "module-models");
   const modelPage1 = await api.viewData("dashboard");
-  assert.equal(modelPage1.rows.length, 11, "the module row plus ten models");
+  assert.equal(modelPage1.rows.length, 10, "ten models on a page");
   assert.deepEqual(modelPage1.scope, ["第 1/2 页", "1-10 / 12 个模型"]);
   assert.equal(modelPage1.actions.find((action) => action.id === "models-prev").disabled, true);
   assert.equal(modelPage1.actions.find((action) => action.id === "models-next").disabled, false);
   await api.viewAction("dashboard", "models-next");
   const modelPage2 = await api.viewData("dashboard");
-  assert.deepEqual(modelPage2.rows.map((row) => row.id), ["module-switch", "model-11", "model-12"]);
+  assert.deepEqual(modelPage2.rows.map((row) => row.id), ["model-11", "model-12"]);
+  assert.deepEqual(modelPage2.actions.map((action) => action.id), [...MODULE_BUTTONS.map(([id]) => id), "models-prev", "models-next"], "the pager stays last after the module buttons");
   assert.deepEqual(modelPage2.scope, ["第 2/2 页", "11-12 / 12 个模型"]);
   assert.equal(modelPage2.actions.find((action) => action.id === "models-next").disabled, true);
   await api.viewAction("dashboard", "models-next");
@@ -856,36 +839,36 @@ test("V-024 every module except quotas paginates ten items per page", async () =
 
   await api.viewAction("dashboard", "module-usage");
   const usagePage1 = await api.viewData("dashboard");
-  assert.equal(usagePage1.rows.length, 12, "the module row and the summary row stay above ten models");
-  assert.equal(usagePage1.rows[1].id, "usage-summary");
+  assert.equal(usagePage1.rows.length, 11, "the summary row stays above ten models");
+  assert.equal(usagePage1.rows[0].id, "usage-summary");
   assert.deepEqual(usagePage1.scope, ["第 1/2 页", "1-10 / 12 个模型"]);
   assert.equal(usagePage1.actions.find((action) => action.id === "usage-prev").disabled, true);
   await api.viewAction("dashboard", "usage-next");
   const usagePage2 = await api.viewData("dashboard");
-  assert.deepEqual(usagePage2.rows.map((row) => row.id), ["module-switch", "usage-summary", "ac/um-11", "ac/um-12"]);
+  assert.deepEqual(usagePage2.rows.map((row) => row.id), ["usage-summary", "ac/um-11", "ac/um-12"]);
   assert.deepEqual(usagePage2.scope, ["第 2/2 页", "11-12 / 12 个模型"]);
 
   await api.viewAction("dashboard", "module-skill");
   const skillPage1 = await api.viewData("dashboard");
-  assert.equal(skillPage1.rows.length, 12, "the module row and the find row stay above ten sources");
+  assert.equal(skillPage1.rows.length, 11, "the find row stays above ten sources");
   assert.deepEqual(skillPage1.scope, ["第 1/2 页", "1-10 / 11 个来源"]);
-  assert.deepEqual(skillPage1.rows.slice(0, 2).map((row) => row.id), ["module-switch", "skill-find"]);
-  assert.equal(skillPage1.rows[2].id, "skill-source:org/big");
-  assert.equal(skillPage1.rows[2].subtitle, "12 个 Skill");
+  assert.equal(skillPage1.rows[0].id, "skill-find");
+  assert.equal(skillPage1.rows[1].id, "skill-source:org/big");
+  assert.equal(skillPage1.rows[1].subtitle, "12 个 Skill");
   await api.viewAction("dashboard", "skill-next");
   const skillPage2 = await api.viewData("dashboard");
-  assert.deepEqual(skillPage2.rows.map((row) => row.id), ["module-switch", "skill-find", "skill-source:org/small-10"], "the find row is on every page");
+  assert.deepEqual(skillPage2.rows.map((row) => row.id), ["skill-find", "skill-source:org/small-10"], "the find row is on every page");
   assert.equal(skillPage2.actions.find((action) => action.id === "skill-next").disabled, true);
   const groupPage1 = await api.viewData("skill-group", { source: "org/big" });
   assert.equal(validateView("list", groupPage1, IDS), null);
-  assert.equal(groupPage1.rows.length, 12);
+  assert.equal(groupPage1.rows.length, 11);
   assert.deepEqual(groupPage1.scope, ["第 1/2 页", "1-10 / 12 个 Skill"]);
-  assert.deepEqual(groupPage1.actions.map((action) => action.id), ["skill-group-next", "skill-group-prev", "back"], "the pager comes first, so a phone's two list actions are both of it");
+  assert.deepEqual(groupPage1.actions.map((action) => action.id), ["back", "skill-group-prev", "skill-group-next"], "the way back comes first and the pager follows");
   assert.equal(groupPage1.actions.find((action) => action.id === "skill-group-prev").disabled, true);
   assert.equal(groupPage1.actions.find((action) => action.id === "skill-group-next").disabled, false);
   await api.viewAction("skill-group", "skill-group-next");
   const groupPage2 = await api.viewData("skill-group", { source: "org/big" });
-  assert.deepEqual(groupPage2.rows.map((row) => row.id), ["module-switch", "skill-find", "skill:big-11", "skill:big-12"]);
+  assert.deepEqual(groupPage2.rows.map((row) => row.id), ["skill-find", "skill:big-11", "skill:big-12"]);
   assert.deepEqual(groupPage2.scope, ["第 2/2 页", "11-12 / 12 个 Skill"]);
   assert.equal(groupPage2.actions.find((action) => action.id === "skill-group-next").disabled, true);
   const smallGroup = await api.viewData("skill-group", { source: "org/small-01" });
@@ -893,28 +876,28 @@ test("V-024 every module except quotas paginates ten items per page", async () =
 
   await api.viewAction("dashboard", "module-mcp");
   const mcpPage1 = await api.viewData("dashboard");
-  assert.equal(mcpPage1.rows.length, 12);
+  assert.equal(mcpPage1.rows.length, 11);
   assert.deepEqual(mcpPage1.scope, ["第 1/2 页", "1-10 / 12 个 MCP"]);
   await api.viewAction("dashboard", "mcp-next");
   const mcpPage2 = await api.viewData("dashboard");
-  assert.deepEqual(mcpPage2.rows.map((row) => row.id), ["module-switch", "mcp-find", "mcp:srv11", "mcp:srv12"]);
+  assert.deepEqual(mcpPage2.rows.map((row) => row.id), ["mcp-find", "mcp:srv11", "mcp:srv12"]);
 
   await api.viewAction("dashboard", "module-memory");
-  assert.equal((await api.viewData("dashboard")).rows.length, 12);
+  assert.equal((await api.viewData("dashboard")).rows.length, 11);
   await api.viewAction("dashboard", "memory-next");
-  assert.equal((await api.viewData("dashboard")).rows.length, 4);
+  assert.equal((await api.viewData("dashboard")).rows.length, 3);
 
   await api.viewAction("dashboard", "module-skill");
   assert.equal((await api.viewData("dashboard")).scope[1], "1-10 / 11 个来源", "switching back resets the page");
   await api.viewAction("dashboard", "skill-next");
   const status = await api.viewData("status");
-  assert.deepEqual(status.rows.map((row) => row.id), ["module-switch", "skill-find", "skill-source:org/small-10"]);
-  assert.equal(status.rows[1].actions[0].open.params.from, "status", "the plugin page carries its origin");
+  assert.deepEqual(status.rows.map((row) => row.id), ["skill-find", "skill-source:org/small-10"]);
+  assert.equal(status.rows[0].actions[0].open.params.from, "status", "the plugin page carries its origin");
   assert.equal(status.actions.find((action) => action.id === "skill-next").disabled, true);
   await api.viewAction("status", "skill-prev");
   const back = await api.viewData("status");
-  assert.equal(back.rows.length, 12);
-  assert.equal(back.rows[2].id, "skill-source:org/big");
+  assert.equal(back.rows.length, 11);
+  assert.equal(back.rows[1].id, "skill-source:org/big");
 });
 
 test("V-009 the inline toggle switches the mode and the header reload always rereads kept quotas", async () => {
@@ -1003,7 +986,7 @@ test("V-014 totals are weighted by account limit and bonus and token windows are
   ] };
   const { api } = makeViewHarness({ quotaData });
   const view = await api.viewData("dashboard");
-  assert.equal(view.rows.length, 3, "the module row, the mode row and the one provider");
+  assert.equal(view.rows.length, 2, "the mode row and the one provider");
   const total = view.rows.find((row) => row.id === "workbuddy");
   assert.deepEqual(total.badges, [{ text: "剩余 86%", tone: "success" }]);
   assert.equal(total.end, undefined);
@@ -1129,11 +1112,11 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   assert.equal(status.scope.join(" ").includes("192.0.2.10"), false, "the gateway address is not shown");
   assert.equal(status.scope[0].startsWith("Magpie"), false, "no hardcoded Magpie prefix");
   assert.equal(status.scope.join(" ").includes("全部正常"), false);
-  assert.deepEqual(status.rows.map((row) => row.id).slice(0, 2), ["module-switch", "quota-mode"], "the plugin page shows the same module row and mode row as the panel");
+  assert.deepEqual(status.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"], "the plugin page shows the same list as the panel");
   assert.equal(status.rows.some((row) => row.id === "usage-currency"), false);
   assert.equal(status.rows.some((row) => row.id === "status-summary"), false);
   assert.ok(status.rows.some((row) => row.id === "codex"));
-  assert.deepEqual(status.actions, [], "the plugin page has no footer of its own; its module row is the way in");
+  assert.deepEqual(status.actions, moduleActions("quotas"), "the plugin page carries the same module buttons as the panel");
   assert.equal(status.text, undefined);
   const toggled = await api.viewAction("status", "toggle-quota-mode");
   assert.equal(validateActionResult(toggled, IDS), null);
@@ -1142,14 +1125,14 @@ test("V-022 the plugin-page status opens the quota panel with the overview in th
   const switched = await api.viewAction("status", "module-usage");
   assert.equal(validateActionResult(switched, IDS), null);
   const usage = await api.viewData("status");
-  assert.deepEqual(usage.rows.map((row) => row.id).slice(0, 2), ["module-switch", "usage-summary"]);
-  assert.equal(usage.rows[0].title, "用量");
+  assert.equal(usage.rows[0].id, "usage-summary");
+  assert.deepEqual(usage.actions, moduleActions("usage"));
   assert.deepEqual(usage.scope, ["1 个模型 · 5 个账号额度 · 今日 568 次调用 · 75M · 花费 $22.50"]);
   const { api: partial } = makeViewHarness({ usageData: null });
   const broken = await partial.viewData("status");
   assert.equal(validateView("list", broken, IDS), null);
   assert.deepEqual(broken.scope, ["1 项读取失败"]);
-  assert.deepEqual(broken.rows.map((row) => row.id).slice(0, 2), ["module-switch", "quota-mode"]);
+  assert.deepEqual(broken.rows[0].id, "quota-mode");
 });
 
 test("V-023 the usage summary row toggles costs between USD and CNY", async () => {
@@ -1188,92 +1171,49 @@ test("V-023 the usage summary row toggles costs between USD and CNY", async () =
 });
 
 
-test("V-029 every module is reachable from a row, because a phone draws at most two list actions", async () => {
+test("V-029 every module is switched from the footer buttons, the current one checked", async () => {
   const { api } = makeViewHarness();
   const MODULES = ["quotas", "usage", "models", "skill", "mcp", "memory"];
-  const LABELS = { quotas: "额度", usage: "用量", models: "模型", skill: "Skill", mcp: "MCP", memory: "记忆" };
   for (const mod of MODULES) {
-    await api.viewAction("dashboard", `module-${mod}`);
+    assert.deepEqual(await api.viewAction("dashboard", `module-${mod}`), {});
     const data = await api.viewData("dashboard");
     assert.equal(validateView("list", data, IDS), null);
-    assert.equal(data.actions.length <= 2, true, `${mod}: a phone draws at most two list actions`);
-    for (const action of data.actions) assert.match(action.id, /-(?:next|prev)$/, `${mod}: the footer holds only the pager`);
-    const head = data.rows[0];
-    assert.equal(head.id, "module-switch", `${mod}: the first row is the module row`);
-    assert.equal(head.title, LABELS[mod]);
-    assert.deepEqual(head.actions, [{ id: "toggle-modules", label: "切换模块", icon: "list" }], `${mod}: its only action unfolds the menu in place`);
-    assert.equal(data.rows.filter((row) => row.id === "module-switch").length, 1, `${mod}: one module row per list`);
-    await api.viewAction("dashboard", "toggle-modules");
-    const open = await api.viewData("dashboard");
-    assert.equal(validateView("list", open, IDS), null);
-    assert.equal(open.rows[0].title, "选择模块");
-    assert.deepEqual(open.rows[0].actions, [{ id: "toggle-modules", label: "收起", icon: "list" }]);
-    const menu = open.rows.filter((row) => row.id !== "module-switch" && /^module-/.test(row.id));
-    assert.deepEqual(menu.map((row) => row.id), MODULES.map((id) => `module-${id}`), `${mod}: every module is a row of the menu`);
-    assert.deepEqual(menu.map((row) => row.actions[0].id), MODULES.map((id) => `module-${id}`), "each menu row's own action is the switch, so a tap anywhere on it works");
-    assert.deepEqual(menu.map((row) => row.icon === "check"), MODULES.map((id) => id === mod), "the current module is the checked one");
-    assert.equal(open.rows.filter((row) => row.id === "module-switch").length, 1);
-    await api.viewAction("dashboard", "toggle-modules");
-    assert.equal((await api.viewData("dashboard")).rows[0].title, LABELS[mod], `${mod}: the same row folds the menu again`);
+    assert.deepEqual(data.actions.slice(0, MODULE_BUTTONS.length), moduleActions(mod), `${mod}: six footer buttons, the current one checked`);
+    assert.equal(data.rows.some((row) => row.id === "module-switch" || /^module-/.test(row.id)), false, `${mod}: no module menu row in the list`);
   }
-  // A switch made from the menu folds it and shows the new module's first page.
-  await api.viewAction("dashboard", "module-skill");
-  await api.viewAction("dashboard", "toggle-modules");
-  assert.deepEqual(await api.viewAction("dashboard", "module-mcp"), {});
-  const switched = await api.viewData("dashboard");
-  assert.equal(switched.rows[0].title, "MCP");
-  assert.equal(switched.rows.filter((row) => row.id !== "module-switch" && /^module-/.test(row.id)).length, 0, "the menu is folded after a switch");
-  // Tapping the module that is already showing only folds the menu.
-  await api.viewAction("dashboard", "toggle-modules");
-  assert.deepEqual(await api.viewAction("dashboard", "module-mcp"), {});
-  assert.equal((await api.viewData("dashboard")).rows[0].title, "MCP");
-  // Leaving for another view folds the menu behind it, so coming back shows the plain list.
-  await api.viewAction("dashboard", "toggle-modules");
-  await api.viewData("mcp-search", {});
-  const returned = await api.viewData("dashboard");
-  assert.equal(returned.rows[0].title, "MCP");
-  assert.equal(returned.rows.filter((row) => row.id !== "module-switch" && /^module-/.test(row.id)).length, 0, "the menu is folded after coming back from another view");
+  assert.deepEqual(await api.viewAction("status", "module-memory"), {});
+  const statusView = await api.viewData("status");
+  assert.deepEqual(statusView.actions.slice(0, MODULE_BUTTONS.length), moduleActions("memory"), "the plugin page uses the same footer buttons");
 });
 
-test("V-030 the pager is reachable where the footer is not drawn, and folds the menu when used", async () => {
+test("V-030 the pager comes last in the footer, and a source list keeps its way back first", async () => {
   const models = Array.from({ length: 12 }, (_, i) => ({ id: `model-${i + 1}`, display_name: `Model ${i + 1}`, owned_by: "ac" }));
   const skills = Array.from({ length: 12 }, (_, i) => ({ name: `s-${String(i + 1).padStart(2, "0")}`, description: `skill ${i + 1}`, repo: "org/big", check: { commit: "abcdef1234567890" } }));
   const { api } = makeViewHarness({ modelData: { data: models }, libraryData: { skills } });
-  // Android's plugin page draws no list actions at all; the same two pages must be reachable from rows.
   await api.viewAction("dashboard", "module-models");
-  await api.viewAction("dashboard", "toggle-modules");
-  const open = await api.viewData("dashboard");
-  const prev = open.rows.find((row) => row.id === "menu-prev");
-  const next = open.rows.find((row) => row.id === "menu-next");
-  assert.deepEqual([prev.title, next.title], ["上一页", "下一页"]);
-  assert.deepEqual(prev.actions, [{ id: "models-prev", label: "上一页", disabled: true }], "on the first page the row is disabled, so a tap does nothing");
-  assert.deepEqual(next.actions, [{ id: "models-next", label: "下一页", disabled: false }]);
-  assert.equal(prev.subtitle, "第 1/2 页");
-  assert.deepEqual(await api.viewAction("dashboard", "models-next", { row: "menu-next" }), {});
+  const first = await api.viewData("dashboard");
+  assert.deepEqual(first.actions, [
+    ...moduleActions("models"),
+    { id: "models-prev", label: "上一页", disabled: true },
+    { id: "models-next", label: "下一页", disabled: false }
+  ], "the module buttons come first and the pager stays last");
+  assert.deepEqual(await api.viewAction("dashboard", "models-next"), {});
   const second = await api.viewData("dashboard");
-  assert.equal(second.rows[0].title, "模型", "turning a page from the menu folds it, leaving the new page in view");
-  assert.deepEqual(second.rows.map((row) => row.id), ["module-switch", "model-11", "model-12"]);
-  assert.deepEqual(second.actions.map((action) => [action.id, action.disabled]), [["models-next", true], ["models-prev", false]]);
-  // A source's own list has the same two rows, and the way back to the source list beside them.
+  assert.deepEqual(second.rows.map((row) => row.id), ["model-11", "model-12"]);
+  assert.deepEqual(second.actions.slice(-2).map((action) => [action.id, action.disabled]), [["models-prev", false], ["models-next", true]]);
+  // A source's own list has the way back first, then the pager.
   const group = await api.viewData("skill-group", { source: "org/big" });
-  assert.deepEqual(group.actions.map((action) => action.id), ["skill-group-next", "skill-group-prev", "back"]);
-  await api.viewAction("skill-group", "toggle-modules", { params: { source: "org/big" } });
-  const groupMenu = await api.viewData("skill-group", { source: "org/big" });
-  assert.deepEqual(groupMenu.rows.find((row) => row.id === "group-back").actions[0].open, { view: "dashboard" });
-  assert.deepEqual(groupMenu.rows.find((row) => row.id === "menu-next").actions[0].id, "skill-group-next");
+  assert.deepEqual(group.actions.map((action) => action.id), ["back", "skill-group-prev", "skill-group-next"]);
+  assert.deepEqual(group.actions[0].open, { view: "dashboard" });
   assert.deepEqual(await api.viewAction("skill-group", "skill-group-next", { params: { source: "org/big" } }), {});
   const groupSecond = await api.viewData("skill-group", { source: "org/big" });
-  assert.equal(groupSecond.rows[0].title, "org/big", "the menu is folded again");
-  assert.deepEqual(groupSecond.rows.map((row) => row.id), ["module-switch", "skill-find", "skill:s-11", "skill:s-12"]);
-  // A menu never carries over between the panel and a source list.
-  await api.viewAction("skill-group", "toggle-modules", { params: { source: "org/big" } });
-  await api.viewData("dashboard");
-  const groupAgain = await api.viewData("skill-group", { source: "org/big" });
-  assert.equal(groupAgain.rows[0].title, "org/big", "coming back from the panel shows the source list folded");
-  await api.viewAction("dashboard", "toggle-modules");
-  await api.viewData("skill-group", { source: "org/big" });
-  const panelAgain = await api.viewData("dashboard");
-  assert.equal(panelAgain.rows.filter((row) => row.id !== "module-switch" && /^module-/.test(row.id)).length, 0, "entering a source list folds the panel menu behind it");
+  assert.deepEqual(groupSecond.rows.map((row) => row.id), ["skill-find", "skill:s-11", "skill:s-12"]);
+  assert.equal(groupSecond.actions.find((action) => action.id === "skill-group-next").disabled, true);
+  // After turning a page the module buttons still switch away directly.
+  assert.deepEqual(await api.viewAction("dashboard", "module-memory"), {});
+  const memory = await api.viewData("dashboard");
+  assert.equal(memory.rows[0].id, "memory-find");
+  assert.deepEqual(memory.actions.slice(0, MODULE_BUTTONS.length), moduleActions("memory"));
 });
 
 test("V-031 every row's tags fit a narrow phone, and whatever cannot is written into the row instead of being lost", async () => {
@@ -1350,15 +1290,14 @@ test("V-031 every row's tags fit a narrow phone, and whatever cannot is written 
   assert.equal(full.subtitle.length <= 300, true);
 });
 
-test("V-032 a reset-less single window keeps its text, a cut capability tag carries one ellipsis, and the open quota menu stays within 200 rows", async () => {
+test("V-032 a reset-less single window keeps its text, a cut capability tag carries one ellipsis, and the quota list stays within 200 rows", async () => {
   const many = Array.from({ length: 250 }, (_, i) => ({ provider: `p${i}`, name: `P${i}`, windows: [{ name: "5 hours", used: 69, remaining: 31 }] }));
   const modelData = { data: [{ id: "wide/model", display_name: "Wide", owned_by: "ac", modalities: { input: ["image", "audio", "video", "pdf"], output: ["text", "image"] } }] };
   const { api } = makeViewHarness({ quotaData: { data: many }, modelData });
-  await api.viewAction("dashboard", "toggle-modules");
-  const open = await api.viewData("dashboard");
-  assert.equal(validateView("list", open, IDS), null, "the open menu still fits Kettu's row limit");
-  assert.equal(open.rows.length, 200);
-  assert.equal(open.rows.find((row) => row.id === "p0").subtitle, "5h 剩余 31%", "a single-window row without a reset time keeps its value as text");
+  const quotas = await api.viewData("dashboard");
+  assert.equal(validateView("list", quotas, IDS), null, "the quota list fits Kettu's row limit");
+  assert.equal(quotas.rows.length, 200, "the mode row and 199 providers");
+  assert.equal(quotas.rows.find((row) => row.id === "p0").subtitle, "5h 剩余 31%", "a single-window row without a reset time keeps its value as text");
   await api.viewAction("dashboard", "module-models");
   const wide = (await api.viewData("dashboard")).rows.find((row) => row.id === "wide/model");
   const tag = wide.badges[wide.badges.length - 1].text;

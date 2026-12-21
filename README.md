@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.0"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content"></a>
@@ -61,12 +61,12 @@
 | --- | --- |
 | **额度** | 按供应商汇总总积分或余额，显示剩余 / 已用百分比和重置倒计时；ChatGPT 等多窗口订阅保留 5h、7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。 |
 | **模型** | 网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。 |
-| **Skill** | 按来源（仓库）收纳 Magpie Library 里的 Skill：先列出每个来源及 Skill 数量（每页 10 个来源）；模块行下面就是“查找 Skill”行，点它打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 `SKILL.md` 原文。 |
-| **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；模块行下面的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
-| **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 / Bot）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；模块行下面的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
+| **Skill** | 按来源（仓库）收纳 Magpie Library 里的 Skill：先列出每个来源及 Skill 数量（每页 10 个来源）；列表第一行是“查找 Skill”行，点它打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 `SKILL.md` 原文。 |
+| **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
+| **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 / Bot）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
 
-每个模块的列表第一行是模块行：点它就地展开六个模块、翻页行和“清除查找”行，再点一次收起。除额度页外，模型、用量、Skill、MCP 与记忆每页 10 条，页脚只有多页时的“下一页 / 上一页”；Skill、Skill 来源、MCP 与记忆的“查找”行固定在模块行下面，不占每页 10 条的名额；Skill 与 MCP 已拆成两个独立模块，不再有资源库按钮和合并列表；Skill 模块先按来源收纳，再点进来源查看该来源的 Skill。
+每个模块列表的底部动作依次是六个模块按钮（额度、用量、模型、Skill、MCP、记忆，当前模块带勾选，点一下直接切换模块）、查找生效时的“清除查找”和多页时的“上一页 / 下一页”。除额度页外，模型、用量、Skill、MCP 与记忆每页 10 条；Skill、Skill 来源、MCP 与记忆的“查找”行固定在列表第一行，不占每页 10 条的名额；Skill 与 MCP 已拆成两个独立模块，不再有资源库按钮和合并列表；Skill 模块先按来源收纳，再点进来源查看该来源的 Skill。
 
 ### 通过网关使用 Magpie 技能
 
@@ -88,7 +88,7 @@
   <img src="./assets/preview-usage.svg" width="100%" alt="用量模块：今日调用、金额、积分与 Token 汇总，按模型列出">
 </p>
 
-插件详情页的「状态」直接显示面板（默认额度模块）：顶部一栏只显示今日概览（模型数、账号额度、今日调用次数、Token 与花费），下面就是额度面板内容，同样从模块行开始切换模块；不再有单独的打开按钮或额外插入的概览行。面板没有定时自动刷新：Kettu 当前版本没有给插件视图提供自动刷新接口，点击右上角刷新、切换模块，或在插件设置变更后会重新读取网关。
+插件详情页的「状态」直接显示面板（默认额度模块）：顶部一栏只显示今日概览（模型数、账号额度、今日调用次数、Token 与花费），下面就是额度面板内容，底部是六个模块按钮，直接切换模块；不再有单独的打开按钮或额外插入的概览行。面板没有定时自动刷新：Kettu 当前版本没有给插件视图提供自动刷新接口，点击右上角刷新、切换模块，或在插件设置变更后会重新读取网关。
 
 <a id="连接方式"></a>
 
@@ -146,13 +146,13 @@
 ## 已知限制
 
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；插件只使用 Kettu 支持的文字和原生圆角标签。
-- 除额度页外，模型、用量、Skill、MCP 与记忆每页显示 10 条；面板页脚只有多页时的“下一页 / 上一页”（Skill 来源列表另有“返回 Skill”），模块行展开后也有翻页行；切换模块或刷新会回到第一页。
+- 除额度页外，模型、用量、Skill、MCP 与记忆每页显示 10 条；每个模块的底部动作依次是六个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表先“返回 Skill”，再“清除查找”和翻页）；切换模块或刷新会回到第一页。
 - 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条；Kettu 记忆后端同样受此限制，列表看不到第 50 条以后。插件响应上限 256 KiB；Kettu 记忆后端在记忆很长时会把 `memory_search` 的条数减半重试（50→25→…→1），单页条数可能变少，单条超过 256 KiB 时无法读取。
 - Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。
 - 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 300 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16 KB、合计 32 KB，插件最多识别 5 个并列技能。
-- “查找”是模块行下面的固定行（不在底部动作里）；六个面板模块的底部只有多页时的“下一页 / 上一页”（Skill 来源列表另有“返回 Skill”），模块切换与“清除查找”在模块行展开的菜单里（来源列表菜单里还有“返回来源列表”）。
-- 手机端按 Kettu 手机端源码适配，没有在真机上目测：iOS 面板只画前两个列表动作，Android 插件页不画列表动作、也不跟随行的 `open`，所以模块切换、翻页和清除查找都是模块行展开的行；不带参数打开的二级视图只显示一句打开方式；Android 面板在列表超过 8 行时会自动显示筛选框。从查找行、详情页和表单返回时都会回到原来所在的视图并保留查找关键词（从来源打开的 Skill 会回到该来源）。
+- “查找”是各列表第一行的固定行（不在底部动作里）；底部依次是六个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表把“返回 Skill”放在最前，再“清除查找”和翻页）。
+- 手机端按 Kettu 手机端源码适配，没有在真机上目测：iOS 面板只画前两个列表动作，Android 插件页不画列表动作、也不跟随行的 `open`，所以 iOS 面板底部只能看到前两个动作（额度 / 用量两个模块按钮），Android 插件页不画列表动作、也无法在卡片里切换模块；不带参数打开的二级视图只显示一句打开方式；Android 面板在列表超过 8 行时会自动显示筛选框。从查找行、详情页和表单返回时都会回到原来所在的视图并保留查找关键词（从来源打开的 Skill 会回到该来源）。
 - 面板刷新由 Kettu 控制：当前插件视图接口没有定时自动刷新，点击右上角刷新、切换模块或插件设置变更后会重新读取。
 - Kettu Tier 2 插件不能在运行时注册 MCP 服务器。要在 Kettu 里直接使用 Magpie 的 MCP 工具，请在 Kettu 的 MCP 库手动添加一个 Streamable HTTP 服务器：URL 填 `http://<网关地址>/mcp/magpie/hub`，请求头填 `Authorization: Bearer <网关密钥>`。
 

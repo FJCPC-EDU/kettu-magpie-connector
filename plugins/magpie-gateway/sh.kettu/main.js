@@ -78,15 +78,13 @@ const VIEW_LIMITS = {
   placeholder: 120, textValue: 2000
 };
 const VIEW_ICONS = ["alert", "bell", "branch", "bug", "calendar", "chart", "check", "clock", "code", "comment", "database", "file", "flag", "folder", "globe", "info", "link", "list", "lock", "mail", "play", "plus", "pull-request", "reload", "rocket", "search", "settings", "sparkles", "star", "tag", "tool", "trash", "user"];
-// iOS draws only the first two list actions and Android's plugin page draws none, so every module
-// starts with a row that unfolds its own controls in place. See moduleRows.
 const MODULES = [
-  { id: "quotas", label: "额度", icon: "chart", about: "供应商额度、余额与倒计时" },
-  { id: "usage", label: "用量", icon: "clock", about: "今日调用、花费、积分与 Token" },
-  { id: "models", label: "模型", icon: "code", about: "网关模型目录与能力标签" },
-  { id: "skill", label: "Skill", icon: "file", about: "按来源查看 Library Skill" },
-  { id: "mcp", label: "MCP", icon: "tool", about: "MCP 服务、工具与今日调用" },
-  { id: "memory", label: "记忆", icon: "database", about: "Magpie 里的记忆与标签" }
+  { id: "quotas", label: "额度", icon: "chart" },
+  { id: "usage", label: "用量", icon: "clock" },
+  { id: "models", label: "模型", icon: "code" },
+  { id: "skill", label: "Skill", icon: "file" },
+  { id: "mcp", label: "MCP", icon: "tool" },
+  { id: "memory", label: "记忆", icon: "database" }
 ];
 // Provider logos are intentionally not replaced by unrelated native glyphs.
 // Magpie exposes its configured artwork, but Kettu's list row icon accepts only VIEW_ICONS.
@@ -1100,21 +1098,21 @@ function createPluginApi(options = {}) {
     if (currencyMode === "cny") return `¥${Number(value * (rate || FX_FALLBACK)).toFixed(2)}`;
     return `$${Number(value).toFixed(2)}`;
   }
-  /** The panel's footer: only the pager, and only while there is more than one page, so iOS draws
-   * both of the two list actions it shows at all and Android keeps one short row.
-   * @param {string} module @param {{ page?: number, pages?: number, hasNext?: boolean }} [paging] @returns {Result[]} */
-  function dashboardActions(module, paging) {
-    if (!paging || !(Number(paging.pages) > 1)) return [];
-    return [
-      { id: `${module}-next`, label: "下一页", disabled: paging.hasNext !== true },
-      { id: `${module}-prev`, label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 }
-    ];
+  /** The panel's list actions: a button for every module (the current one checked), then any extra
+   * buttons such as the find reset, then the pager on multiple pages so next/previous stay last.
+   * @param {string} [module] @param {{ page?: number, pages?: number, hasNext?: boolean }} [paging] @param {Result[]} [extra] @returns {Result[]} */
+  function dashboardActions(module = activeModule, paging, extra = []) {
+    /** @type {Result[]} */ const actions = MODULES.map(item => ({
+      id: `module-${item.id}`, label: item.label,
+      icon: item.id === module ? "check" : item.icon, primary: false
+    }));
+    actions.push(...extra);
+    if (paging && module !== "quotas" && Number(paging.pages) > 1) {
+      actions.push({ id: `${module}-prev`, label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 });
+      actions.push({ id: `${module}-next`, label: "下一页", disabled: paging.hasNext !== true });
+    }
+    return actions;
   }
-  // iOS draws only the first two list actions and Android's plugin page draws none, so every module
-  // starts with a row that unfolds its controls in place: the other modules, the pager, the way back
-  // and the find reset. Inside the panel nothing is pushed, so its navigation stack never grows; a
-  // switch made from a Skill source's own list hands the panel back, which pushes that one view.
-  const moduleMenu = { panel: false, group: false };
   /** The keyword a user cleared in place, per module; a find form's submit forgets it again.
    * @type {Record<string, string|null>} */
   const clearedQuery = { skill: null, mcp: null, memory: null, group: null };
@@ -1130,60 +1128,15 @@ function createPluginApi(options = {}) {
     shownQuery[key] = shown;
     return shown;
   }
-  /** The first rows of every module: what is showing, and its controls once unfolded.
-   * @param {string} module @param {Input} [params] @param {{ group?: boolean, paging?: { page: number, pages: number }, query?: string }} [state] @returns {Result[]} */
-  function moduleRows(module, params = {}, state = {}) {
-    const item = MODULES.find((entry) => entry.id === module) || MODULES[0];
-    const group = state.group === true;
-    const open = group ? moduleMenu.group : moduleMenu.panel;
-    const source = group ? clip(str(params.source).trim(), 60) : "";
-    const header = {
-      id: "module-switch", icon: open ? "list" : item.icon, mono: false,
-      title: cutText(open ? "选择模块" : group ? source || `${item.label} 来源` : item.label, VIEW_LIMITS.title),
-      subtitle: cutText(open ? (group ? "点一个模块直接切换，或返回来源列表" : "点一个模块查看；再点这一行收起")
-        : group ? `${item.label} 来源 · 点此切换模块或返回来源列表`
-        : `${item.about} · 点此切换模块`, VIEW_LIMITS.subtitle),
-      actions: [{ id: "toggle-modules", label: open ? "收起" : "切换模块", icon: "list" }]
-    };
-    if (!open) return [header];
-    /** @type {Result[]} */ const rows = [header];
-    if (group) rows.push({
-      id: "group-back", title: "返回来源列表", icon: "list", mono: false,
-      actions: [{ id: "back", label: "返回", icon: "list", open: openView(panelView(params), { skillQuery: state.query, from: params.from }) }]
-    });
-    for (const entry of MODULES) {
-      const current = entry.id === item.id;
-      rows.push({
-        id: `module-${entry.id}`, title: entry.label,
-        subtitle: cutText(current ? `当前 · ${entry.about}` : entry.about, VIEW_LIMITS.subtitle),
-        icon: current ? "check" : entry.icon, mono: false,
-        actions: [{ id: `module-${entry.id}`, label: "切换" }]
-      });
-    }
-    const paging = state.paging;
-    if (paging && paging.pages > 1) {
-      const pager = group ? "skill-group" : module;
-      const where = `第 ${paging.page + 1}/${paging.pages} 页`;
-      rows.push({
-        id: "menu-prev", title: "上一页", subtitle: where, icon: "list", mono: false,
-        actions: [{ id: `${pager}-prev`, label: "上一页", disabled: paging.page <= 0 }]
-      });
-      rows.push({
-        id: "menu-next", title: "下一页", subtitle: where, icon: "list", mono: false,
-        actions: [{ id: `${pager}-next`, label: "下一页", disabled: paging.page >= paging.pages - 1 }]
-      });
-    }
-    if (state.query) rows.push({
-      id: "menu-clear", title: "清除查找", subtitle: cutText(`当前查找：${clip(state.query, 30)}`, VIEW_LIMITS.subtitle),
-      icon: "search", mono: false,
-      actions: [{ id: `${module}-filter-clear`, label: "清除" }]
-    });
-    return rows;
+  /** A failed reading, with the module buttons so another module can still be opened.
+   * @param {Result} result @param {string} module @returns {Result} */
+  function problemView(result, module) {
+    return { rows: [problemRow(result)], actions: dashboardActions(module) };
   }
-  /** A failed reading: the module row stays, so another module can still be opened.
-   * @param {Result} result @param {string} module @param {Input} [params] @param {{ group?: boolean, query?: string }} [state] @returns {Result} */
-  function problemView(result, module, params = {}, state = {}) {
-    return { rows: [...moduleRows(module, params, state), problemRow(result)], actions: [] };
+  /** The find reset button shown next to the module buttons while a find is active.
+   * @param {string} module @param {string} query @returns {Result[]} */
+  function clearAction(module, query) {
+    return query ? [{ id: `${module}-filter-clear`, label: "清除查找" }] : [];
   }
   /** A secondary view opened without the parameters it needs. Only a host that lists every declared
    * view does that (the Android plugin page), so it gets a way in instead of a read failure.
@@ -1425,7 +1378,7 @@ function createPluginApi(options = {}) {
   /** @param {Input} params @returns {Promise<Result>} */
   async function usageView(params = {}) {
     const result = await getUsage({ fresh: true });
-    if (result.code) return problemView(result, "usage", params);
+    if (result.code) return problemView(result, "usage");
     const usage = result.usage;
     const rate = currencyMode === "cny" ? await cnyRate() : FX_FALLBACK;
     const cny = currencyMode === "cny";
@@ -1466,19 +1419,16 @@ function createPluginApi(options = {}) {
       mono: false,
       actions: [{ id: "toggle-currency", label: cny ? "切换到美元" : "切换到人民币" }]
     });
-    const head = moduleRows("usage", params, { paging: page });
     const body = allModels.length ? rows : [noteRow("usage", "今天还没有用量", "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。")];
     const scope = pagedScope(page, `${allModels.length} 个模型`);
-    return { rows: uniqueRowIds([...head, usageSummaryRow, ...body]).slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions("usage", page.paging) };
+    return { rows: uniqueRowIds([usageSummaryRow, ...body]).slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions("usage", page.paging) };
   }
   /** The quota module: the first-row display-mode toggle, then one row per provider.
    * @param {Result} result @param {string} [from] @returns {Result} */
   function quotaModuleView(result, from = "") {
-    const params = { from };
-    const head = moduleRows("quotas", params);
-    if (result.code) return problemView(result, "quotas", params);
+    if (result.code) return problemView(result, "quotas");
     const groups = groupQuotas(result.entries);
-    if (!groups.length) return { rows: [...head, noteRow("quota", "没有额度数据", "网关没有返回任何供应商额度。")], scope: ["没有额度数据"], actions: [] };
+    if (!groups.length) return { rows: [noteRow("quota", "没有额度数据", "网关没有返回任何供应商额度。")], scope: ["没有额度数据"], actions: dashboardActions("quotas") };
     const selectedMode = quotaDisplayMode === "used" ? "已用" : "剩余";
     const nextMode = quotaDisplayMode === "used" ? "剩余" : "已用";
     const modeRow = {
@@ -1486,12 +1436,12 @@ function createPluginApi(options = {}) {
       badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "danger" : "success" }],
       actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }]
     };
-    const providerRows = groups.slice(0, VIEW_LIMITS.rows - head.length - 1).map((group) => phoneRow({
+    const providerRows = groups.slice(0, VIEW_LIMITS.rows - 1).map((group) => phoneRow({
       id: cutText(group.provider, VIEW_LIMITS.rowId), title: quotaTitle(group), mono: true,
       badges: quotaBadges(group), subtitle: quotaSubtitle(group),
       actions: [{ id: "open", label: "账号总积分", icon: "info", open: openView("quota", { provider: group.provider, from }) }]
     }));
-    return { scope: quotaScope(groups), rows: uniqueRowIds([...head, modeRow, ...providerRows]), actions: [] };
+    return { scope: quotaScope(groups), rows: uniqueRowIds([modeRow, ...providerRows]), actions: dashboardActions("quotas") };
   }
   /** The MCP module: the find row, then ten servers per page with their tool counts and today's calls.
    * A text find (from the mcp-search form) keeps the servers that provide a matching tool.
@@ -1500,7 +1450,7 @@ function createPluginApi(options = {}) {
     const query = findQuery("mcp", params.mcpQuery);
     const from = str(params.from);
     const result = await listResources();
-    if (result.code) return problemView(result, "mcp", params, { query });
+    if (result.code) return problemView(result, "mcp");
     const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
     /** @type {Map<string, string[]>} */ const matchedTools = new Map();
     if (query) {
@@ -1515,8 +1465,7 @@ function createPluginApi(options = {}) {
     // The MCP module lists servers, but Find matches tool names only, never a server's name or description.
     const resources = query ? allResources.filter((/** @type {Result} */ resource) => matchedTools.has(str(resource.name))) : allResources;
     const page = pageInfo("mcp", resources.length);
-    const head = moduleRows("mcp", params, { paging: page, query });
-    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [...head, noteRow("mcp", "没有 MCP", "Magpie MCP Hub 里还没有 MCP 服务。")], actions: [] };
+    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [noteRow("mcp", "没有 MCP", "Magpie MCP Hub 里还没有 MCP 服务。")], actions: dashboardActions("mcp") };
     const pageResources = resources.slice(page.start, page.end);
     const calls = await mcpCallCounts(pageResources.map((/** @type {Result} */ resource) => str(resource.name)));
     /** @type {Record<string, number|null>} */ const todayCalls = calls.code ? {} : calls.counts;
@@ -1547,9 +1496,9 @@ function createPluginApi(options = {}) {
     const find = findRow("mcp-find", "MCP", "按工具名查找提供该工具的 MCP 服务", query, openView("mcp-search", { mcpQuery: query, from }));
     const rows = resources.length
       ? [find, ...serverRows]
-      : [find, noteRow("mcp", "没有匹配的 MCP", `没有工具名包含“${query}”的 MCP 服务；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
+      : [find, noteRow("mcp", "没有匹配的 MCP", `没有工具名包含“${query}”的 MCP 服务；点查找行修改关键词，或留空提交即可清除。`, "no-match")];
     const scope = pagedScope(page, `${resources.length} 个 MCP`);
-    return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("mcp", page.paging) };
+    return { scope, rows: uniqueRowIds(rows), actions: dashboardActions("mcp", page.paging, clearAction("mcp", query)) };
   }
   /** The Skill module: the find row, then ten sources per page; a source opens its skills.
    * A text find (from the skill-search form) keeps matching sources and skills.
@@ -1558,7 +1507,7 @@ function createPluginApi(options = {}) {
     const query = findQuery("skill", params.skillQuery);
     const from = str(params.from);
     const result = await listResources();
-    if (result.code) return problemView(result, "skill", params, { query });
+    if (result.code) return problemView(result, "skill");
     const allSkills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill");
     const skills = allSkills.filter((/** @type {Result} */ skill) => skillMatches(skill, query));
     /** @type {Map<string, Result[]>} */ const grouped = new Map();
@@ -1569,8 +1518,7 @@ function createPluginApi(options = {}) {
     }
     const sources = [...grouped.keys()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
     const page = pageInfo("skill", sources.length);
-    const head = moduleRows("skill", params, { paging: page, query });
-    if (allSkills.length === 0) return { scope: ["没有 Skill"], rows: [...head, noteRow("skill", "没有 Skill", "Magpie Library 里还没有 Skill。")], actions: [] };
+    if (allSkills.length === 0) return { scope: ["没有 Skill"], rows: [noteRow("skill", "没有 Skill", "Magpie Library 里还没有 Skill。")], actions: dashboardActions("skill") };
     const sourceRows = sources.slice(page.start, page.end).map((source) => ({
       id: skillSourceRowId(source),
       title: cutText(source, VIEW_LIMITS.title),
@@ -1582,8 +1530,8 @@ function createPluginApi(options = {}) {
     const find = findRow("skill-find", "Skill", "按名称、介绍或来源查找", query, openView("skill-search", { skillQuery: query, from }));
     const rows = skills.length
       ? [find, ...sourceRows]
-      : [find, noteRow("skill", "没有匹配的 Skill", `没有名称、介绍或来源包含“${query}”的 Skill；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
-    return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("skill", page.paging) };
+      : [find, noteRow("skill", "没有匹配的 Skill", `没有名称、介绍或来源包含“${query}”的 Skill；点查找行修改关键词，或留空提交即可清除。`, "no-match")];
+    return { scope, rows: uniqueRowIds(rows), actions: dashboardActions("skill", page.paging, clearAction("skill", query)) };
   }
   /** The Skill find form: a text input whose submit returns to the list it was opened from.
    * @param {Input} params @returns {Result} */
@@ -1643,26 +1591,30 @@ function createPluginApi(options = {}) {
     const back = { id: "back", label: "返回 Skill", icon: "list", open: openView(panelView(params), { skillQuery: query, from }) };
     if (!source) return guideView("list", "Skill 来源", "在 Magpie 面板的 Skill 模块点一个来源，查看它下面的 Skill。", [back]);
     const result = await listResources();
-    if (result.code) return { ...problemView(result, "skill", params, { group: true, query }), actions: [back] };
+    if (result.code) return { rows: [problemRow(result)], actions: [back] };
     const allSkills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill" && skillSourceKey(resource) === source);
     const skills = allSkills.filter((/** @type {Result} */ skill) => skillMatches(skill, query))
       .sort((/** @type {Result} */ a, /** @type {Result} */ b) => str(a.name).toLowerCase().localeCompare(str(b.name).toLowerCase()));
     const groupKey = `${source}\n${query}`;
     if (lastSkillSource !== groupKey) { lastSkillSource = groupKey; modulePages.set("skill-group", 0); }
     const page = pageInfo("skill-group", skills.length);
-    const head = moduleRows("skill", params, { group: true, paging: page, query });
     if (!allSkills.length) {
       return {
         scope: [cutText(source || "来源不存在", VIEW_LIMITS.scopePart), "没有 Skill"],
-        rows: [...head, noteRow("skill-group", "没有找到来源", "该来源的 Skill 可能已被移除或刷新。")],
+        rows: [noteRow("skill-group", "没有找到来源", "该来源的 Skill 可能已被移除或刷新。")],
         actions: [back]
       };
     }
     const scope = pagedScope(page, `${skills.length} 个 Skill`);
     const find = findRow("skill-find", "Skill", "在当前来源里按名称或介绍查找", query, openView("skill-search", { source, skillQuery: query, from }));
     const skillRows = skills.slice(page.start, page.end).map((/** @type {Result} */ skill) => skillRow(skill, source, query, from));
-    const rows = skills.length ? [find, ...skillRows] : [find, noteRow("skill", "没有匹配的 Skill", `该来源没有包含“${query}”的 Skill；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
-    return { scope, rows: uniqueRowIds([...head, ...rows]), actions: [...dashboardActions("skill-group", page.paging), back] };
+    const rows = skills.length ? [find, ...skillRows] : [find, noteRow("skill", "没有匹配的 Skill", `该来源没有包含“${query}”的 Skill；点查找行修改关键词，或留空提交即可清除。`, "no-match")];
+    /** @type {Result[]} */ const actions = [back, ...clearAction("skill", query)];
+    if (page.paging.pages > 1) {
+      actions.push({ id: "skill-group-prev", label: "上一页", disabled: page.page <= 0 });
+      actions.push({ id: "skill-group-next", label: "下一页", disabled: !page.paging.hasNext });
+    }
+    return { scope, rows: uniqueRowIds(rows), actions };
   }
   /** The dashboard module the runtime currently shows. @param {Input} params @param {string} [origin] @returns {Promise<Result>} */
   async function dashboardView(params = {}, origin = "dashboard") {
@@ -1671,10 +1623,9 @@ function createPluginApi(options = {}) {
     if (activeModule === "quotas") return quotaModuleView(await listQuotas({ fresh: true }), from);
     if (activeModule === "models") {
       const result = await listModels();
-      if (result.code) return problemView(result, "models", params);
+      if (result.code) return problemView(result, "models");
       const page = pageInfo("models", result.models.length);
-      const head = moduleRows("models", params, { paging: page });
-      if (!result.models.length) return { scope: ["没有模型"], rows: [...head, noteRow("models", "没有模型", "网关没有返回任何模型。")], actions: [] };
+      if (!result.models.length) return { scope: ["没有模型"], rows: [noteRow("models", "没有模型", "网关没有返回任何模型。")], actions: dashboardActions("models") };
       const rows = result.models.slice(page.start, page.end).map((/** @type {Result} */ model) => {
         /** @type {Result[]} */ const badges = [];
         if (model.owned_by) badges.push({ text: clip(str(model.owned_by), 14), tone: "success" });
@@ -1689,20 +1640,19 @@ function createPluginApi(options = {}) {
         return phoneRow({ id: cutText(model.id, VIEW_LIMITS.rowId), title: cutText(model.name || model.id, VIEW_LIMITS.title), mono: true, badges: badges.slice(0, VIEW_LIMITS.badges), subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle) }, 1);
       });
       const scope = pagedScope(page, `${result.models.length} 个模型`);
-      return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("models", page.paging) };
+      return { scope, rows: uniqueRowIds(rows), actions: dashboardActions("models", page.paging) };
     }
     if (activeModule === "skill") return skillModuleView(params);
     if (activeModule === "mcp") return mcpModuleView(params);
     if (activeModule === "memory") {
       const query = findQuery("memory", params.memoryQuery);
       const result = await recentMemory({ limit: 100 });
-      if (result.code) return problemView(result, "memory", params, { query });
+      if (result.code) return problemView(result, "memory");
       const allEntries = result.entries;
       const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags), ...memoryUserTags(entry.tags)));
       const total = entries.length;
       const page = pageInfo("memory", total);
-      const head = moduleRows("memory", params, { paging: page, query });
-      if (allEntries.length === 0) return { scope: ["没有记忆"], rows: [...head, noteRow("memory", "没有记忆", "Magpie 里还没有有效的记忆。")], actions: [] };
+      if (allEntries.length === 0) return { scope: ["没有记忆"], rows: [noteRow("memory", "没有记忆", "Magpie 里还没有有效的记忆。")], actions: dashboardActions("memory") };
       const pageEntries = entries.slice(page.start, page.end);
       const memoryRows = pageEntries.map((/** @type {Result} */ entry) => {
         const text = str(entry.text).trim();
@@ -1731,19 +1681,14 @@ function createPluginApi(options = {}) {
       const find = findRow("memory-find", "记忆", "按正文、原因、类型或标签查找", query, openView("memory-search", { memoryQuery: query, from }));
       const rows = total
         ? [find, ...memoryRows]
-        : [find, noteRow("memory", "没有匹配的记忆", `没有内容、原因、类型或标签包含“${query}”的记忆；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
-      return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("memory", page.paging) };
+        : [find, noteRow("memory", "没有匹配的记忆", `没有内容、原因、类型或标签包含“${query}”的记忆；点查找行修改关键词，或留空提交即可清除。`, "no-match")];
+      return { scope, rows: uniqueRowIds(rows), actions: dashboardActions("memory", page.paging, clearAction("memory", query)) };
     }
     if (activeModule === "usage") return usageView(params);
     return { rows: [] };
   }
   /** @param {string} view @param {Input} params @returns {Promise<Result>} */
   async function viewData(view, params = {}) {
-    // A menu never carries over between list surfaces: a panel folds any source-list menu, a source
-    // list folds the panel's, and a form or detail folds both.
-    if (view === "dashboard" || view === "status") moduleMenu.group = false;
-    else if (view === "skill-group") moduleMenu.panel = false;
-    else { moduleMenu.panel = false; moduleMenu.group = false; }
     if (view === "dashboard") return dashboardView(params);
     if (view === "status") {
       // The plugin page shows the panel directly. The top scope bar carries only the one-line
@@ -1791,7 +1736,7 @@ function createPluginApi(options = {}) {
         const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
         const source = cutText(str(request.params && request.params.source).trim(), 200);
         const from = str(request.params && request.params.from);
-        clearedQuery.skill = null; clearedQuery.group = null; moduleMenu.panel = false; moduleMenu.group = false;
+        clearedQuery.skill = null; clearedQuery.group = null;
         if (source) return { open: openView("skill-group", { source, skillQuery: query, from }) };
         return { open: openView(panelView(request.params), { skillQuery: query, from }) };
       }
@@ -1801,7 +1746,7 @@ function createPluginApi(options = {}) {
     if (view === "mcp-search") {
       if (action === "mcp-filter-apply") {
         const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
-        clearedQuery.mcp = null; moduleMenu.panel = false;
+        clearedQuery.mcp = null;
         return { open: openView(panelView(request.params), { mcpQuery: query, from: str(request.params && request.params.from) }) };
       }
       if (action !== "refresh") return { notice: "已完成" };
@@ -1810,7 +1755,7 @@ function createPluginApi(options = {}) {
     if (view === "memory-search") {
       if (action === "memory-filter-apply") {
         const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
-        clearedQuery.memory = null; moduleMenu.panel = false;
+        clearedQuery.memory = null;
         return { open: openView(panelView(request.params), { memoryQuery: query, from: str(request.params && request.params.from) }) };
       }
       if (action !== "refresh") return { notice: "已完成" };
@@ -1821,10 +1766,6 @@ function createPluginApi(options = {}) {
     // Android plugin page does), so a detail or the way back cannot open there. Inside a panel the
     // host opens those itself and never asks. Say so, rather than claiming it happened.
     if (action === "open" || action === "back" || action.endsWith("-find-open")) return { notice: "这里展不开详情，请在会话的 Magpie 面板里点这一行" };
-    if (isPanel && action === "toggle-modules") {
-      if (view === "skill-group") moduleMenu.group = !moduleMenu.group; else moduleMenu.panel = !moduleMenu.panel;
-      return {};
-    }
     if (isPanel && (action === "skill-filter-clear" || action === "mcp-filter-clear" || action === "memory-filter-clear")) {
       const key = view === "skill-group" ? "group" : action.slice(0, -"-filter-clear".length);
       const param = key === "mcp" ? "mcpQuery" : key === "memory" ? "memoryQuery" : "skillQuery";
@@ -1832,7 +1773,6 @@ function createPluginApi(options = {}) {
       const cleared = cutText(str(request.params && request.params[param]).replace(/\s+/g, " ").trim(), 100) || shownQuery[key];
       clearedQuery[key] = cleared;
       if (key === "group") clearedQuery.skill = cleared;
-      moduleMenu.panel = false; moduleMenu.group = false;
       return {};
     }
     if (panel && action === "toggle-currency") {
@@ -1846,7 +1786,6 @@ function createPluginApi(options = {}) {
     if (view === "skill-group" && (action === "skill-group-prev" || action === "skill-group-next")) {
       const delta = action === "skill-group-next" ? 1 : -1;
       modulePages.set("skill-group", Math.max(0, (modulePages.get("skill-group") || 0) + delta));
-      moduleMenu.panel = false; moduleMenu.group = false;
       return {};
     }
     if (panel && (action.endsWith("-prev") || action.endsWith("-next"))) {
@@ -1854,20 +1793,16 @@ function createPluginApi(options = {}) {
       if (target !== "quotas" && target === activeModule && MODULES.some((item) => item.id === target)) {
         const delta = action.endsWith("-next") ? 1 : -1;
         modulePages.set(target, Math.max(0, (modulePages.get(target) || 0) + delta));
-        moduleMenu.panel = false; moduleMenu.group = false;
         return {};
       }
     }
-    if (isPanel && action.startsWith("module-")) {
+    if (panel && action.startsWith("module-")) {
       const target = action.slice("module-".length);
-      if (MODULES.some((item) => item.id === target) && target !== activeModule) {
+      if (MODULES.some((item) => item.id === target)) {
         activeModule = target;
         if (target !== "quotas") modulePages.set(target, 0);
         if (target === "skill") lastSkillSource = "";
       }
-      moduleMenu.panel = false; moduleMenu.group = false;
-      // From a source's own list the panel is a parent view: hand it back instead of reloading this one.
-      if (view === "skill-group") return { open: openView(panelView(request.params), { from: str(request.params && request.params.from) }) };
       return {};
     }
     if (action !== "refresh") return { notice: "已完成" };
