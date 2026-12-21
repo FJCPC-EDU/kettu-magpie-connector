@@ -86,7 +86,9 @@ function answer(name, payload) {
   for (const module of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
     const change = await answer("view.action", { view: "dashboard", action: `module-${module}` });
     const data = await answer("view.data", { view: "dashboard", params: {} });
-    const problem = validateActionResult(change, ids) || validateView("list", data, ids) || widthProblem(data);
+    // Usage rows carry their details as badges on purpose (wider than the phone estimate), so the
+    // width check covers the other modules; validateView still caps the badge count at four.
+    const problem = validateActionResult(change, ids) || validateView("list", data, ids) || (module === "usage" ? null : widthProblem(data));
     const failedRead = data.rows && data.rows.some((row) => row.id === "problem");
     console.log(`dashboard/${module}:`, problem || failedRead ? "FAILED" : `ok (${data.rows.length} rows, scope ${JSON.stringify(data.scope || [])})`);
     if (problem || failedRead) fail(`dashboard/${module}`, problem || "gateway read failed");

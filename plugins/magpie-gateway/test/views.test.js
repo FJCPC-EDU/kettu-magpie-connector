@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.19.1 dashboard: every declared view is answered by the
+// Contract tests for the 0.19.2 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -291,16 +291,26 @@ test("V-006 the inline dashboard switch opens usage, folded by model without acc
   assert.equal(validateView("list", data, IDS), null);
   assert.deepEqual(data.rows.map((row) => row.id), ["usage-summary", "workbuddy/M4", "workbuddy/K3"]);
   const m4 = data.rows.find((row) => row.id === "workbuddy/M4");
-  assert.equal(m4.subtitle, "workbuddy · 55 次调用");
+  assert.deepEqual(m4.badges, [
+    { text: "$1.90", tone: "success" },
+    { text: "workbuddy · 55 次", tone: "neutral" }
+  ], "a model row keeps its amount and provider/calls as tags, with no small text");
+  assert.equal(m4.subtitle, undefined);
   assert.deepEqual(data.actions, moduleActions("usage"), "the footer holds the module buttons and no pager on one page");
   assert.deepEqual(data.scope, ["第 1/1 页", "1-2 / 2 个模型"]);
   const summary = data.rows.find((row) => row.id === "usage-summary");
   assert.equal(summary.title, "今日用量", "the summary row is titled, not an empty row of tags");
-  assert.equal(summary.subtitle, "568 次调用 · 输入 7M · 输出 679K · 缓存 67M");
+  assert.deepEqual(summary.badges, [
+    { text: "美元 $22.50", tone: "success" },
+    { text: "积分 0", tone: "warning" },
+    { text: "568 次 · Token 75M", tone: "neutral" },
+    { text: "输入 7M · 输出 679K · 缓存 67M · 90%", tone: "info" }
+  ], "the summary keeps every total in tags, with the cache hit share");
+  assert.equal(summary.subtitle, undefined);
   assert.equal(JSON.stringify(data).includes("secret-host"), false);
 });
 
-test("V-006a model rows list provider and limits as short tags, and the capabilities the row cannot hold as the second line", async () => {
+test("V-006a model rows tag provider, context and output separately, and list the capabilities as small text", async () => {
   const { api } = makeViewHarness();
   await api.viewAction("dashboard", "module-models");
   const data = await api.viewData("dashboard");
@@ -309,31 +319,46 @@ test("V-006a model rows list provider and limits as short tags, and the capabili
     { text: "workbuddy", tone: "success" },
     { text: "上下文 1M", tone: "info" },
     { text: "输出 128K", tone: "info" }
-  ], "token counts are shortened so the tags fit beside a model name on a phone");
+  ], "provider, context and output are one tag each, in that order");
   assert.equal(model.badges.length <= 4, true, "Kettu holds at most four tags per row");
-  assert.deepEqual(model.subtitle.split("\n").slice(0, 2), ["group/china", "推理 · 工具 · 图片"],
-    "the first two lines are what a phone shows: the id, then the capabilities");
-  assert.match(model.subtitle, /推理档位 max/);
-  assert.match(model.subtitle, /输入 文本\/图片/);
-  assert.match(model.subtitle, /输出 文本/);
-  assert.match(model.subtitle, /参数 tools\/tool_choice\/reasoning/);
+  assert.deepEqual(model.subtitle.split("\n"), ["group/china", "推理 max · 工具 · 图片"],
+    "the small text is the group/model id, then the capabilities in full");
 });
 
 test("V-006d a model without optional gateway fields keeps only the tags it has", async () => {
-  const { api } = makeViewHarness({ modelData: { data: [{ id: "plain/model", display_name: "Plain", owned_by: "ac" }] } });
+  const { api } = makeViewHarness({ modelData: { data: [
+    { id: "plain/model", display_name: "Plain", owned_by: "ac" },
+    { id: "long/model", display_name: "Long", context_window: 128000, max_input_tokens: 64000, max_output_tokens: 32768, reasoning_levels: ["low", "high"], supported_parameters: ["tools"] }
+  ] } });
   await api.viewAction("dashboard", "module-models");
-  const model = (await api.viewData("dashboard")).rows[0];
+  const rows = (await api.viewData("dashboard")).rows;
+  const model = rows.find((row) => row.id === "plain/model");
   assert.deepEqual(model.badges, [{ text: "ac", tone: "success" }]);
   assert.equal(model.subtitle, "plain/model");
+  const long = rows.find((row) => row.id === "long/model");
+  assert.deepEqual(long.badges, [
+    { text: "上下文 128K", tone: "info" },
+    { text: "输出 32.8K", tone: "info" }
+  ]);
+  assert.deepEqual(long.subtitle.split("\n"), ["long/model", "推理 high · 最大输入 64K"],
+    "the top reasoning level is the capability line; max input joins it when it differs from the context");
 });
 
-test("V-006b usage rows keep only the amount metric tag", async () => {
-  const { api } = makeViewHarness();
+test("V-006b usage model rows route the provider, calls, input and output into tags", async () => {
+  const { api } = makeViewHarness({ usageData: {
+    period: "today", calls: 4, errors: 0, cost: 2.5, credits: 0, input: 4000, output: 600, cache_read: 0,
+    models: [{ name: "m", provider: "provider", calls: 4, errors: 0, cost: 2.5, input: 4000, output: 600, cache_read: 0 }]
+  } });
   await api.viewAction("dashboard", "module-usage");
   const data = await api.viewData("dashboard");
-  const m4 = data.rows.find((row) => row.id === "workbuddy/M4");
-  assert.equal(m4.end, undefined);
-  assert.deepEqual(m4.badges, [{ text: "$1.90", tone: "success" }]);
+  const row = data.rows.find((item) => item.id === "provider/m");
+  assert.equal(row.end, undefined);
+  assert.equal(row.subtitle, undefined);
+  assert.deepEqual(row.badges, [
+    { text: "$2.50", tone: "success" },
+    { text: "provider · 4 次", tone: "neutral" },
+    { text: "输入 4K · 输出 600", tone: "info" }
+  ], "no cache tag without cached tokens");
 });
 
 test("V-006c usage metrics are native rounded tags with actual units", async () => {
@@ -346,17 +371,21 @@ test("V-006c usage metrics are native rounded tags with actual units", async () 
   assert.deepEqual(data.scope, ["第 1/1 页", "1-1 / 1 个模型"], "the totals live in the summary row, so the scope stays one short line");
   const summary = data.rows.find((row) => row.id === "usage-summary");
   assert.deepEqual(summary.badges, [
-    { text: "美元", tone: "success" },
-    { text: "$0.00", tone: "success" },
+    { text: "美元 $0.00", tone: "success" },
     { text: "积分 7", tone: "warning" },
-    { text: "Token 1.5K", tone: "neutral" }
-  ]);
-  assert.equal(summary.subtitle, "1 次调用 · 输入 1K · 输出 200 · 缓存 300");
+    { text: "1 次 · Token 1.5K", tone: "neutral" },
+    { text: "输入 1K · 输出 200 · 缓存 300 · 23%", tone: "info" }
+  ], "the cache share is cache reads over input + cache reads + cache writes");
+  assert.equal(summary.subtitle, undefined);
   assert.deepEqual(summary.actions, [{ id: "toggle-currency", label: "切换到人民币" }]);
   const row = data.rows.find((item) => item.id === "provider/credit-model");
-  assert.deepEqual(row.badges, [{ text: "积分 7", tone: "warning" }], "a model row's only tag is what it cost");
-  assert.deepEqual(row.subtitle.split("\n"), ["provider · 1 次调用 · Token 1.5K", "输入 1K · 输出 200 · 缓存 300"],
-    "the token split is the second line, the last one a phone shows");
+  assert.deepEqual(row.badges, [
+    { text: "积分 7", tone: "warning" },
+    { text: "provider · 1 次", tone: "neutral" },
+    { text: "输入 1K · 输出 200", tone: "info" },
+    { text: "缓存 300 · 23%", tone: "info" }
+  ], "a model row shows its cost, calls, traffic and cache share as tags");
+  assert.equal(row.subtitle, undefined);
   assert.equal(row.end, undefined);
 });
 
@@ -1144,12 +1173,12 @@ test("V-023 the usage summary row toggles costs between USD and CNY", async () =
   const usage = await api.viewData("dashboard");
   const summary = usage.rows.find((row) => row.id === "usage-summary");
   assert.deepEqual(summary.badges, [
-    { text: "美元", tone: "success" },
-    { text: "$22.50", tone: "success" },
+    { text: "美元 $22.50", tone: "success" },
     { text: "积分 0", tone: "warning" },
-    { text: "Token 75M", tone: "neutral" }
+    { text: "568 次 · Token 75M", tone: "neutral" },
+    { text: "输入 7M · 输出 679K · 缓存 67M · 90%", tone: "info" }
   ]);
-  assert.equal(summary.subtitle, "568 次调用 · 输入 7M · 输出 679K · 缓存 67M", "the totals are a line under the tags, not more tags");
+  assert.equal(summary.subtitle, undefined, "the totals are tags, not a line of small text");
   assert.deepEqual(summary.actions, [{ id: "toggle-currency", label: "切换到人民币" }]);
   assert.equal(usage.rows.find((row) => row.id === "workbuddy/M4").badges[0].text, "$1.90");
   assert.equal(validateView("list", usage, IDS), null);
@@ -1157,7 +1186,7 @@ test("V-023 the usage summary row toggles costs between USD and CNY", async () =
   assert.equal(validateActionResult(toggled, IDS), null);
   const cnyUsage = await api.viewData("dashboard");
   const cnySummary = cnyUsage.rows.find((row) => row.id === "usage-summary");
-  assert.deepEqual(cnySummary.badges.slice(0, 2), [{ text: "人民币", tone: "danger" }, { text: "¥162.00", tone: "danger" }]);
+  assert.deepEqual(cnySummary.badges[0], { text: "人民币 ¥162.00", tone: "danger" });
   assert.deepEqual(cnySummary.actions, [{ id: "toggle-currency", label: "切换到美元" }]);
   assert.equal(cnyUsage.rows.find((row) => row.id === "workbuddy/M4").badges[0].text, "¥13.68");
   const cnyStatus = await api.viewData("status");
@@ -1167,7 +1196,7 @@ test("V-023 the usage summary row toggles costs between USD and CNY", async () =
   await fallback.viewAction("dashboard", "module-usage");
   await fallback.viewAction("dashboard", "toggle-currency");
   const fallbackView = await fallback.viewData("dashboard");
-  assert.equal(fallbackView.rows.find((row) => row.id === "usage-summary").badges[1].text, "¥162.00", "a failed rate lookup falls back to 7.2");
+  assert.equal(fallbackView.rows.find((row) => row.id === "usage-summary").badges[0].text, "人民币 ¥162.00", "a failed rate lookup falls back to 7.2");
 });
 
 
@@ -1216,7 +1245,7 @@ test("V-030 the pager comes last in the footer, and a source list keeps its way 
   assert.deepEqual(memory.actions.slice(0, MODULE_BUTTONS.length), moduleActions("memory"));
 });
 
-test("V-031 every row's tags fit a narrow phone, and whatever cannot is written into the row instead of being lost", async () => {
+test("V-031 quota and memory row tags fit a narrow phone, and whatever cannot is written into the row instead of being lost", async () => {
   const { textWidth, phoneRow, PHONE_TEXT_WIDTH } = core;
   const measure = (/** @type {any} */ row) => (row.badges || []).reduce((sum, badge, index) => sum + textWidth(badge.text) + 16 + (index ? 6 : 0), 0);
   const shownTime = (/** @type {any} */ row) => row.end || (row.subtitle || "").split("\n").pop();
@@ -1233,13 +1262,9 @@ test("V-031 every row's tags fit a narrow phone, and whatever cannot is written 
       { name: "monthly premium requests", used: 90, remaining: 10, resetsAt: new Date(now + 12 * 86400000).toISOString() }
     ] }
   ] };
-  const modelData = { data: [
-    { id: "plain/model", display_name: "Plain", owned_by: "a-very-long-provider-name" },
-    { id: "wide/model", display_name: "Wide", owned_by: "another-long-provider-name", context_window: 2000000, max_output_tokens: 128000, reasoning: true, tool_call: true, modalities: { input: ["text", "image"], output: ["text"] } }
-  ] };
   const usageData = { period: "today", calls: 3, errors: 0, cost: 123456.78, credits: 987654.5, input: 123456789, output: 9876543, cache_read: 12345678,
     models: [{ name: "m", provider: "p", calls: 3, cost: 12345.67, input: 123456789, output: 9876543, cache_read: 12345678 }] };
-  const { api } = makeViewHarness({ memoryData, quotaData, modelData, usageData });
+  const { api } = makeViewHarness({ memoryData, quotaData, usageData });
   const check = (/** @type {string} */ label, /** @type {any} */ data) => {
     assert.equal(validateView("list", data, IDS), null, label);
     for (const row of data.rows) {
@@ -1250,7 +1275,7 @@ test("V-031 every row's tags fit a narrow phone, and whatever cannot is written 
   };
   check("quotas", await api.viewData("dashboard"));
   check("quota detail", await api.viewData("quota", { provider: "codex" }));
-  for (const mod of ["usage", "models", "memory"]) {
+  for (const mod of ["models", "memory"]) {
     await api.viewAction("dashboard", `module-${mod}`);
     check(mod, await api.viewData("dashboard"));
   }
@@ -1267,11 +1292,11 @@ test("V-031 every row's tags fit a narrow phone, and whatever cannot is written 
   assert.match(shownTime(memory), /^\d{2}-\d{2} \d{2}:\d{2}$/);
   const two = (await api.viewData("dashboard")).rows.find((row) => row.id === "m_two");
   assert.match(two.end, /^\d{2}-\d{2} \d{2}:\d{2}$/, "a row with two tags keeps its time on the right");
-  // A summary row with a huge amount keeps the amount and moves the token total under it.
+  // A summary row with a huge amount keeps every total as a tag.
   await api.viewAction("dashboard", "module-usage");
   const usage = (await api.viewData("dashboard")).rows.find((row) => row.id === "usage-summary");
-  assert.deepEqual(usage.badges.map((badge) => badge.text), ["美元", "$123456.78", "积分 987,654.5"]);
-  assert.equal(usage.subtitle.split("\n")[0], "Token 146M", "the token total is the subtitle's first line");
+  assert.deepEqual(usage.badges.map((badge) => badge.text), ["美元 $123456.78", "积分 987,654.5", "3 次 · Token 146M", "输入 123M · 输出 10M · 缓存 12M · 9%"]);
+  assert.equal(usage.subtitle, undefined);
   // The trimmer itself, on rows no view builds.
   const plain = { id: "x", title: "X", badges: [{ text: "短" }, { text: "短" }], subtitle: "正文", end: "12-20 10:00", actions: [{ id: "open", label: "查看", open: { view: "dashboard" } }] };
   assert.equal(phoneRow(plain), plain, "a row that fits is returned as it is");
@@ -1290,7 +1315,7 @@ test("V-031 every row's tags fit a narrow phone, and whatever cannot is written 
   assert.equal(full.subtitle.length <= 300, true);
 });
 
-test("V-032 a reset-less single window keeps its text, a cut capability tag carries one ellipsis, and the quota list stays within 200 rows", async () => {
+test("V-032 a reset-less single window keeps its text, capabilities are written in full, and the quota list stays within 200 rows", async () => {
   const many = Array.from({ length: 250 }, (_, i) => ({ provider: `p${i}`, name: `P${i}`, windows: [{ name: "5 hours", used: 69, remaining: 31 }] }));
   const modelData = { data: [{ id: "wide/model", display_name: "Wide", owned_by: "ac", modalities: { input: ["image", "audio", "video", "pdf"], output: ["text", "image"] } }] };
   const { api } = makeViewHarness({ quotaData: { data: many }, modelData });
@@ -1300,7 +1325,6 @@ test("V-032 a reset-less single window keeps its text, a cut capability tag carr
   assert.equal(quotas.rows.find((row) => row.id === "p0").subtitle, "5h 剩余 31%", "a single-window row without a reset time keeps its value as text");
   await api.viewAction("dashboard", "module-models");
   const wide = (await api.viewData("dashboard")).rows.find((row) => row.id === "wide/model");
-  const tag = wide.badges[wide.badges.length - 1].text;
-  assert.equal(tag.includes("……"), false, "a cut capability tag carries one ellipsis");
-  assert.match(tag, /…$/);
+  assert.deepEqual(wide.badges, [{ text: "ac", tone: "success" }]);
+  assert.equal(wide.subtitle.split("\n")[1], "图片 · 音频 · 视频 · PDF · 图片输出", "every capability is written, none cut");
 });

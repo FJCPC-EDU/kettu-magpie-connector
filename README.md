@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.1"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.2"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content"></a>
@@ -60,11 +60,11 @@
 | 模块 | 能看到什么 |
 | --- | --- |
 | **额度** | 按供应商汇总总积分或余额，显示剩余 / 已用百分比和重置倒计时；ChatGPT 等多窗口订阅保留 5h、7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。 |
-| **模型** | 网关当前的模型目录，标注供应商、上下文长度、最大输出，以及推理、工具、图片、音频、视频、PDF 等能力标签。 |
+| **模型** | 网关当前的模型目录；标签依次是供应商、上下文、输出上限三个，下面的小字是分组/模型 id 和完整能力（推理最高档位、工具、图片、音频、视频、PDF 等）。 |
 | **Skill** | 按来源（仓库）收纳 Magpie Library 里的 Skill：先列出每个来源及 Skill 数量（每页 10 个来源）；列表第一行是“查找 Skill”行，点它打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 `SKILL.md` 原文。 |
 | **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 / Bot）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
-| **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
+| **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行都用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），没有副标题小字；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
 
 每个模块列表的底部动作依次是六个模块按钮（额度、用量、模型、Skill、MCP、记忆，当前模块带勾选，点一下直接切换模块）、查找生效时的“清除查找”和多页时的“上一页 / 下一页”。除额度页外，模型、用量、Skill、MCP 与记忆每页 10 条；Skill、Skill 来源、MCP 与记忆的“查找”行固定在列表第一行，不占每页 10 条的名额；Skill 与 MCP 已拆成两个独立模块，不再有资源库按钮和合并列表；Skill 模块先按来源收纳，再点进来源查看该来源的 Skill。
 

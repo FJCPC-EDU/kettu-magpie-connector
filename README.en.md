@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.1"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.2"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content"></a>
@@ -60,11 +60,11 @@ Model selection and injection are handled by Kettu's built-in Magpie provider pr
 | Module | What you see |
 | --- | --- |
 | **Quotas** | Per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh. |
-| **Models** | The gateway's current model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF). |
+| **Models** | The gateway's current model catalogue; the tags are provider, context and max output, and the small text below is the group/model id with the full capabilities (top reasoning level, tools, image, audio, video, PDF). |
 | **Skill** | Skills from Magpie's Library grouped by source: sources come first with their Skill counts (10 sources per page); the first row is **Find Skill**, which opens a form with a text input to find all sources or one source by name, description or source; open a source to list its Skills (10 per page) and read `SKILL.md`. |
 | **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a **Find MCP** row at the top that searches **tool names**, not server names. |
 | **Memory** | The gateway's active memories with the short reason as the title, the detailed text as the small line below, and badges after the title for the Chinese kind (for example 事实), layer (global/project/Bot) and Magpie tags (reserved tags hidden), without Magpie's scope; 10 per page with previous/next paging and a **Find Memory** row at the top. The plugin also works as Kettu's memory backend (see below). |
-| **Usage** | Today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
+| **Usage** | Today's calls, cost, credits and tokens, listed per model; the summary row and model rows show everything as tags (money, credits, calls and tokens, input/output/cache with the cache hit share), with no small text; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
 
 Every module list ends with six module buttons (quotas, usage, models, Skill, MCP, memory; the current one checked) that switch modules directly, a Clear find button while a find is active, and Next/Previous last while there is more than one page. Every module except quotas pages 10 rows at a time; the Find row of Skill, a Skill source, MCP and memory is the first row and is not counted among the ten. Skill and MCP are separate modules now; there is no Library button or combined list, and Skill is grouped by source with a source's Skills on the next level.
 

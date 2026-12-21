@@ -431,6 +431,13 @@ function fmtTokens(value) {
   if (size >= 1e3) return short(value / 1e3, "K");
   return String(Math.round(value));
 }
+/** Share of a model's prompt tokens read from its cache, as a whole percent: cache reads over
+ * uncached input, cache reads and cache writes. Null when there were no prompt tokens.
+ * @param {number} input @param {number} cacheRead @param {number} cacheWrite @returns {number|null} */
+function cachePercent(input, cacheRead, cacheWrite) {
+  const prompt = input + cacheRead + cacheWrite;
+  return prompt > 0 ? Math.round(cacheRead / prompt * 100) : null;
+}
 /** The full reset reading for a subtitle line: next reset timestamp and countdown.
  * @param {unknown} iso @returns {string} */
 function resetDetails(iso) {
@@ -442,38 +449,27 @@ function describeFailure(result) { return cutText(`${str(result && result.code) 
 /** How a gateway modality is named in a model tag.
  * @type {Record<string, string>} */
 const MODALITY_NAMES = { text: "文本", image: "图片", audio: "音频", video: "视频", pdf: "PDF" };
-/** @param {string} item */
-function modalityName(item) { return MODALITY_NAMES[item] || item; }
 /** @param {Result} model @param {string} side */
 function modelModalities(model, side) { return object(model.modalities) && Array.isArray(model.modalities[side]) ? model.modalities[side] : []; }
-/** The short capability tag of a model: what it can do beyond plain text. At most four items, so the
- * tag never grows wider than a phone row.
+/** The reasoning levels a model supports, the most capable last. @param {Result} model @returns {string[]} */
+function reasoningLevels(model) {
+  if (Array.isArray(model.supported_reasoning_levels) && model.supported_reasoning_levels.length) return model.supported_reasoning_levels;
+  return Array.isArray(model.reasoning_levels) ? model.reasoning_levels : [];
+}
+/** What a model can do beyond plain text, one item each: reasoning with its top level, tools and
+ * non-text modalities. This is the row's small text, so nothing is merged or cut.
  * @param {Result} model @returns {string} */
-function modelTags(model) {
+function modelCapabilities(model) {
   const parts = [];
   const capabilities = Array.isArray(model.capabilities) ? model.capabilities : [];
-  if (model.reasoning === true) parts.push("推理");
+  const levels = reasoningLevels(model);
+  if (model.reasoning === true || levels.length) parts.push(levels.length ? `推理 ${levels[levels.length - 1]}` : "推理");
   if (model.tool_call === true || capabilities.includes("tool_use")) parts.push("工具");
   const input = modelModalities(model, "input"), output = modelModalities(model, "output");
   for (const item of input) if (item !== "text" && MODALITY_NAMES[item]) parts.push(MODALITY_NAMES[item]);
   for (const item of output) if (item !== "text" && MODALITY_NAMES[item]) parts.push(MODALITY_NAMES[item] + "输出");
   if (!input.length && capabilities.includes("vision")) parts.push("图片");
-  const unique = [...new Set(parts)];
-  if (unique.length <= 4) return joinTag(unique);
-  return cutText(unique.slice(0, 4).join(" · "), 17) + "…";
-}
-/** The long-form model facts that do not fit in the few tags a row may hold.
- * @param {Result} model @returns {string} */
-function modelFacts(model) {
-  const parts = [];
-  const levels = Array.isArray(model.supported_reasoning_levels) && model.supported_reasoning_levels.length ? model.supported_reasoning_levels : Array.isArray(model.reasoning_levels) ? model.reasoning_levels : [];
-  if (levels.length) parts.push(`推理档位 ${levels.join("/")}`);
-  const input = modelModalities(model, "input"), output = modelModalities(model, "output");
-  if (input.length) parts.push(`输入 ${input.map(modalityName).join("/")}`);
-  if (output.length) parts.push(`输出 ${output.map(modalityName).join("/")}`);
-  if (Array.isArray(model.supported_parameters) && model.supported_parameters.length) parts.push(`参数 ${model.supported_parameters.join("/")}`);
-  if (model.max_input_tokens && model.max_input_tokens !== model.context_window) parts.push(`最大输入 ${fmtInt(model.max_input_tokens)}`);
-  return parts.join(" · ");
+  return [...new Set(parts)].join(" · ");
 }
 /** Tool descriptions are other servers' text: escape Markdown so it stays plain text.
  * @param {string} text @returns {string} */
@@ -510,13 +506,6 @@ function parseMemorySearch(text) {
     text: entry.text,
     why: entry.why
   }));
-}
-/** One tag holds a model's capabilities; fall back to a tighter join when it would not fit.
- * @param {string[]} parts @returns {string} */
-function joinTag(parts) {
-  const spaced = parts.join(" · ");
-  if (spaced.length <= VIEW_LIMITS.badgeText) return spaced;
-  return cutText(parts.join("·"), VIEW_LIMITS.badgeText);
 }
 /** @param {Input} window @returns {number|null} */
 function quotaPercent(window) {
@@ -1392,33 +1381,36 @@ function createPluginApi(options = {}) {
       /** @type {Result[]} */ const badges = [];
       if (model.credits > 0) badges.push({ text: `积分 ${fmtAmount(model.credits)}`, tone: "warning" });
       else if (model.cost > 0) badges.push({ text: fmtMoney(model.cost, rate), tone: currencyTone });
-      const totalTokens = model.input + model.output + model.cacheRead + model.cacheWrite + model.reasoning;
+      badges.push({ text: clip(`${model.provider || "—"} · ${fmtInt(model.calls)} 次`, VIEW_LIMITS.badgeText), tone: "neutral" });
       const traffic = [];
       if (model.input > 0) traffic.push(`输入 ${fmtTokens(model.input)}`);
       if (model.output > 0) traffic.push(`输出 ${fmtTokens(model.output)}`);
+      if (traffic.length) badges.push({ text: clip(traffic.join(" · "), VIEW_LIMITS.badgeText), tone: "info" });
       const cacheTokens = model.cacheRead + model.cacheWrite;
-      if (cacheTokens > 0) traffic.push(`缓存 ${fmtTokens(cacheTokens)}`);
-      const lines = [`${model.provider || "—"} · ${fmtInt(model.calls)} 次调用${totalTokens > 0 ? ` · Token ${fmtTokens(totalTokens)}` : ""}`];
-      if (traffic.length) lines.push(traffic.join(" · "));
-      rows.push(phoneRow({
+      if (cacheTokens > 0) {
+        const percent = cachePercent(model.input, model.cacheRead, model.cacheWrite);
+        badges.push({ text: clip(`缓存 ${fmtTokens(cacheTokens)}${percent === null ? "" : ` · ${percent}%`}`, VIEW_LIMITS.badgeText), tone: "info" });
+      }
+      rows.push({
         id: cutText(`${model.provider || "?"}/${model.name || "?"}`, VIEW_LIMITS.rowId), title: cutText(model.name || model.provider || "?", VIEW_LIMITS.title),
-        subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle) || undefined, mono: true,
-        ...(badges.length ? { badges: badges.slice(0, VIEW_LIMITS.badges) } : {})
-      }));
+        mono: true, badges: badges.slice(0, VIEW_LIMITS.badges)
+      });
     }
     const totalTokens = usage.input + usage.output + usage.cache_read + usage.cache_write + usage.reasoning;
-    const usageSummaryRow = phoneRow({
+    const cacheTokens = usage.cache_read + usage.cache_write;
+    const cacheRate = cachePercent(usage.input, usage.cache_read, usage.cache_write);
+    const flow = `输入 ${fmtTokens(usage.input)} · 输出 ${fmtTokens(usage.output)} · 缓存 ${fmtTokens(cacheTokens)}${cacheRate === null ? "" : ` · ${cacheRate}%`}`;
+    const usageSummaryRow = {
       id: "usage-summary", title: "今日用量",
-      subtitle: cutText(`${fmtInt(usage.calls)} 次调用 · 输入 ${fmtTokens(usage.input)} · 输出 ${fmtTokens(usage.output)} · 缓存 ${fmtTokens(usage.cache_read + usage.cache_write)}`, VIEW_LIMITS.subtitle),
       badges: [
-        { text: cny ? "人民币" : "美元", tone: currencyTone },
-        { text: fmtMoney(usage.cost, rate), tone: currencyTone },
+        { text: clip(`${cny ? "人民币" : "美元"} ${fmtMoney(usage.cost, rate)}`, VIEW_LIMITS.badgeText), tone: currencyTone },
         { text: `积分 ${fmtAmount(usage.credits)}`, tone: "warning" },
-        { text: `Token ${fmtTokens(totalTokens)}`, tone: "neutral" }
+        { text: `${fmtInt(usage.calls)} 次 · Token ${fmtTokens(totalTokens)}`, tone: "neutral" },
+        { text: clip(flow, VIEW_LIMITS.badgeText), tone: "info" }
       ],
       mono: false,
       actions: [{ id: "toggle-currency", label: cny ? "切换到美元" : "切换到人民币" }]
-    });
+    };
     const body = allModels.length ? rows : [noteRow("usage", "今天还没有用量", "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。")];
     const scope = pagedScope(page, `${allModels.length} 个模型`);
     return { rows: uniqueRowIds([usageSummaryRow, ...body]).slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions("usage", page.paging) };
@@ -1631,13 +1623,17 @@ function createPluginApi(options = {}) {
         if (model.owned_by) badges.push({ text: clip(str(model.owned_by), 14), tone: "success" });
         if (model.context_window) badges.push({ text: `上下文 ${fmtTokens(model.context_window)}`, tone: "info" });
         if (model.max_output_tokens) badges.push({ text: `输出 ${fmtTokens(model.max_output_tokens)}`, tone: "info" });
-        const tags = modelTags(model);
-        if (tags) badges.push({ text: tags, tone: "neutral" });
-        const facts = modelFacts(model);
-        /** @type {string[]} */ const lines = [model.id];
-        if (facts) lines.push(facts);
-        // The capability tag is the last one and the first to go; it becomes the subtitle's second line.
-        return phoneRow({ id: cutText(model.id, VIEW_LIMITS.rowId), title: cutText(model.name || model.id, VIEW_LIMITS.title), mono: true, badges: badges.slice(0, VIEW_LIMITS.badges), subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle) }, 1);
+        // The small text is the group/model id, then what the model can do. A narrow phone keeps the
+        // tags in this order (provider, context, output) and writes the ones that do not fit here.
+        /** @type {string[]} */ const details = [];
+        const capabilities = modelCapabilities(model);
+        if (capabilities) details.push(capabilities);
+        if (model.max_input_tokens && model.max_input_tokens !== model.context_window) details.push(`最大输入 ${fmtTokens(model.max_input_tokens)}`);
+        const subtitle = details.length ? `${model.id}\n${details.join(" · ")}` : model.id;
+        return phoneRow({
+          id: cutText(model.id, VIEW_LIMITS.rowId), title: cutText(model.name || model.id, VIEW_LIMITS.title), mono: true,
+          badges, subtitle: cutText(subtitle, VIEW_LIMITS.subtitle)
+        }, 1);
       });
       const scope = pagedScope(page, `${result.models.length} 个模型`);
       return { scope, rows: uniqueRowIds(rows), actions: dashboardActions("models", page.paging) };
