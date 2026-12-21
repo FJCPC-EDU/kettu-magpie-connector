@@ -78,13 +78,15 @@ const VIEW_LIMITS = {
   placeholder: 120, textValue: 2000
 };
 const VIEW_ICONS = ["alert", "bell", "branch", "bug", "calendar", "chart", "check", "clock", "code", "comment", "database", "file", "flag", "folder", "globe", "info", "link", "list", "lock", "mail", "play", "plus", "pull-request", "reload", "rocket", "search", "settings", "sparkles", "star", "tag", "tool", "trash", "user"];
+// iOS draws only the first two list actions and Android's plugin page draws none, so every module
+// starts with a row that unfolds its own controls in place. See moduleRows.
 const MODULES = [
-  { id: "quotas", label: "额度", icon: "chart" },
-  { id: "usage", label: "用量", icon: "clock" },
-  { id: "models", label: "模型", icon: "code" },
-  { id: "skill", label: "Skill", icon: "file" },
-  { id: "mcp", label: "MCP", icon: "tool" },
-  { id: "memory", label: "记忆", icon: "database" }
+  { id: "quotas", label: "额度", icon: "chart", about: "供应商额度、余额与倒计时" },
+  { id: "usage", label: "用量", icon: "clock", about: "今日调用、花费、积分与 Token" },
+  { id: "models", label: "模型", icon: "code", about: "网关模型目录与能力标签" },
+  { id: "skill", label: "Skill", icon: "file", about: "按来源查看 Library Skill" },
+  { id: "mcp", label: "MCP", icon: "tool", about: "MCP 服务、工具与今日调用" },
+  { id: "memory", label: "记忆", icon: "database", about: "Magpie 里的记忆与标签" }
 ];
 // Provider logos are intentionally not replaced by unrelated native glyphs.
 // Magpie exposes its configured artwork, but Kettu's list row icon accepts only VIEW_ICONS.
@@ -214,8 +216,40 @@ function skillNamesFromPrompt(text) {
   }
   return names;
 }
-/** A Skill row in a source's skill list; clicking the row reads the Skill. @param {Input} resource @returns {Result} */
-function skillRow(resource) {
+/** The `open` of an action that goes to a view: its parameters, empty ones left out.
+ * @param {string} view @param {Input} pairs @returns {Result} */
+function openView(view, pairs) {
+  /** @type {Result} */ const params = {};
+  for (const key of Object.keys(pairs)) {
+    const value = str(pairs[key]).trim();
+    if (value) params[key] = cutText(value, VIEW_LIMITS.paramValue);
+  }
+  return Object.keys(params).length ? { view, params } : { view };
+}
+/** The panel view a find form or a detail returns to: the plugin page when it was opened there.
+ * @param {Input} params @returns {string} */
+function panelView(params) { return str(params && params.from) === "status" ? "status" : "dashboard"; }
+/** The fixed first row of a findable list: opens that list's find form with the current keyword.
+ * @param {string} id @param {string} label @param {string} hint @param {string} query @param {Result} open @returns {Result} */
+function findRow(id, label, hint, query, open) {
+  const title = `查找${/^[A-Za-z]/.test(label) ? " " : ""}${label}`;
+  return {
+    id,
+    title: cutText(query ? `${title}：${query}` : title, VIEW_LIMITS.title),
+    subtitle: cutText(query ? "点这一行修改关键词；留空提交即可清除" : hint, VIEW_LIMITS.subtitle),
+    icon: "search",
+    mono: false,
+    actions: [{ id: `${id}-open`, label: "查找", icon: "search", open }]
+  };
+}
+/** A plain row without actions: a note where a list has nothing else to show, or a find that matched nothing.
+ * @param {string} id @param {string} title @param {string} subtitle @param {string} [kind] @returns {Result} */
+function noteRow(id, title, subtitle, kind = "note") {
+  return { id: `${id}-${kind}`, title: cutText(title, VIEW_LIMITS.title), subtitle: cutText(subtitle, VIEW_LIMITS.subtitle), mono: false };
+}
+/** A Skill row in a source's skill list; clicking the row reads the Skill and keeps where it came from.
+ * @param {Input} resource @param {string} source @param {string} query @param {string} from @returns {Result} */
+function skillRow(resource, source, query, from) {
   const description = str(resource.description).trim();
   return {
     id: cutText(`skill:${str(resource.name)}`, VIEW_LIMITS.rowId),
@@ -223,7 +257,7 @@ function skillRow(resource) {
     subtitle: cutText(description || "未提供介绍", VIEW_LIMITS.subtitle),
     mono: false,
     end: resource.version ? cutText(String(resource.version), VIEW_LIMITS.end) : undefined,
-    actions: [{ id: "open", label: "读取", icon: "file", open: { view: "skill", params: { name: str(resource.name) } } }]
+    actions: [{ id: "open", label: "读取", icon: "file", open: openView("skill", { name: resource.name, source, skillQuery: query, from }) }]
   };
 }
 /** @param {string} value */
@@ -289,21 +323,12 @@ function num(value) { return typeof value === "number" && Number.isFinite(value)
 /** @param {string} value @param {number} max */
 function cutText(value, max) { return value.length > max ? value.slice(0, max) : value; }
 /** @param {number} value */
-function pct(value) { return Math.max(0, Math.min(100, Math.round(value))); }
-/** @param {number} value */
 function fmtInt(value) {
   const rounded = Math.round(value);
   const digits = String(Math.abs(rounded));
   let out = "";
   for (let i = 0; i < digits.length; i += 1) { if (i > 0 && (digits.length - i) % 3 === 0) out += ","; out += digits[i]; }
   return (rounded < 0 ? "-" : "") + out;
-}
-/** @param {number} value */
-function fmtCompact(value) {
-  const size = Math.abs(value);
-  if (size >= 1e6) return (value / 1e6).toFixed(size >= 1e7 ? 0 : 1) + "M";
-  if (size >= 1e3) return (value / 1e3).toFixed(size >= 1e5 ? 0 : 1) + "k";
-  return String(Math.round(value));
 }
 /** Local time on the user's computer: Kettu's QuickJS Date uses the host time zone, not UTC.
  * @param {unknown} iso */
@@ -314,22 +339,105 @@ function fmtTime(iso) {
   const pad = (/** @type {number} */ n) => (n < 10 ? "0" : "") + n;
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-/** Non-negative countdown to a reset: hours and minutes, or minutes only.
+/** How long until a reset, as a phrase: 距 31分, 距 5天5小时, or 已到点 once it has passed. A reading
+ * kept from before a reset is still shown, so the passed case is named rather than shown as 0.
  * @param {unknown} iso @returns {string} */
 function resetDistance(iso) {
   if (typeof iso !== "string" || !iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const minutes = Math.max(0, Math.ceil((date.getTime() - Date.now()) / 60000));
-  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
   const rest = minutes % 60;
-  return hours > 0 ? `${hours}小时${rest ? rest + "分" : ""}` : `${minutes}分`;
+  if (days > 0) return `距 ${days}天${hours ? hours + "小时" : ""}`;
+  if (hours > 0) return `距 ${hours}小时${rest ? rest + "分" : ""}`;
+  return minutes > 0 ? `距 ${minutes}分` : "已到点";
+}
+/** Text shortened to a native badge's comfortable width, with an ellipsis when cut.
+ * @param {string} value @param {number} max @returns {string} */
+function clip(value, max) { return value.length > max ? value.slice(0, Math.max(1, max - 1)) + "…" : value; }
+/** Rough width of a label on a phone row, in points: CJK glyphs are about twice a Latin one.
+ * @param {string} value @returns {number} */
+function textWidth(value) {
+  let width = 0;
+  for (const ch of value) {
+    const code = ch.codePointAt(0) || 0;
+    width += code >= 0x2e80 ? 12 : code === 32 ? 3.5 : code >= 65 && code <= 90 ? 8 : code >= 48 && code <= 57 ? 7 : 6.5;
+  }
+  return width;
+}
+/** The text width a phone row leaves for its badges. Measured on a 360pt-wide screen, narrower than
+ * any current iPhone in points (375pt is the narrowest), so it is a safety margin rather than a
+ * pixel limit: a row is 328pt wide, and its 22pt icon, two 12pt gaps and the 8pt spacer leave 274pt
+ * for the text. */
+const PHONE_TEXT_WIDTH = 274;
+/** A finished row trimmed to a phone. iOS lays a row's badges out on one line that cannot scroll,
+ * so a badge past the row's width would push the row's right side off-screen. Nothing is lost: the
+ * trailing badges that do not fit move into the subtitle on line `at` (the first by default, because
+ * a phone shows two subtitle lines), and the right-hand text, when it no longer fits beside the
+ * kept badges, moves to the subtitle's last line. Rows are built to fit, so this only moves what
+ * an unusually long name or tag adds.
+ * @param {Result} row @param {number} [at] @returns {Result} */
+function phoneRow(row, at = 0) {
+  const badges = Array.isArray(row.badges) ? row.badges : [];
+  if (!badges.length) return row;
+  const end = str(row.end);
+  const primary = Array.isArray(row.actions) ? row.actions[0] : null;
+  // A row that opens something pays 26pt more for its chevron; right-hand text costs 12pt beside
+  // it plus its own width.
+  const column = PHONE_TEXT_WIDTH - (primary && primary.open ? 26 : 0);
+  const width = (/** @type {Result} */ badge, /** @type {number} */ gap) => textWidth(str(badge.text)) + 16 + (gap ? 6 : 0);
+  const total = badges.reduce((sum, badge, index) => sum + width(badge, index), 0);
+  const endCost = end ? textWidth(end) + 12 : 0;
+  if (total + endCost <= column) return row;
+  if (total <= column) return { ...row, end: undefined, subtitle: withLine(row.subtitle, -1, [end]) };
+  /** @type {Result[]} */ const kept = [];
+  /** @type {string[]} */ const moved = [];
+  let used = 0;
+  for (const badge of badges) {
+    const need = width(badge, kept.length);
+    if (used + need > column) { moved.push(str(badge.text)); continue; }
+    used += need;
+    kept.push(badge);
+  }
+  let subtitle = withLine(row.subtitle, at, moved);
+  if (end) subtitle = withLine(subtitle, -1, [end]);
+  /** @type {Result} */ const out = { ...row, badges: kept.length ? kept : undefined, subtitle };
+  if (end) delete out.end;
+  return out;
+}
+/** A subtitle with `text` added as its line `at`: the first line when `at` is 0, the last when it
+ * is negative, and after the last line when `at` is past the end. The added line is kept whole;
+ * the end of the subtitle's own text is trimmed so both fit the subtitle limit.
+ * @param {unknown} subtitle @param {number} at @param {string[]} text @returns {string} */
+function withLine(subtitle, at, text) {
+  const added = cutText(text.join(" · "), VIEW_LIMITS.subtitle);
+  const lines = subtitle ? str(subtitle).split("\n") : [];
+  if (!added) return cutText(lines.join("\n"), VIEW_LIMITS.subtitle);
+  const idx = at < 0 ? lines.length : Math.min(at, lines.length);
+  const rest = lines.join("\n").replace(/\n+$/, "");
+  const room = Math.max(0, VIEW_LIMITS.subtitle - added.length - (rest ? 1 : 0));
+  const trimmed = rest.length > room ? rest.slice(0, room).replace(/\n+$/, "") : rest;
+  const kept = trimmed ? trimmed.split("\n") : [];
+  kept.splice(Math.min(idx, kept.length), 0, added);
+  return kept.join("\n");
+}
+/** A token count in a few characters: 1,048,576 → 1M, 128,000 → 128K, 32,768 → 32.8K.
+ * @param {number} value @returns {string} */
+function fmtTokens(value) {
+  if (!Number.isFinite(value)) return "—";
+  const size = Math.abs(value);
+  const short = (/** @type {number} */ scaled, /** @type {string} */ unit) => String(Number(scaled.toFixed(size >= 1e5 ? 0 : 1))) + unit;
+  if (size >= 1e6) return short(value / 1e6, "M");
+  if (size >= 1e3) return short(value / 1e3, "K");
+  return String(Math.round(value));
 }
 /** The full reset reading for a subtitle line: next reset timestamp and countdown.
  * @param {unknown} iso @returns {string} */
 function resetDetails(iso) {
   const distance = resetDistance(iso);
-  return distance ? `重置 ${fmtTime(iso)} · 距 ${distance}` : "";
+  return distance ? `重置 ${fmtTime(iso)} · ${distance}` : "";
 }
 /** @param {Result} result */
 function describeFailure(result) { return cutText(`${str(result && result.code) || "ERROR"}: ${str(result && result.message) || "unknown error"}`, 300); }
@@ -340,7 +448,8 @@ const MODALITY_NAMES = { text: "文本", image: "图片", audio: "音频", video
 function modalityName(item) { return MODALITY_NAMES[item] || item; }
 /** @param {Result} model @param {string} side */
 function modelModalities(model, side) { return object(model.modalities) && Array.isArray(model.modalities[side]) ? model.modalities[side] : []; }
-/** The short capability tag of a model: what it can do beyond plain text.
+/** The short capability tag of a model: what it can do beyond plain text. At most four items, so the
+ * tag never grows wider than a phone row.
  * @param {Result} model @returns {string} */
 function modelTags(model) {
   const parts = [];
@@ -351,9 +460,11 @@ function modelTags(model) {
   for (const item of input) if (item !== "text" && MODALITY_NAMES[item]) parts.push(MODALITY_NAMES[item]);
   for (const item of output) if (item !== "text" && MODALITY_NAMES[item]) parts.push(MODALITY_NAMES[item] + "输出");
   if (!input.length && capabilities.includes("vision")) parts.push("图片");
-  return joinTag([...new Set(parts)]);
+  const unique = [...new Set(parts)];
+  if (unique.length <= 4) return joinTag(unique);
+  return cutText(unique.slice(0, 4).join(" · "), 17) + "…";
 }
-/** The long-form model facts that do not fit in the four tags a row may hold.
+/** The long-form model facts that do not fit in the few tags a row may hold.
  * @param {Result} model @returns {string} */
 function modelFacts(model) {
   const parts = [];
@@ -362,8 +473,8 @@ function modelFacts(model) {
   const input = modelModalities(model, "input"), output = modelModalities(model, "output");
   if (input.length) parts.push(`输入 ${input.map(modalityName).join("/")}`);
   if (output.length) parts.push(`输出 ${output.map(modalityName).join("/")}`);
-  if (model.max_input_tokens && model.max_input_tokens !== model.context_window) parts.push(`最大输入 ${fmtInt(model.max_input_tokens)}`);
   if (Array.isArray(model.supported_parameters) && model.supported_parameters.length) parts.push(`参数 ${model.supported_parameters.join("/")}`);
+  if (model.max_input_tokens && model.max_input_tokens !== model.context_window) parts.push(`最大输入 ${fmtInt(model.max_input_tokens)}`);
   return parts.join(" · ");
 }
 /** Tool descriptions are other servers' text: escape Markdown so it stays plain text.
@@ -989,22 +1100,119 @@ function createPluginApi(options = {}) {
     if (currencyMode === "cny") return `¥${Number(value * (rate || FX_FALLBACK)).toFixed(2)}`;
     return `$${Number(value).toFixed(2)}`;
   }
-  /** @param {string} module @param {{ page?: number, hasNext?: boolean }} [paging] @param {Result[]} [extra] */
-  function dashboardActions(module = activeModule, paging, extra = []) {
-    /** @type {Result[]} */ const actions = MODULES.map(item => ({
-      id: `module-${item.id}`, label: item.label,
-      icon: item.id === module ? "check" : item.icon, primary: false
-    }));
-    // Find buttons sit before the pager so previous/next stay at the end of the footer.
-    actions.push(...extra);
-    if (paging && module !== "quotas") {
-      actions.push({ id: `${module}-prev`, label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 });
-      actions.push({ id: `${module}-next`, label: "下一页", disabled: paging.hasNext !== true });
+  /** The panel's footer: only the pager, and only while there is more than one page, so iOS draws
+   * both of the two list actions it shows at all and Android keeps one short row.
+   * @param {string} module @param {{ page?: number, pages?: number, hasNext?: boolean }} [paging] @returns {Result[]} */
+  function dashboardActions(module, paging) {
+    if (!paging || !(Number(paging.pages) > 1)) return [];
+    return [
+      { id: `${module}-next`, label: "下一页", disabled: paging.hasNext !== true },
+      { id: `${module}-prev`, label: "上一页", disabled: paging.page !== undefined && paging.page <= 0 }
+    ];
+  }
+  // iOS draws only the first two list actions and Android's plugin page draws none, so every module
+  // starts with a row that unfolds its controls in place: the other modules, the pager, the way back
+  // and the find reset. Inside the panel nothing is pushed, so its navigation stack never grows; a
+  // switch made from a Skill source's own list hands the panel back, which pushes that one view.
+  const moduleMenu = { panel: false, group: false };
+  /** The keyword a user cleared in place, per module; a find form's submit forgets it again.
+   * @type {Record<string, string|null>} */
+  const clearedQuery = { skill: null, mcp: null, memory: null, group: null };
+  /** The keyword each module's list last showed, so clearing works even when a host sends the action
+   * without the view's parameters.
+   * @type {Record<string, string>} */
+  const shownQuery = { skill: "", mcp: "", memory: "", group: "" };
+  /** The find keyword a module shows: the one in the view's parameters, unless it was just cleared.
+   * @param {string} key @param {unknown} raw @returns {string} */
+  function findQuery(key, raw) {
+    const query = cutText(str(raw).replace(/\s+/g, " ").trim(), 100);
+    const shown = query && clearedQuery[key] === query ? "" : query;
+    shownQuery[key] = shown;
+    return shown;
+  }
+  /** The first rows of every module: what is showing, and its controls once unfolded.
+   * @param {string} module @param {Input} [params] @param {{ group?: boolean, paging?: { page: number, pages: number }, query?: string }} [state] @returns {Result[]} */
+  function moduleRows(module, params = {}, state = {}) {
+    const item = MODULES.find((entry) => entry.id === module) || MODULES[0];
+    const group = state.group === true;
+    const open = group ? moduleMenu.group : moduleMenu.panel;
+    const source = group ? clip(str(params.source).trim(), 60) : "";
+    const header = {
+      id: "module-switch", icon: open ? "list" : item.icon, mono: false,
+      title: cutText(open ? "选择模块" : group ? source || `${item.label} 来源` : item.label, VIEW_LIMITS.title),
+      subtitle: cutText(open ? (group ? "点一个模块直接切换，或返回来源列表" : "点一个模块查看；再点这一行收起")
+        : group ? `${item.label} 来源 · 点此切换模块或返回来源列表`
+        : `${item.about} · 点此切换模块`, VIEW_LIMITS.subtitle),
+      actions: [{ id: "toggle-modules", label: open ? "收起" : "切换模块", icon: "list" }]
+    };
+    if (!open) return [header];
+    /** @type {Result[]} */ const rows = [header];
+    if (group) rows.push({
+      id: "group-back", title: "返回来源列表", icon: "list", mono: false,
+      actions: [{ id: "back", label: "返回", icon: "list", open: openView(panelView(params), { skillQuery: state.query, from: params.from }) }]
+    });
+    for (const entry of MODULES) {
+      const current = entry.id === item.id;
+      rows.push({
+        id: `module-${entry.id}`, title: entry.label,
+        subtitle: cutText(current ? `当前 · ${entry.about}` : entry.about, VIEW_LIMITS.subtitle),
+        icon: current ? "check" : entry.icon, mono: false,
+        actions: [{ id: `module-${entry.id}`, label: "切换" }]
+      });
     }
-    return actions;
+    const paging = state.paging;
+    if (paging && paging.pages > 1) {
+      const pager = group ? "skill-group" : module;
+      const where = `第 ${paging.page + 1}/${paging.pages} 页`;
+      rows.push({
+        id: "menu-prev", title: "上一页", subtitle: where, icon: "list", mono: false,
+        actions: [{ id: `${pager}-prev`, label: "上一页", disabled: paging.page <= 0 }]
+      });
+      rows.push({
+        id: "menu-next", title: "下一页", subtitle: where, icon: "list", mono: false,
+        actions: [{ id: `${pager}-next`, label: "下一页", disabled: paging.page >= paging.pages - 1 }]
+      });
+    }
+    if (state.query) rows.push({
+      id: "menu-clear", title: "清除查找", subtitle: cutText(`当前查找：${clip(state.query, 30)}`, VIEW_LIMITS.subtitle),
+      icon: "search", mono: false,
+      actions: [{ id: `${module}-filter-clear`, label: "清除" }]
+    });
+    return rows;
+  }
+  /** A failed reading: the module row stays, so another module can still be opened.
+   * @param {Result} result @param {string} module @param {Input} [params] @param {{ group?: boolean, query?: string }} [state] @returns {Result} */
+  function problemView(result, module, params = {}, state = {}) {
+    return { rows: [...moduleRows(module, params, state), problemRow(result)], actions: [] };
+  }
+  /** A secondary view opened without the parameters it needs. Only a host that lists every declared
+   * view does that (the Android plugin page), so it gets a way in instead of a read failure.
+   * @param {"list"|"detail"} kind @param {string} title @param {string} way @param {Result[]} back @returns {Result} */
+  function guideView(kind, title, way, back) {
+    if (kind === "detail") return { title, fields: [{ label: "打开方式", value: cutText(way, VIEW_LIMITS.fieldValue) }], actions: back };
+    return { rows: [noteRow("guide", title, way)], actions: back };
+  }
+  /** A paged module's scope bar: where the page is and how much of the list it holds. Two short parts,
+   * because a phone draws this on one line beside the refresh button. The keyword is shown by the
+   * find row itself, and each row shows its own count, so neither takes room here.
+   * @param {{ pageText: string, range: string }} page @param {string} count @returns {string[]} */
+  function pagedScope(page, count) {
+    return [page.pageText, `${page.range} / ${count}`].map((part) => cutText(part, VIEW_LIMITS.scopePart));
+  }
+  /** A list whose row ids repeat fails the view check, so a later duplicate gets its own id.
+   * @param {Result[]} rows @returns {Result[]} */
+  function uniqueRowIds(rows) {
+    const seen = new Set();
+    for (const row of rows) {
+      let id = row.id;
+      for (let n = 2; seen.has(id); n += 1) { const suffix = `~${n}`; id = cutText(row.id, VIEW_LIMITS.rowId - suffix.length) + suffix; }
+      row.id = id;
+      seen.add(id);
+    }
+    return rows;
   }
   /** Clamp the module's page against its item count and return the slice bounds.
-   * @param {string} module @param {number} total @returns {{ page: number, pages: number, start: number, end: number, range: string, pageText: string, paging: { page: number, hasNext: boolean } }} */
+   * @param {string} module @param {number} total @returns {{ page: number, pages: number, start: number, end: number, range: string, pageText: string, paging: { page: number, pages: number, hasNext: boolean } }} */
   function pageInfo(module, total) {
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const page = Math.max(0, Math.min(pages - 1, modulePages.get(module) || 0));
@@ -1015,7 +1223,7 @@ function createPluginApi(options = {}) {
       page, pages, start, end,
       range: total ? `${start + 1}-${end}` : "0",
       pageText: `第 ${page + 1}/${pages} 页`,
-      paging: { page, hasNext: page < pages - 1 }
+      paging: { page, pages, hasNext: page < pages - 1 }
     };
   }
   /** @param {QuotaGroup} group */
@@ -1030,26 +1238,26 @@ function createPluginApi(options = {}) {
       const amount = quotaDisplayMode === "used" ? summary.amount : summary.remainingAmount;
       return `${display} ${fmtAmount(amount)} / ${summary.label} ${fmtAmount(summary.limit)}`;
     }
-    if (summary.kind === "ratio") return `最紧窗口 ${summary.name || "额度"} · ${display} ${fmtAmount(summary[quotaDisplayMode])}%`;
-    if (summary.kind === "windows") return `${summary.windows.length} 个独立窗口`;
+    if (summary.kind === "ratio") return `${shortWindowName(summary.name || "额度")} ${display} ${fmtAmount(summary[quotaDisplayMode])}%`;
     if (summary.kind === "incompatible") return "额度单位或窗口不同，无法合并";
     return "暂无可用读数";
   }
-  /** Keep quota values readable without a fixed-width text meter.
+  /** Two short lines at most: one reset line per window, or the total and the partial note.
    * @param {QuotaGroup} group */
   function quotaSubtitle(group) {
     const summary = group.summary;
     /** @type {string[]} */ const lines = [];
     if (summary.kind === "windows") {
-      lines.push(...summary.windows.map((/** @type {Input} */ window) => {
-        const display = quotaDisplayMode === "used" ? "已用" : "剩余";
+      for (const window of summary.windows) {
         const reset = resetDetails(window.resetsAt);
-        return `${shortWindowName(window.name)} ${display} ${fmtAmount(window[quotaDisplayMode])}%${reset ? ` · ${reset}` : ""}`;
-      }));
+        if (reset) lines.push(`${shortWindowName(window.name)} ${reset}`);
+        else lines.push(`${shortWindowName(window.name)} ${quotaDisplayMode === "used" ? "已用" : "剩余"} ${fmtAmount(window[quotaDisplayMode])}%`);
+      }
     } else if (summary.kind === "ratio") {
       const reset = resetDetails(summary.resetsAt);
-      lines.push(`${totalLabel(summary)}${reset ? ` · ${reset}` : ""}`);
-    } else if (summary.kind === "count" || (summary.kind !== "unknown" || !group.balance)) {
+      if (reset) lines.push(`${shortWindowName(summary.name || "额度")} ${reset}`);
+      else lines.push(totalLabel(summary));
+    } else if (summary.kind !== "unknown" || !group.balance) {
       lines.push(totalLabel(summary));
     }
     const known = summary.known || group.wallets;
@@ -1065,14 +1273,12 @@ function createPluginApi(options = {}) {
   function shortWindowName(name) {
     return str(name).replace(/\b(\d+)\s*hours?\b/i, "$1h").replace(/\b(\d+)\s*days?\b/i, "$1d");
   }
-  /** The mode is already on the fixed top row; a window tag keeps only its value and countdown
-   * so the provider name still fits beside two tags.
+  /** A window tag is only its name and percent: a phone row holds two beside a provider name, and the
+   * reset time and countdown are the subtitle's own line.
    * @param {Input} window */
   function windowBadge(window) {
-    const remaining = window.remaining;
-    const used = 100 - remaining;
-    const distance = resetDistance(window.resetsAt);
-    const text = `${shortWindowName(window.name)} ${fmtAmount(quotaDisplayMode === "used" ? used : remaining)}%${distance ? ` · ${distance}后重置` : ""}`;
+    const used = 100 - window.remaining;
+    const text = `${shortWindowName(window.name)} ${fmtAmount(quotaDisplayMode === "used" ? used : window.remaining)}%`;
     return { text: cutText(text, VIEW_LIMITS.badgeText), tone: toneFor(used) };
   }
   /** Colored rounded native tags shown beside the provider title.
@@ -1087,23 +1293,22 @@ function createPluginApi(options = {}) {
       if (remaining !== null) {
         const used = 100 - remaining;
         const label = quotaDisplayMode === "used" ? `已用 ${fmtAmount(used)}%` : `剩余 ${fmtAmount(remaining)}%`;
-        const reset = group.summary.kind === "ratio" ? resetDistance(group.summary.resetsAt) : "";
-        badges.push({ text: cutText(`${label}${reset ? ` · ${reset}后重置` : ""}`, VIEW_LIMITS.badgeText), tone: toneFor(used) });
+        badges.push({ text: cutText(label, VIEW_LIMITS.badgeText), tone: toneFor(used) });
       } else if (group.balance && group.summary.kind === "unknown") {
-        badges.push({ text: group.balance, tone: "success" });
+        badges.push({ text: cutText(group.balance, VIEW_LIMITS.badgeText), tone: "success" });
       }
     }
     if (group.entries.some((entry) => entry.readError)) badges.push({ text: "含缓存读数", tone: "warning" });
     return badges.slice(0, VIEW_LIMITS.badges);
   }
-  /** Quota rows no longer consume the native right-side text column.
-   * @param {QuotaGroup} _group */
-  function quotaEnd(_group) { return undefined; }
-  /** @param {QuotaGroup[]} groups */
+  /** Short enough for the one-line scope bar a phone shows above the list.
+   * @param {QuotaGroup[]} groups */
   function quotaScope(groups) {
     const withData = groups.filter((group) => group.main || group.balance).length;
     const problems = groups.reduce((sum, group) => sum + group.errors, 0);
-    return [cutText(`${groups.length} 个供应商`, VIEW_LIMITS.scopePart), cutText(`${withData} 个有额度`, VIEW_LIMITS.scopePart), cutText(`${problems} 个账号异常`, VIEW_LIMITS.scopePart)].slice(0, VIEW_LIMITS.scope);
+    /** @type {string[]} */ const parts = [`${withData}/${groups.length} 个有额度`];
+    if (problems) parts.push(`${problems} 个账号异常`);
+    return parts.map((part) => cutText(part, VIEW_LIMITS.scopePart));
   }
   /** @param {Result} result */
   function problemRow(result) {
@@ -1141,17 +1346,18 @@ function createPluginApi(options = {}) {
         const shown = quotaDisplayMode === "used" ? window.used : window.remaining;
         const reset = resetDetails(window.resetsAt);
         badges.push({ text: cutText(`${shortWindowName(window.name)} ${display} ${fmtAmount(shown)}%`, VIEW_LIMITS.badgeText), tone: toneFor(window.used) });
-        lines.push(`${shortWindowName(window.name)}：${display} ${fmtAmount(shown)}%${reset ? ` · ${reset}` : ""}`);
+        lines.push(reset ? `${shortWindowName(window.name)} ${reset}` : `${shortWindowName(window.name)} ${display} ${fmtAmount(shown)}%`);
       }
       if (!entry.error && !entry.balance && !windows.length) lines.push("总积分未知");
     }
-    return { id: cutText(`account-${index}-${name}`, VIEW_LIMITS.rowId), title: name, badges: badges.slice(0, VIEW_LIMITS.badges), subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle), mono: false };
+    return phoneRow({ id: cutText(`account-${index}-${name}`, VIEW_LIMITS.rowId), title: name, badges: badges.slice(0, VIEW_LIMITS.badges), subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle) || undefined, mono: false });
   }
   /** Per account list: the name is the row title, tags sit beside it, values sit below it.
    * @param {Input} params @returns {Promise<Result>} */
   async function quotaDetail(params) {
     const provider = str(params.provider);
-    const back = [{ id: "back", label: "返回额度", icon: "list", open: { view: "dashboard" } }];
+    const back = [{ id: "back", label: "返回额度", icon: "list", open: openView(panelView(params), { from: params.from }) }];
+    if (!provider) return guideView("list", "账号总积分", "在 Magpie 面板的额度模块点一个供应商，查看它每个账号的额度。", back);
     const result = await readQuotas({ fresh: true });
     if (result.code) return { rows: [{ id: "problem", title: "读取失败", subtitle: describeFailure(result), badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }] }], actions: back };
     const group = groupQuotas(result.entries).find((item) => item.provider === provider);
@@ -1159,13 +1365,14 @@ function createPluginApi(options = {}) {
     const rows = group.entries.slice(0, VIEW_LIMITS.rows).map(quotaAccountRow);
     const scope = [cutText(group.name, VIEW_LIMITS.scopePart), cutText(`${group.entries.length} 个账号`, VIEW_LIMITS.scopePart)];
     if (group.entries.length > rows.length) scope.push(cutText(`仅显示前 ${rows.length} 个`, VIEW_LIMITS.scopePart));
-    return { scope, rows, actions: back };
+    return { scope, rows: uniqueRowIds(rows), actions: back };
   }
   /** @param {Input} params @returns {Promise<Result>} */
   async function resourceDetail(params) {
     const type = str(params.type);
     const name = str(params.name);
-    const back = [{ id: "back", label: type === "mcp" ? "返回 MCP" : "返回 Skill", icon: "list", open: { view: "dashboard" } }];
+    if (!type || !name) return guideView("detail", "资源详情", "在 Magpie 面板的 MCP 模块点一个服务，查看它的介绍与工具。", [{ id: "back", label: "返回面板", icon: "list", open: openView(panelView(params), { from: params.from }) }]);
+    const back = [{ id: "back", label: type === "mcp" ? "返回 MCP" : "返回 Skill", icon: "list", open: openView(panelView(params), type === "mcp" ? { mcpQuery: params.mcpQuery, from: params.from } : { skillQuery: params.skillQuery, from: params.from }) }];
     const result = await listResources();
     if (result.code) return { title: "读取失败", badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
     const resource = result.resources.find((/** @type {Input} */ item) => str(item.type) === type && str(item.name) === name);
@@ -1199,7 +1406,8 @@ function createPluginApi(options = {}) {
   /** @param {Input} params @returns {Promise<Result>} */
   async function memoryDetail(params) {
     const id = str(params.id);
-    const back = [{ id: "back", label: "返回记忆", icon: "list", open: { view: "dashboard" } }];
+    const back = [{ id: "back", label: "返回记忆", icon: "list", open: openView(panelView(params), { memoryQuery: params.memoryQuery, from: params.from }) }];
+    if (!id) return guideView("detail", "记忆详情", "在 Magpie 面板的记忆模块点一条记忆，查看它的完整正文。", back);
     const result = await recentMemory({ limit: 100 });
     if (result.code) return { title: "读取失败", badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
     const entry = result.entries.find((/** @type {Input} */ item) => str(item.id) === id);
@@ -1215,9 +1423,9 @@ function createPluginApi(options = {}) {
     return { title: "记忆详情", subtitle: cutText(str(entry.text), VIEW_LIMITS.subtitle), fields, body: cutText(str(entry.text), VIEW_LIMITS.body), actions: back };
   }
   /** @param {Input} params @returns {Promise<Result>} */
-  async function usageView(params) {
+  async function usageView(params = {}) {
     const result = await getUsage({ fresh: true });
-    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+    if (result.code) return problemView(result, "usage", params);
     const usage = result.usage;
     const rate = currencyMode === "cny" ? await cnyRate() : FX_FALLBACK;
     const cny = currencyMode === "cny";
@@ -1232,63 +1440,67 @@ function createPluginApi(options = {}) {
       if (model.credits > 0) badges.push({ text: `积分 ${fmtAmount(model.credits)}`, tone: "warning" });
       else if (model.cost > 0) badges.push({ text: fmtMoney(model.cost, rate), tone: currencyTone });
       const totalTokens = model.input + model.output + model.cacheRead + model.cacheWrite + model.reasoning;
-      if (totalTokens > 0) badges.push({ text: `Token 总数 ${fmtCompact(totalTokens)}`, tone: "neutral" });
       const traffic = [];
-      if (model.input > 0) traffic.push(`输入 ${fmtCompact(model.input)}`);
-      if (model.output > 0) traffic.push(`输出 ${fmtCompact(model.output)}`);
+      if (model.input > 0) traffic.push(`输入 ${fmtTokens(model.input)}`);
+      if (model.output > 0) traffic.push(`输出 ${fmtTokens(model.output)}`);
       const cacheTokens = model.cacheRead + model.cacheWrite;
-      if (cacheTokens > 0) traffic.push(`缓存 ${fmtCompact(cacheTokens)}`);
-      if (traffic.length) badges.push({ text: cutText(traffic.join(" · "), VIEW_LIMITS.badgeText), tone: "info" });
-      rows.push({
+      if (cacheTokens > 0) traffic.push(`缓存 ${fmtTokens(cacheTokens)}`);
+      const lines = [`${model.provider || "—"} · ${fmtInt(model.calls)} 次调用${totalTokens > 0 ? ` · Token ${fmtTokens(totalTokens)}` : ""}`];
+      if (traffic.length) lines.push(traffic.join(" · "));
+      rows.push(phoneRow({
         id: cutText(`${model.provider || "?"}/${model.name || "?"}`, VIEW_LIMITS.rowId), title: cutText(model.name || model.provider || "?", VIEW_LIMITS.title),
-        subtitle: cutText(`${model.provider || "—"} · ${fmtInt(model.calls)} 次调用`, VIEW_LIMITS.subtitle),
-        mono: true, badges: badges.slice(0, VIEW_LIMITS.badges)
-      });
+        subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle) || undefined, mono: true,
+        ...(badges.length ? { badges: badges.slice(0, VIEW_LIMITS.badges) } : {})
+      }));
     }
     const totalTokens = usage.input + usage.output + usage.cache_read + usage.cache_write + usage.reasoning;
-    const usageSummaryRow = {
-      id: "usage-summary", title: "\u200b",
+    const usageSummaryRow = phoneRow({
+      id: "usage-summary", title: "今日用量",
+      subtitle: cutText(`${fmtInt(usage.calls)} 次调用 · 输入 ${fmtTokens(usage.input)} · 输出 ${fmtTokens(usage.output)} · 缓存 ${fmtTokens(usage.cache_read + usage.cache_write)}`, VIEW_LIMITS.subtitle),
       badges: [
         { text: cny ? "人民币" : "美元", tone: currencyTone },
         { text: fmtMoney(usage.cost, rate), tone: currencyTone },
         { text: `积分 ${fmtAmount(usage.credits)}`, tone: "warning" },
-        { text: `Token 总数 ${fmtCompact(totalTokens)}`, tone: "neutral" }
+        { text: `Token ${fmtTokens(totalTokens)}`, tone: "neutral" }
       ],
+      mono: false,
       actions: [{ id: "toggle-currency", label: cny ? "切换到美元" : "切换到人民币" }]
-    };
-    const scope = [cutText(`今日 · ${fmtInt(usage.calls)} 次调用`, VIEW_LIMITS.scopePart), cutText(fmtMoney(usage.cost, rate), VIEW_LIMITS.scopePart), cutText(`${fmtCompact(usage.input)} 输入 / ${fmtCompact(usage.output)} 输出 / ${fmtCompact(usage.cache_read + usage.cache_write)} 缓存`, VIEW_LIMITS.scopePart), cutText(`${page.range} / ${allModels.length} 个模型 · ${page.pageText}`, VIEW_LIMITS.scopePart)];
-    return {
-      rows: [usageSummaryRow, ...rows].slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions("usage", page.paging),
-      empty: { title: "今天还没有用量", description: "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。" }
-    };
+    });
+    const head = moduleRows("usage", params, { paging: page });
+    const body = allModels.length ? rows : [noteRow("usage", "今天还没有用量", "通过网关调用模型后，这里会按模型列出调用次数、错误数和花费。")];
+    const scope = pagedScope(page, `${allModels.length} 个模型`);
+    return { rows: uniqueRowIds([...head, usageSummaryRow, ...body]).slice(0, VIEW_LIMITS.rows), scope, actions: dashboardActions("usage", page.paging) };
   }
   /** The quota module: the first-row display-mode toggle, then one row per provider.
-   * @param {Result} result @returns {Result} */
-  function quotaModuleView(result) {
-    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+   * @param {Result} result @param {string} [from] @returns {Result} */
+  function quotaModuleView(result, from = "") {
+    const params = { from };
+    const head = moduleRows("quotas", params);
+    if (result.code) return problemView(result, "quotas", params);
     const groups = groupQuotas(result.entries);
-    if (!groups.length) return { rows: [], scope: ["额度", "没有额度数据"], actions: dashboardActions(), empty: { title: "没有额度数据", description: "网关没有返回任何供应商额度。" } };
+    if (!groups.length) return { rows: [...head, noteRow("quota", "没有额度数据", "网关没有返回任何供应商额度。")], scope: ["没有额度数据"], actions: [] };
     const selectedMode = quotaDisplayMode === "used" ? "已用" : "剩余";
     const nextMode = quotaDisplayMode === "used" ? "剩余" : "已用";
     const modeRow = {
-      id: "quota-mode", title: "​",
+      id: "quota-mode", title: "\u200b",
       badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "danger" : "success" }],
       actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }]
     };
-    const providerRows = groups.slice(0, VIEW_LIMITS.rows - 1).map((group) => ({
-      id: cutText(group.provider, VIEW_LIMITS.rowId), title: quotaTitle(group), subtitle: quotaSubtitle(group), mono: true,
-      badges: quotaBadges(group), end: quotaEnd(group),
-      actions: [{ id: "open", label: "账号总积分", icon: "info", open: { view: "quota", params: { provider: group.provider } } }]
+    const providerRows = groups.slice(0, VIEW_LIMITS.rows - head.length - 1).map((group) => phoneRow({
+      id: cutText(group.provider, VIEW_LIMITS.rowId), title: quotaTitle(group), mono: true,
+      badges: quotaBadges(group), subtitle: quotaSubtitle(group),
+      actions: [{ id: "open", label: "账号总积分", icon: "info", open: openView("quota", { provider: group.provider, from }) }]
     }));
-    return { scope: quotaScope(groups), rows: [modeRow, ...providerRows], actions: dashboardActions() };
+    return { scope: quotaScope(groups), rows: uniqueRowIds([...head, modeRow, ...providerRows]), actions: [] };
   }
-  /** The MCP module: ten servers per page with their tool counts and today's calls.
-   * A text find (from the mcp-search form) keeps matching MCP servers.
+  /** The MCP module: the find row, then ten servers per page with their tool counts and today's calls.
+   * A text find (from the mcp-search form) keeps the servers that provide a matching tool.
    * @param {Input} params @returns {Promise<Result>} */
   async function mcpModuleView(params = {}) {
-    const query = cutText(str(params.mcpQuery).replace(/\s+/g, " ").trim(), 100);
+    const query = findQuery("mcp", params.mcpQuery);
+    const from = str(params.from);
     const result = await listResources();
-    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+    if (result.code) return problemView(result, "mcp", params, { query });
     const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
     /** @type {Map<string, string[]>} */ const matchedTools = new Map();
     if (query) {
@@ -1303,55 +1515,50 @@ function createPluginApi(options = {}) {
     // The MCP module lists servers, but Find matches tool names only, never a server's name or description.
     const resources = query ? allResources.filter((/** @type {Result} */ resource) => matchedTools.has(str(resource.name))) : allResources;
     const page = pageInfo("mcp", resources.length);
+    const head = moduleRows("mcp", params, { paging: page, query });
+    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [...head, noteRow("mcp", "没有 MCP", "Magpie MCP Hub 里还没有 MCP 服务。")], actions: [] };
     const pageResources = resources.slice(page.start, page.end);
     const calls = await mcpCallCounts(pageResources.map((/** @type {Result} */ resource) => str(resource.name)));
     /** @type {Record<string, number|null>} */ const todayCalls = calls.code ? {} : calls.counts;
-    const rows = pageResources.map((/** @type {Result} */ resource) => {
+    const serverRows = pageResources.map((/** @type {Result} */ resource) => {
       /** @type {Result[]} */ const badges = [];
-      if (resource.transport) badges.push({ text: str(resource.transport).toUpperCase(), tone: "success" });
+      if (resource.transport) badges.push({ text: clip(str(resource.transport).toUpperCase(), 12), tone: "success" });
       if (typeof todayCalls[resource.name] === "number") badges.push({ text: `今日调用 ${fmtInt(todayCalls[resource.name] || 0)}`, tone: "neutral" });
+      const meta = [];
+      if (typeof resource.toolCount === "number") meta.push(`工具：${resource.toolCount} 个`);
+      if (resource.address) meta.push(`地址：${clip(str(resource.address), 24)}`);
+      else if (resource.command) meta.push(`命令：${clip(str(resource.command), 24)}`);
       const lines = [];
       if (query) {
         const names = matchedTools.get(str(resource.name)) || [];
-        if (names.length) lines.push(`匹配工具：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个` : ""}`);
+        if (names.length) lines.push(clip(`匹配工具：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等 ${names.length} 个` : ""}`, 56));
       }
+      if (meta.length) lines.push(meta.join(" · "));
       if (resource.description) lines.push(str(resource.description));
-      if (typeof resource.toolCount === "number") lines.push(`工具：${resource.toolCount} 个`);
-      if (resource.address) lines.push(`地址：${resource.address}`);
-      else if (resource.command) lines.push(`命令：${resource.command}`);
       if (!lines.length) lines.push("未提供 MCP 介绍");
-      return {
+      return phoneRow({
         id: cutText(`mcp:${resource.name}`, VIEW_LIMITS.rowId), title: cutText(resource.name, VIEW_LIMITS.title),
         subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle), mono: false,
         ...(badges.length ? { badges: badges.slice(0, VIEW_LIMITS.badges) } : {}),
         end: resource.version ? cutText(String(resource.version), VIEW_LIMITS.end) : undefined,
-        actions: [{ id: "open", label: "查看介绍", icon: "info", open: { view: "resource-detail", params: { type: "mcp", name: resource.name } } }]
-      };
+        actions: [{ id: "open", label: "查看介绍", icon: "info", open: openView("resource-detail", { type: "mcp", name: resource.name, mcpQuery: query, from }) }]
+      });
     });
-    /** @type {Result[]} */ const filterActions = [{
-      id: "mcp-filter", label: "查找 MCP", icon: "search",
-      open: query ? { view: "mcp-search", params: { mcpQuery: query } } : { view: "mcp-search" }
-    }];
-    if (query) filterActions.push({ id: "mcp-filter-clear", label: "清除查找" });
-    const scope = ["MCP", cutText(`${page.range} / ${resources.length} 个 MCP`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
-    if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
-    return {
-      scope,
-      rows, actions: dashboardActions("mcp", page.paging, filterActions),
-      empty: allResources.length === 0
-        ? { title: "没有 MCP", description: "Magpie MCP Hub 里还没有 MCP 服务。" }
-        : query && resources.length === 0
-          ? { title: "没有匹配的 MCP", description: cutText(`没有工具名包含“${query}”的 MCP 服务。`, VIEW_LIMITS.emptyDescription) }
-          : undefined
-    };
+    const find = findRow("mcp-find", "MCP", "按工具名查找提供该工具的 MCP 服务", query, openView("mcp-search", { mcpQuery: query, from }));
+    const rows = resources.length
+      ? [find, ...serverRows]
+      : [find, noteRow("mcp", "没有匹配的 MCP", `没有工具名包含“${query}”的 MCP 服务；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
+    const scope = pagedScope(page, `${resources.length} 个 MCP`);
+    return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("mcp", page.paging) };
   }
-  /** The Skill module: sources (repositories) first, ten per page; a source opens its skills.
-   * A text filter (from the skill-search form) keeps matching sources and skills.
+  /** The Skill module: the find row, then ten sources per page; a source opens its skills.
+   * A text find (from the skill-search form) keeps matching sources and skills.
    * @param {Input} params @returns {Promise<Result>} */
   async function skillModuleView(params = {}) {
-    const query = cutText(str(params.skillQuery).replace(/\s+/g, " ").trim(), 100);
+    const query = findQuery("skill", params.skillQuery);
+    const from = str(params.from);
     const result = await listResources();
-    if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+    if (result.code) return problemView(result, "skill", params, { query });
     const allSkills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill");
     const skills = allSkills.filter((/** @type {Result} */ skill) => skillMatches(skill, query));
     /** @type {Map<string, Result[]>} */ const grouped = new Map();
@@ -1362,38 +1569,27 @@ function createPluginApi(options = {}) {
     }
     const sources = [...grouped.keys()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
     const page = pageInfo("skill", sources.length);
-    const rows = sources.slice(page.start, page.end).map((source) => ({
+    const head = moduleRows("skill", params, { paging: page, query });
+    if (allSkills.length === 0) return { scope: ["没有 Skill"], rows: [...head, noteRow("skill", "没有 Skill", "Magpie Library 里还没有 Skill。")], actions: [] };
+    const sourceRows = sources.slice(page.start, page.end).map((source) => ({
       id: skillSourceRowId(source),
       title: cutText(source, VIEW_LIMITS.title),
       subtitle: cutText(`${(grouped.get(source) || []).length} 个 Skill`, VIEW_LIMITS.subtitle),
       mono: false,
-      actions: [{ id: "open", label: "查看 Skill", icon: "list", open: { view: "skill-group", params: query ? { source, skillQuery: query } : { source } } }]
+      actions: [{ id: "open", label: "查看 Skill", icon: "list", open: openView("skill-group", { source, skillQuery: query, from }) }]
     }));
-    /** @type {Result[]} */ const filterActions = [{
-      id: "skill-filter", label: "查找 Skill", icon: "search",
-      open: query ? { view: "skill-search", params: { skillQuery: query } } : { view: "skill-search" }
-    }];
-    if (query) filterActions.push({ id: "skill-filter-clear", label: "清除查找" });
-    const scope = ["Skill", cutText(`${page.range} / ${sources.length} 个来源 · ${skills.length} 个 Skill`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
-    if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
-    return {
-      scope,
-      rows, actions: dashboardActions("skill", page.paging, filterActions),
-      empty: allSkills.length === 0
-        ? { title: "没有 Skill", description: "Magpie Library 里还没有 Skill。" }
-        : query && skills.length === 0
-          ? { title: "没有匹配的 Skill", description: cutText(`没有名称、介绍或来源包含“${query}”的 Skill。`, VIEW_LIMITS.emptyDescription) }
-          : undefined
-    };
+    const scope = pagedScope(page, `${sources.length} 个来源`);
+    const find = findRow("skill-find", "Skill", "按名称、介绍或来源查找", query, openView("skill-search", { skillQuery: query, from }));
+    const rows = skills.length
+      ? [find, ...sourceRows]
+      : [find, noteRow("skill", "没有匹配的 Skill", `没有名称、介绍或来源包含“${query}”的 Skill；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
+    return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("skill", page.paging) };
   }
-  /** The Skill filter form: a text input whose submit returns to the filtered list.
+  /** The Skill find form: a text input whose submit returns to the list it was opened from.
    * @param {Input} params @returns {Result} */
   function skillSearchView(params = {}) {
     const query = cutText(str(params.skillQuery).replace(/\s+/g, " ").trim(), 100);
     const source = cutText(str(params.source).trim(), 200);
-    const backOpen = source
-      ? { view: "skill-group", params: query ? { source, skillQuery: query } : { source } }
-      : (query ? { view: "dashboard", params: { skillQuery: query } } : { view: "dashboard" });
     return {
       scope: ["Skill", source ? cutText(source, VIEW_LIMITS.scopePart) : "全部来源", "查找"],
       fields: [{
@@ -1403,10 +1599,10 @@ function createPluginApi(options = {}) {
         value: query, maxLength: 100
       }],
       submit: { id: "skill-filter-apply", label: "查找", icon: "search", primary: true },
-      actions: [{ id: "back", label: "返回 Skill", icon: "list", open: backOpen }]
+      actions: [{ id: "back", label: "返回 Skill", icon: "list", open: source ? openView("skill-group", { source, skillQuery: query, from: params.from }) : openView(panelView(params), { skillQuery: query, from: params.from }) }]
     };
   }
-  /** The MCP find form: a text input returning to the filtered MCP module.
+  /** The MCP find form: a text input returning to the MCP module it was opened from.
    * @param {Input} params @returns {Result} */
   function mcpSearchView(params = {}) {
     const query = cutText(str(params.mcpQuery).replace(/\s+/g, " ").trim(), 100);
@@ -1419,10 +1615,10 @@ function createPluginApi(options = {}) {
         value: query, maxLength: 100
       }],
       submit: { id: "mcp-filter-apply", label: "查找", icon: "search", primary: true },
-      actions: [{ id: "back", label: "返回 MCP", icon: "list", open: query ? { view: "dashboard", params: { mcpQuery: query } } : { view: "dashboard" } }]
+      actions: [{ id: "back", label: "返回 MCP", icon: "list", open: openView(panelView(params), { mcpQuery: query, from: params.from }) }]
     };
   }
-  /** The memory find form: a text input returning to the filtered memory module.
+  /** The memory find form: a text input returning to the memory module it was opened from.
    * @param {Input} params @returns {Result} */
   function memorySearchView(params = {}) {
     const query = cutText(str(params.memoryQuery).replace(/\s+/g, " ").trim(), 100);
@@ -1435,88 +1631,80 @@ function createPluginApi(options = {}) {
         value: query, maxLength: 100
       }],
       submit: { id: "memory-filter-apply", label: "查找", icon: "search", primary: true },
-      actions: [{ id: "back", label: "返回记忆", icon: "list", open: query ? { view: "dashboard", params: { memoryQuery: query } } : { view: "dashboard" } }]
+      actions: [{ id: "back", label: "返回记忆", icon: "list", open: openView(panelView(params), { memoryQuery: query, from: params.from }) }]
     };
   }
-  /** The secondary list of one Skill source's skills, ten per page.
+  /** The secondary list of one Skill source's skills: the find row, then ten skills per page.
    * @param {Input} params @returns {Promise<Result>} */
   async function skillGroupView(params = {}) {
     const source = cutText(str(params.source).trim(), 200);
-    const query = cutText(str(params.skillQuery).replace(/\s+/g, " ").trim(), 100);
-    const back = { id: "back", label: "返回 Skill", icon: "list", open: query ? { view: "dashboard", params: { skillQuery: query } } : { view: "dashboard" } };
+    const query = findQuery("group", params.skillQuery);
+    const from = str(params.from) === "status" ? "status" : "";
+    const back = { id: "back", label: "返回 Skill", icon: "list", open: openView(panelView(params), { skillQuery: query, from }) };
+    if (!source) return guideView("list", "Skill 来源", "在 Magpie 面板的 Skill 模块点一个来源，查看它下面的 Skill。", [back]);
     const result = await listResources();
-    if (result.code) return { rows: [problemRow(result)], actions: [back] };
+    if (result.code) return { ...problemView(result, "skill", params, { group: true, query }), actions: [back] };
     const allSkills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill" && skillSourceKey(resource) === source);
-    if (!allSkills.length) {
-      return {
-        scope: ["Skill", cutText(source || "来源不存在", VIEW_LIMITS.scopePart), "第 1/1 页"],
-        rows: [],
-        actions: [back, { id: "skill-group-prev", label: "上一页", disabled: true }, { id: "skill-group-next", label: "下一页", disabled: true }],
-        empty: { title: "没有找到来源", description: "该来源的 Skill 可能已被移除或刷新。" }
-      };
-    }
     const skills = allSkills.filter((/** @type {Result} */ skill) => skillMatches(skill, query))
       .sort((/** @type {Result} */ a, /** @type {Result} */ b) => str(a.name).toLowerCase().localeCompare(str(b.name).toLowerCase()));
-    const filterParams = query ? { source, skillQuery: query } : { source };
-    const filterAction = { id: "skill-filter", label: "查找 Skill", icon: "search", open: { view: "skill-search", params: filterParams } };
-    if (!skills.length) {
-      return {
-        scope: ["Skill", cutText(`${source} · 0 个 Skill`, VIEW_LIMITS.scopePart), "第 1/1 页", cutText(`查找：${query}`, VIEW_LIMITS.scopePart)],
-        rows: [],
-        actions: [back, filterAction, { id: "skill-filter-clear", label: "清除查找" }, { id: "skill-group-prev", label: "上一页", disabled: true }, { id: "skill-group-next", label: "下一页", disabled: true }],
-        empty: { title: "没有匹配的 Skill", description: cutText(`该来源没有包含“${query}”的 Skill。`, VIEW_LIMITS.emptyDescription) }
-      };
-    }
     const groupKey = `${source}\n${query}`;
     if (lastSkillSource !== groupKey) { lastSkillSource = groupKey; modulePages.set("skill-group", 0); }
     const page = pageInfo("skill-group", skills.length);
-    const scope = ["Skill", cutText(`${source} · ${page.range} / ${skills.length} 个 Skill`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
-    if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
-    /** @type {Result[]} */ const actions = [back, filterAction];
-    if (query) actions.push({ id: "skill-filter-clear", label: "清除查找" });
-    actions.push({ id: "skill-group-prev", label: "上一页", disabled: page.page <= 0 });
-    actions.push({ id: "skill-group-next", label: "下一页", disabled: !page.paging.hasNext });
-    return {
-      scope,
-      rows: skills.slice(page.start, page.end).map(skillRow),
-      actions
-    };
+    const head = moduleRows("skill", params, { group: true, paging: page, query });
+    if (!allSkills.length) {
+      return {
+        scope: [cutText(source || "来源不存在", VIEW_LIMITS.scopePart), "没有 Skill"],
+        rows: [...head, noteRow("skill-group", "没有找到来源", "该来源的 Skill 可能已被移除或刷新。")],
+        actions: [back]
+      };
+    }
+    const scope = pagedScope(page, `${skills.length} 个 Skill`);
+    const find = findRow("skill-find", "Skill", "在当前来源里按名称或介绍查找", query, openView("skill-search", { source, skillQuery: query, from }));
+    const skillRows = skills.slice(page.start, page.end).map((/** @type {Result} */ skill) => skillRow(skill, source, query, from));
+    const rows = skills.length ? [find, ...skillRows] : [find, noteRow("skill", "没有匹配的 Skill", `该来源没有包含“${query}”的 Skill；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
+    return { scope, rows: uniqueRowIds([...head, ...rows]), actions: [...dashboardActions("skill-group", page.paging), back] };
   }
-  /** The dashboard module the runtime currently shows. @param {Input} params @returns {Promise<Result>} */
-  async function dashboardView(params = {}) {
-    if (activeModule === "quotas") return quotaModuleView(await listQuotas({ fresh: true }));
+  /** The dashboard module the runtime currently shows. @param {Input} params @param {string} [origin] @returns {Promise<Result>} */
+  async function dashboardView(params = {}, origin = "dashboard") {
+    const from = origin === "status" ? "status" : "";
+    params = { ...params, from };
+    if (activeModule === "quotas") return quotaModuleView(await listQuotas({ fresh: true }), from);
     if (activeModule === "models") {
       const result = await listModels();
-      if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+      if (result.code) return problemView(result, "models", params);
       const page = pageInfo("models", result.models.length);
+      const head = moduleRows("models", params, { paging: page });
+      if (!result.models.length) return { scope: ["没有模型"], rows: [...head, noteRow("models", "没有模型", "网关没有返回任何模型。")], actions: [] };
       const rows = result.models.slice(page.start, page.end).map((/** @type {Result} */ model) => {
         /** @type {Result[]} */ const badges = [];
-        if (model.owned_by) badges.push({ text: cutText(model.owned_by, VIEW_LIMITS.badgeText), tone: "success" });
-        if (model.context_window) badges.push({ text: `上下文 ${fmtInt(model.context_window)}`, tone: "info" });
-        if (model.max_output_tokens) badges.push({ text: `最大输出 ${fmtInt(model.max_output_tokens)}`, tone: "info" });
+        if (model.owned_by) badges.push({ text: clip(str(model.owned_by), 14), tone: "success" });
+        if (model.context_window) badges.push({ text: `上下文 ${fmtTokens(model.context_window)}`, tone: "info" });
+        if (model.max_output_tokens) badges.push({ text: `输出 ${fmtTokens(model.max_output_tokens)}`, tone: "info" });
         const tags = modelTags(model);
         if (tags) badges.push({ text: tags, tone: "neutral" });
         const facts = modelFacts(model);
-        return {
-          id: cutText(model.id, VIEW_LIMITS.rowId), title: cutText(model.name || model.id, VIEW_LIMITS.title), mono: true,
-          subtitle: cutText(facts ? `${model.id}\n${facts}` : model.id, VIEW_LIMITS.subtitle),
-          badges: badges.slice(0, VIEW_LIMITS.badges)
-        };
+        /** @type {string[]} */ const lines = [model.id];
+        if (facts) lines.push(facts);
+        // The capability tag is the last one and the first to go; it becomes the subtitle's second line.
+        return phoneRow({ id: cutText(model.id, VIEW_LIMITS.rowId), title: cutText(model.name || model.id, VIEW_LIMITS.title), mono: true, badges: badges.slice(0, VIEW_LIMITS.badges), subtitle: cutText(lines.join("\n"), VIEW_LIMITS.subtitle) }, 1);
       });
-      return { scope: ["模型", cutText(`${page.range} / ${result.models.length} 个模型`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)], rows, actions: dashboardActions("models", page.paging) };
+      const scope = pagedScope(page, `${result.models.length} 个模型`);
+      return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("models", page.paging) };
     }
     if (activeModule === "skill") return skillModuleView(params);
     if (activeModule === "mcp") return mcpModuleView(params);
     if (activeModule === "memory") {
-      const query = cutText(str(params.memoryQuery).replace(/\s+/g, " ").trim(), 100);
+      const query = findQuery("memory", params.memoryQuery);
       const result = await recentMemory({ limit: 100 });
-      if (result.code) return { rows: [problemRow(result)], actions: dashboardActions() };
+      if (result.code) return problemView(result, "memory", params, { query });
       const allEntries = result.entries;
       const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags), ...memoryUserTags(entry.tags)));
       const total = entries.length;
       const page = pageInfo("memory", total);
+      const head = moduleRows("memory", params, { paging: page, query });
+      if (allEntries.length === 0) return { scope: ["没有记忆"], rows: [...head, noteRow("memory", "没有记忆", "Magpie 里还没有有效的记忆。")], actions: [] };
       const pageEntries = entries.slice(page.start, page.end);
-      const rows = pageEntries.map((/** @type {Result} */ entry) => {
+      const memoryRows = pageEntries.map((/** @type {Result} */ entry) => {
         const text = str(entry.text).trim();
         const why = str(entry.why).replace(/\s+/g, " ").trim();
         const firstLine = (text.split("\n")[0] || "").trim();
@@ -1527,38 +1715,35 @@ function createPluginApi(options = {}) {
           { text: cutText(memoryLayerLabel(entry.tags), VIEW_LIMITS.badgeText), tone: "success" }
         ];
         const tagBadges = tags.length > 2
-          ? [{ text: cutText(tags.map((tag) => "#" + tag).join(" "), VIEW_LIMITS.badgeText), tone: "neutral" }]
+          ? [{ text: cutText(clip(tags.map((tag) => "#" + tag).join(" "), 22), VIEW_LIMITS.badgeText), tone: "neutral" }]
           : tags.map((tag) => ({ text: cutText("#" + tag, VIEW_LIMITS.badgeText), tone: "neutral" }));
-        return {
+        return phoneRow({
           id: cutText(str(entry.id), VIEW_LIMITS.rowId),
           title: cutText(why || firstLine || "记忆", VIEW_LIMITS.title),
-          subtitle: cutText(why ? text : rest, VIEW_LIMITS.subtitle) || undefined,
           badges: [...badges, ...tagBadges].slice(0, VIEW_LIMITS.badges),
+          subtitle: cutText(why ? text : rest, VIEW_LIMITS.subtitle) || undefined,
           end: cutText(fmtTime(entry.updated), VIEW_LIMITS.end),
-          actions: [{ id: "open", label: "查看完整记忆", icon: "info", open: { view: "memory-detail", params: { id: str(entry.id) } } }]
-        };
+          mono: false,
+          actions: [{ id: "open", label: "查看完整记忆", icon: "info", open: openView("memory-detail", { id: entry.id, memoryQuery: query, from }) }]
+        });
       });
-      /** @type {Result[]} */ const filterActions = [{
-        id: "memory-filter", label: "查找记忆", icon: "search",
-        open: query ? { view: "memory-search", params: { memoryQuery: query } } : { view: "memory-search" }
-      }];
-      if (query) filterActions.push({ id: "memory-filter-clear", label: "清除查找" });
-      const scope = ["记忆", cutText(`${page.range} / ${total} 条`, VIEW_LIMITS.scopePart), cutText(page.pageText, VIEW_LIMITS.scopePart)];
-      if (query) scope.push(cutText(`查找：${query}`, VIEW_LIMITS.scopePart));
-      return {
-        scope, rows, actions: dashboardActions("memory", page.paging, filterActions),
-        empty: allEntries.length === 0
-          ? { title: "没有记忆", description: "Magpie 里还没有有效的记忆。" }
-          : query && total === 0
-            ? { title: "没有匹配的记忆", description: cutText(`没有内容、原因、类型或标签包含“${query}”的记忆。`, VIEW_LIMITS.emptyDescription) }
-            : undefined
-      };
+      const scope = pagedScope(page, `${total} 条`);
+      const find = findRow("memory-find", "记忆", "按正文、原因、类型或标签查找", query, openView("memory-search", { memoryQuery: query, from }));
+      const rows = total
+        ? [find, ...memoryRows]
+        : [find, noteRow("memory", "没有匹配的记忆", `没有内容、原因、类型或标签包含“${query}”的记忆；点查找行修改关键词，或在“切换模块”里清除查找。`, "no-match")];
+      return { scope, rows: uniqueRowIds([...head, ...rows]), actions: dashboardActions("memory", page.paging) };
     }
     if (activeModule === "usage") return usageView(params);
     return { rows: [] };
   }
   /** @param {string} view @param {Input} params @returns {Promise<Result>} */
   async function viewData(view, params = {}) {
+    // A menu never carries over between list surfaces: a panel folds any source-list menu, a source
+    // list folds the panel's, and a form or detail folds both.
+    if (view === "dashboard" || view === "status") moduleMenu.group = false;
+    else if (view === "skill-group") moduleMenu.panel = false;
+    else { moduleMenu.panel = false; moduleMenu.group = false; }
     if (view === "dashboard") return dashboardView(params);
     if (view === "status") {
       // The plugin page shows the panel directly. The top scope bar carries only the one-line
@@ -1570,17 +1755,13 @@ function createPluginApi(options = {}) {
         : [`${models.models.length} 个模型`, `${quotas.entries.length} 个账号额度`, `今日 ${fmtInt(usage.usage.calls)} 次调用`];
       if (!usage.code) {
         const totalTokens = usage.usage.input + usage.usage.output + usage.usage.cache_read + usage.usage.cache_write + usage.usage.reasoning;
-        parts.push(fmtCompact(totalTokens));
+        parts.push(fmtTokens(totalTokens));
         const rate = currencyMode === "cny" ? await cnyRate() : FX_FALLBACK;
         parts.push(`花费 ${fmtMoney(usage.usage.cost, rate)}`);
       }
       const scope = [cutText(parts.join(" · "), VIEW_LIMITS.scopePart)];
-      const panel = activeModule === "quotas" ? quotaModuleView(quotas) : await dashboardView(params);
-      const panelRows = panel.rows || [];
-      const baseRows = panelRows.length
-        ? panelRows
-        : (panel.empty ? [{ id: "status-empty", title: cutText(panel.empty.title, VIEW_LIMITS.title), subtitle: panel.empty.description ? cutText(panel.empty.description, VIEW_LIMITS.subtitle) : undefined }] : []);
-      return { ...panel, scope, rows: baseRows.slice(0, VIEW_LIMITS.rows) };
+      const panel = activeModule === "quotas" ? quotaModuleView(quotas, "status") : await dashboardView(params, "status");
+      return { ...panel, scope, rows: (panel.rows || []).slice(0, VIEW_LIMITS.rows) };
     }
     if (view === "quota") return quotaDetail(params);
     if (view === "skill-group") return skillGroupView(params);
@@ -1589,9 +1770,12 @@ function createPluginApi(options = {}) {
     if (view === "memory-search") return memorySearchView(params);
     if (view === "skill") {
       const name = str(params.name);
+      const fromSource = cutText(str(params.source).trim(), 200);
+      const back = [{ id: "back", label: fromSource ? "返回来源" : "返回 Skill", icon: "list", open: fromSource ? openView("skill-group", { source: fromSource, skillQuery: params.skillQuery, from: params.from }) : openView(panelView(params), { skillQuery: params.skillQuery, from: params.from }) }];
+      if (!name) return guideView("detail", "Skill", "在 Magpie 面板的 Skill 模块点一个来源，再点其中一条 Skill。", back);
       const result = await readSkill(name);
-      if (result.code) return { title: cutText(name || "Skill", VIEW_LIMITS.title), badges: [{ text: str(result.code), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: [{ id: "back", label: "返回 Skill", icon: "list", open: { view: "dashboard" } }] };
-      return { title: cutText(name, VIEW_LIMITS.title), subtitle: "只读显示，未执行其中任何指令", icon: "file", body: cutText(result.content, VIEW_LIMITS.body), actions: [{ id: "back", label: "返回 Skill", icon: "list", open: { view: "dashboard" } }] };
+      if (result.code) return { title: cutText(name || "Skill", VIEW_LIMITS.title), badges: [{ text: str(result.code), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
+      return { title: cutText(name, VIEW_LIMITS.title), subtitle: "只读显示，未执行其中任何指令", icon: "file", body: cutText(result.content, VIEW_LIMITS.body), actions: back };
     }
     if (view === "resource-detail") return resourceDetail(params);
     if (view === "memory-detail") return memoryDetail(params);
@@ -1600,12 +1784,16 @@ function createPluginApi(options = {}) {
   /** @param {string} view @param {string} action @param {Input} [request] @returns {Promise<Result>} */
   async function viewAction(view, action, request = {}) {
     const panel = view === "dashboard" || view === "status";
+    // The same host sends a form's submit without its values: there is nothing to find with.
+    if (action.endsWith("-filter-apply") && !object(request.values)) return { notice: "这里不能输入关键词，请在会话的 Magpie 面板里点查找那一行" };
     if (view === "skill-search") {
       if (action === "skill-filter-apply") {
         const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
         const source = cutText(str(request.params && request.params.source).trim(), 200);
-        if (source) return { open: { view: "skill-group", params: query ? { source, skillQuery: query } : { source } } };
-        return { open: query ? { view: "dashboard", params: { skillQuery: query } } : { view: "dashboard" } };
+        const from = str(request.params && request.params.from);
+        clearedQuery.skill = null; clearedQuery.group = null; moduleMenu.panel = false; moduleMenu.group = false;
+        if (source) return { open: openView("skill-group", { source, skillQuery: query, from }) };
+        return { open: openView(panelView(request.params), { skillQuery: query, from }) };
       }
       if (action !== "refresh") return { notice: "已完成" };
       await listResources({ fresh: true }); return { notice: "Skill 已刷新" };
@@ -1613,7 +1801,8 @@ function createPluginApi(options = {}) {
     if (view === "mcp-search") {
       if (action === "mcp-filter-apply") {
         const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
-        return { open: query ? { view: "dashboard", params: { mcpQuery: query } } : { view: "dashboard" } };
+        clearedQuery.mcp = null; moduleMenu.panel = false;
+        return { open: openView(panelView(request.params), { mcpQuery: query, from: str(request.params && request.params.from) }) };
       }
       if (action !== "refresh") return { notice: "已完成" };
       await listResources({ fresh: true }); return { notice: "MCP 已刷新" };
@@ -1621,15 +1810,30 @@ function createPluginApi(options = {}) {
     if (view === "memory-search") {
       if (action === "memory-filter-apply") {
         const query = cutText(str(request.values && request.values.query).replace(/\s+/g, " ").trim(), 100);
-        return { open: query ? { view: "dashboard", params: { memoryQuery: query } } : { view: "dashboard" } };
+        clearedQuery.memory = null; moduleMenu.panel = false;
+        return { open: openView(panelView(request.params), { memoryQuery: query, from: str(request.params && request.params.from) }) };
       }
       if (action !== "refresh") return { notice: "已完成" };
       await recentMemory({ limit: 100 }); return { notice: "记忆已刷新" };
     }
-    if (panel && (action === "skill-filter-clear" || action === "mcp-filter-clear" || action === "memory-filter-clear")) return { open: { view: "dashboard" } };
-    if (view === "skill-group" && action === "skill-filter-clear") {
-      const source = cutText(str(request.params && request.params.source).trim(), 200);
-      return { open: source ? { view: "skill-group", params: { source } } : { view: "dashboard" } };
+    const isPanel = panel || view === "skill-group";
+    // A host that draws a row's button itself sends its action without following the `open` (the
+    // Android plugin page does), so a detail or the way back cannot open there. Inside a panel the
+    // host opens those itself and never asks. Say so, rather than claiming it happened.
+    if (action === "open" || action === "back" || action.endsWith("-find-open")) return { notice: "这里展不开详情，请在会话的 Magpie 面板里点这一行" };
+    if (isPanel && action === "toggle-modules") {
+      if (view === "skill-group") moduleMenu.group = !moduleMenu.group; else moduleMenu.panel = !moduleMenu.panel;
+      return {};
+    }
+    if (isPanel && (action === "skill-filter-clear" || action === "mcp-filter-clear" || action === "memory-filter-clear")) {
+      const key = view === "skill-group" ? "group" : action.slice(0, -"-filter-clear".length);
+      const param = key === "mcp" ? "mcpQuery" : key === "memory" ? "memoryQuery" : "skillQuery";
+      // The keyword the view was showing: the one in the action's parameters, else the last one shown.
+      const cleared = cutText(str(request.params && request.params[param]).replace(/\s+/g, " ").trim(), 100) || shownQuery[key];
+      clearedQuery[key] = cleared;
+      if (key === "group") clearedQuery.skill = cleared;
+      moduleMenu.panel = false; moduleMenu.group = false;
+      return {};
     }
     if (panel && action === "toggle-currency") {
       currencyMode = currencyMode === "cny" ? "usd" : "cny";
@@ -1642,6 +1846,7 @@ function createPluginApi(options = {}) {
     if (view === "skill-group" && (action === "skill-group-prev" || action === "skill-group-next")) {
       const delta = action === "skill-group-next" ? 1 : -1;
       modulePages.set("skill-group", Math.max(0, (modulePages.get("skill-group") || 0) + delta));
+      moduleMenu.panel = false; moduleMenu.group = false;
       return {};
     }
     if (panel && (action.endsWith("-prev") || action.endsWith("-next"))) {
@@ -1649,17 +1854,21 @@ function createPluginApi(options = {}) {
       if (target !== "quotas" && target === activeModule && MODULES.some((item) => item.id === target)) {
         const delta = action.endsWith("-next") ? 1 : -1;
         modulePages.set(target, Math.max(0, (modulePages.get(target) || 0) + delta));
+        moduleMenu.panel = false; moduleMenu.group = false;
         return {};
       }
     }
-    if (panel && action.startsWith("module-")) {
+    if (isPanel && action.startsWith("module-")) {
       const target = action.slice("module-".length);
-      if (MODULES.some((item) => item.id === target)) {
+      if (MODULES.some((item) => item.id === target) && target !== activeModule) {
         activeModule = target;
         if (target !== "quotas") modulePages.set(target, 0);
         if (target === "skill") lastSkillSource = "";
       }
-      return { notice: "" };
+      moduleMenu.panel = false; moduleMenu.group = false;
+      // From a source's own list the panel is a parent view: hand it back instead of reloading this one.
+      if (view === "skill-group") return { open: openView(panelView(request.params), { from: str(request.params && request.params.from) }) };
+      return {};
     }
     if (action !== "refresh") return { notice: "已完成" };
     if (panel) {
@@ -2144,6 +2353,9 @@ function validateActionResult(value, views) {
   }
   return null;
 }
+exports.phoneRow = phoneRow;
+exports.textWidth = textWidth;
+exports.PHONE_TEXT_WIDTH = PHONE_TEXT_WIDTH;
 exports.validateView = validateView;
 exports.validateActionResult = validateActionResult;
 // The following is the only Kettu binding. No Node/browser-only globals run here.

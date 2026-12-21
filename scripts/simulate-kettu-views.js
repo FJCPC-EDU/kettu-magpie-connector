@@ -36,11 +36,22 @@ globalThis.kettu = {
 };
 
 const core = require("../plugins/magpie-gateway/sh.kettu/main.js");
-const { validateView, validateActionResult } = core;
+const { validateView, validateActionResult, textWidth, PHONE_TEXT_WIDTH } = core;
+/** The tags of every row fit the text column a narrow phone leaves beside its chevron and right-hand
+ * text. The module row and the footer shape are pinned by the unit tests; only the widths depend on
+ * live gateway data, so this is the phone check the live run adds. */
+function widthProblem(data) {
+  for (const row of data.rows || []) {
+    const primary = (row.actions || [])[0];
+    const column = PHONE_TEXT_WIDTH - (primary && primary.open ? 26 : 0) - (row.end ? textWidth(row.end) + 12 : 0);
+    const used = (row.badges || []).reduce((sum, badge, index) => sum + textWidth(badge.text) + 16 + (index ? 6 : 0), 0);
+    if (used > column) return `the tags of ${row.id} are ${Math.round(used)}pt wide in a ${column}pt column`;
+  }
+  return null;
+}
 
 const kinds = Object.fromEntries(ext.views.map((view) => [view.id, view.kind]));
 const ids = ext.views.map((view) => view.id);
-const paneIds = ext.views.filter((view) => view.pane).map((view) => view.id);
 
 function answer(name, payload) {
   const set = listeners.get(name);
@@ -66,7 +77,7 @@ function answer(name, payload) {
   for (const id of ids) {
     const params = id === "quota" ? { provider: "codex" } : id === "skill" ? { name: "magpie-api" } : id === "resource-detail" ? { type: "mcp", name: "github" } : {};
     const data = await answer("view.data", { view: id, params, locale: "zh-CN" });
-    const problem = validateView(kinds[id], data, ids);
+    const problem = validateView(kinds[id], data, ids) || (kinds[id] === "list" ? widthProblem(data) : null);
     const size = data && data.rows ? data.rows.length : data && data.fields ? data.fields.length : data && data.actions ? data.actions.length : 0;
     console.log(`view.data ${id} (${kinds[id]}):`, problem ? `DOES NOT FIT: ${problem}` : `ok (${size} items)`);
     if (problem) fail(`view.data ${id}`, problem);
@@ -75,16 +86,17 @@ function answer(name, payload) {
   for (const module of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
     const change = await answer("view.action", { view: "dashboard", action: `module-${module}` });
     const data = await answer("view.data", { view: "dashboard", params: {} });
-    const problem = validateActionResult(change, ids) || validateView("list", data, ids);
+    const problem = validateActionResult(change, ids) || validateView("list", data, ids) || widthProblem(data);
     const failedRead = data.rows && data.rows.some((row) => row.id === "problem");
-    console.log(`dashboard/${module}:`, problem || failedRead ? "FAILED" : `ok (${data.rows.length} rows)`);
+    console.log(`dashboard/${module}:`, problem || failedRead ? "FAILED" : `ok (${data.rows.length} rows, scope ${JSON.stringify(data.scope || [])})`);
     if (problem || failedRead) fail(`dashboard/${module}`, problem || "gateway read failed");
   }
   await answer("view.action", { view: "dashboard", action: "module-quotas" });
   const anonymous = await core.list_quotas();
   for (const provider of [...new Set((anonymous.entries || []).map((entry) => entry.provider))]) {
     const detail = await answer("view.data", { view: "quota", params: { provider } });
-    const problem = validateView("list", detail, ids);
+    // A provider's accounts are a pushed secondary list: no module row, but the same width limit.
+    const problem = validateView("list", detail, ids) || widthProblem(detail);
     console.log(`account totals/${provider}:`, problem ? `FAILED ${problem}` : `ok (${(detail.rows || []).length} accounts)`);
     if (problem || detail.body !== undefined) fail(`account totals/${provider}`, problem || "unexpected breakdown body");
     if (provider === "codex" && !JSON.stringify(detail).includes("7d")) fail("account totals/codex", "the 7-day subscription window is missing");
@@ -103,24 +115,35 @@ function answer(name, payload) {
   if (!githubRow || !githubRow.badges.some((badge) => /^今日调用 [\d,]+$/.test(badge.text))) fail("mcp/github", "today's MCP call count tag is missing");
   await answer("view.action", { view: "dashboard", action: "module-skill" });
   const skillView = await answer("view.data", { view: "dashboard", params: {} });
-  console.log("skill module:", `${(skillView.rows || []).length} sources, scope ${JSON.stringify(skillView.scope || [])}`);
-  if (!skillView || (skillView.rows || []).length > 10 || !skillView.actions.some((action) => action.id === "skill-next")) fail("skill module", "pagination actions are missing");
-  const sourceRow = (skillView.rows || [])[0];
+  console.log("skill module:", `${(skillView.rows || []).length} rows, scope ${JSON.stringify(skillView.scope || [])}`);
+  const skillPages = skillView && skillView.scope && Number(/第 1\/(\d+) 页/.exec(skillView.scope[0] || "")?.[1] || 1);
+  if (!skillView || (skillView.rows || []).length > 12) fail("skill module", "more than the module row, the find row and ten sources");
+  const skillPager = skillView && (skillView.actions || []).some((action) => action.id === "skill-next");
+  if (!skillView || skillPager !== (skillPages > 1)) fail("skill module", "the pager does not match the page count");
+  const skillPhone = skillView && widthProblem(skillView);
+  if (skillPhone) fail("skill module", skillPhone);
+  if ((skillView.rows || [])[1] && (skillView.rows || [])[1].id !== "skill-find") fail("skill module", "the find row is not right under the module row");
+  const sourceRow = (skillView.rows || []).find((row) => row.id.startsWith("skill-source:"));
   const source = sourceRow && sourceRow.actions && sourceRow.actions[0] && sourceRow.actions[0].open && sourceRow.actions[0].open.params && sourceRow.actions[0].open.params.source;
   const groupView = await answer("view.data", { view: "skill-group", params: { source } });
   console.log("skill source:", source, `${(groupView.rows || []).length} rows, scope ${JSON.stringify(groupView.scope || [])}`);
-  if (!source || !groupView || (groupView.rows || []).length === 0 || (groupView.rows || []).length > 10 || !groupView.actions.some((action) => action.id === "skill-group-next")) fail("skill-group", "source group did not list skills with paging");
+  if (!source || !groupView || (groupView.rows || []).length === 0 || (groupView.rows || []).length > 12) fail("skill-group", "source group did not list skills within one page");
+  const groupPhone = groupView && widthProblem(groupView);
+  if (groupPhone) fail("skill-group", groupPhone);
+  if ((groupView.rows || [])[1] && (groupView.rows || [])[1].id !== "skill-find") fail("skill-group", "the find row is not right under the module row");
+  if (!(groupView.actions || []).some((action) => action.id === "back")) fail("skill-group", "the way back to the panel is missing");
   const searchForm = await answer("view.data", { view: "skill-search", params: {} });
   const formProblem = validateView("form", searchForm, ids);
-  console.log("skill filter form:", formProblem ? `FAILED ${formProblem}` : `ok (${searchForm.fields.length} field)`);
+  console.log("skill find form:", formProblem ? `FAILED ${formProblem}` : `ok (${searchForm.fields.length} field)`);
   if (formProblem) fail("skill-search", formProblem);
   const applied = await answer("view.action", { view: "skill-search", action: "skill-filter-apply", params: {}, values: { query: "magpie" } });
   if (!applied || !applied.open || applied.open.view !== "dashboard") fail("skill-search/apply", JSON.stringify(applied));
   else {
     const filteredView = await answer("view.data", { view: "dashboard", params: applied.open.params || {} });
     const filteredProblem = validateView("list", filteredView, ids);
-    console.log("skill filter apply:", filteredProblem ? `FAILED ${filteredProblem}` : `ok (${(filteredView.rows || []).length} sources, scope ${JSON.stringify(filteredView.scope || [])})`);
-    if (filteredProblem || !(filteredView.scope || []).some((part) => String(part).startsWith("查找："))) fail("skill-search/filtered", filteredProblem || "find query is not shown in scope");
+    console.log("skill find apply:", filteredProblem ? `FAILED ${filteredProblem}` : `ok (${(filteredView.rows || []).length} rows, first ${JSON.stringify((filteredView.rows || [])[0] && filteredView.rows[0].title)}, scope ${JSON.stringify(filteredView.scope || [])})`);
+    const filteredFind = (filteredView.rows || []).find((row) => row.id === "skill-find");
+    if (filteredProblem || widthProblem(filteredView) || !filteredFind || filteredFind.title !== "查找 Skill：magpie") fail("skill-search/filtered", filteredProblem || widthProblem(filteredView) || "the find row does not show the keyword");
   }
   await answer("view.action", { view: "dashboard", action: "module-mcp" });
   const mcpForm = await answer("view.data", { view: "mcp-search", params: {} });
@@ -132,8 +155,9 @@ function answer(name, payload) {
   else {
     const mcpView = await answer("view.data", { view: "dashboard", params: mcpApplied.open.params || {} });
     const mcpProblem = validateView("list", mcpView, ids);
-    console.log("mcp find apply:", mcpProblem ? `FAILED ${mcpProblem}` : `ok (${(mcpView.rows || []).length} rows, scope ${JSON.stringify(mcpView.scope || [])})`);
-    if (mcpProblem || !(mcpView.scope || []).some((part) => String(part).startsWith("查找："))) fail("mcp-search/found", mcpProblem || "find query is not shown in scope");
+    console.log("mcp find apply:", mcpProblem ? `FAILED ${mcpProblem}` : `ok (${(mcpView.rows || []).length} rows, first ${JSON.stringify((mcpView.rows || [])[0] && mcpView.rows[0].title)}, scope ${JSON.stringify(mcpView.scope || [])})`);
+    const mcpFind = (mcpView.rows || []).find((row) => row.id === "mcp-find");
+    if (mcpProblem || widthProblem(mcpView) || !mcpFind || mcpFind.title !== "查找 MCP：memory_search") fail("mcp-search/found", mcpProblem || widthProblem(mcpView) || "the find row does not show the keyword");
   }
   await answer("view.action", { view: "dashboard", action: "module-memory" });
   const memoryForm = await answer("view.data", { view: "memory-search", params: {} });
@@ -145,8 +169,9 @@ function answer(name, payload) {
   else {
     const memoryView = await answer("view.data", { view: "dashboard", params: memoryApplied.open.params || {} });
     const memoryProblem = validateView("list", memoryView, ids);
-    console.log("memory find apply:", memoryProblem ? `FAILED ${memoryProblem}` : `ok (${(memoryView.rows || []).length} rows, scope ${JSON.stringify(memoryView.scope || [])})`);
-    if (memoryProblem || !(memoryView.scope || []).some((part) => String(part).startsWith("查找："))) fail("memory-search/found", memoryProblem || "find query is not shown in scope");
+    console.log("memory find apply:", memoryProblem ? `FAILED ${memoryProblem}` : `ok (${(memoryView.rows || []).length} rows, first ${JSON.stringify((memoryView.rows || [])[0] && memoryView.rows[0].title)}, scope ${JSON.stringify(memoryView.scope || [])})`);
+    const memoryFind = (memoryView.rows || []).find((row) => row.id === "memory-find");
+    if (memoryProblem || widthProblem(memoryView) || !memoryFind || memoryFind.title !== "查找记忆：开发") fail("memory-search/found", memoryProblem || widthProblem(memoryView) || "the find row does not show the keyword");
   }
 
   const unknown = await answer("view.data", { view: "not-declared", params: {}, locale: "zh-CN" });
@@ -158,13 +183,6 @@ function answer(name, payload) {
     const problem = validateActionResult(result, ids);
     console.log(`view.action ${id}/refresh:`, problem ? `DOES NOT FIT: ${problem}` : `ok (${JSON.stringify(result)})`);
     if (problem) fail(`view.action ${id}`, problem);
-  }
-
-  for (const action of ext.actions || []) {
-    const result = await answer("action.run", { action: action.id, locale: "zh-CN" });
-    const problem = validateActionResult(result, paneIds);
-    console.log(`action.run ${action.id}:`, problem ? `DOES NOT FIT: ${problem}` : `ok (${JSON.stringify(result)})`);
-    if (problem) fail(`action.run ${action.id}`, problem);
   }
 
   if (!listeners.has("session.beforeSend")) fail("listeners", "session.beforeSend is not registered");

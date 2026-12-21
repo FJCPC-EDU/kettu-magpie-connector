@@ -80,32 +80,9 @@ async function validatePackage(packageDir, options = {}) {
   }
 }
 
-// Explicit local adapter: containment and symlink checks precede all credential reads.
-// It is NOT automatically available to Kettu's QuickJS sandbox.
-/** @param {string} projectDir @param {string} relativeFile */
-function localCredentials(projectDir, relativeFile) {
-  return { async read() {
-    if (unsafe(relativeFile)) throw new Error("credential path invalid");
-    const root = fs.realpathSync(projectDir);
-    const parts = relativeFile.split("/");
-    let current = root;
-    for (const part of parts) {
-      current = path.join(current, part);
-      if (fs.lstatSync(current).isSymbolicLink()) throw new Error("credential path invalid");
-    }
-    const target = fs.realpathSync(current);
-    if (!target.startsWith(root + path.sep) || fs.statSync(target).size > 8192) throw new Error("credential path invalid");
-    const raw = await fs.promises.readFile(target, "utf8");
-    try { return JSON.parse(raw); } catch {
-      /** @type {Error & {code?: string}} */ const err = new Error("credentials JSON invalid");
-      err.code = "CREDENTIALS_INVALID";
-      throw err;
-    }
-  } };
-}
 /** @param {Record<string, any>} [options] */
 function createPluginApi(options = {}) {
   /** @type {any} */ const adapter = core.createPluginApi(options);
   return { ...adapter, validatePackage };
 }
-module.exports = { createPluginApi, validatePackage, localCredentials, statusError: core.statusError };
+module.exports = { createPluginApi, validatePackage, statusError: core.statusError };

@@ -23,10 +23,10 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.18.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.18.1"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.0"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content"></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/gateway-Magpie-fa5615?style=flat-square&labelColor=27272a" alt="Magpie gateway"></a>
 </p>
 
@@ -61,12 +61,12 @@ Model selection and injection are handled by Kettu's built-in Magpie provider pr
 | --- | --- |
 | **Quotas** | Per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh. |
 | **Models** | The gateway's current model catalogue with provider, context window, max output and capability tags (reasoning, tools, image, audio, video, PDF). |
-| **Skill** | Skills from Magpie's Library grouped by source: sources come first with their Skill counts (10 sources per page); the bottom **Find Skill** button opens a form with a text input to find all sources or one source by name, description or source; open a source to list its Skills (10 per page) and read `SKILL.md`. |
-| **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a bottom **Find MCP** button that searches **tool names**, not server names. |
-| **Memory** | The gateway's active memories with the short reason as the title, the detailed text as the small line below, and badges after the title for the Chinese kind (for example 事实), layer (global/project/Bot) and Magpie tags (reserved tags hidden), without Magpie's scope; 10 per page with previous/next paging and a bottom **Find Memory** button. The plugin also works as Kettu's memory backend (see below). |
+| **Skill** | Skills from Magpie's Library grouped by source: sources come first with their Skill counts (10 sources per page); the row under the module row is **Find Skill**, which opens a form with a text input to find all sources or one source by name, description or source; open a source to list its Skills (10 per page) and read `SKILL.md`. |
+| **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a **Find MCP** row that searches **tool names**, not server names. |
+| **Memory** | The gateway's active memories with the short reason as the title, the detailed text as the small line below, and badges after the title for the Chinese kind (for example 事实), layer (global/project/Bot) and Magpie tags (reserved tags hidden), without Magpie's scope; 10 per page with previous/next paging and a **Find Memory** row. The plugin also works as Kettu's memory backend (see below). |
 | **Usage** | Today's calls, cost, credits and tokens, listed per model; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
 
-Every module except quotas uses previous/next paging with 10 rows per page. Skill and MCP are separate modules now; there is no Library button or combined list, and Skill is grouped by source with a source's Skills on the next level.
+The first row of every module is its module row: tap it to unfold the six modules, the pager rows and the find reset in place, and tap it again to fold them. Every module except quotas pages 10 rows at a time, with only Next/Previous in the footer while there is more than one page; the Find row of Skill, a Skill source, MCP and memory stays right under the module row and is not counted among the ten. Skill and MCP are separate modules now; there is no Library button or combined list, and Skill is grouped by source with a source's Skills on the next level.
 
 ### Using Magpie skills through the gateway
 
@@ -88,7 +88,7 @@ Any message containing `Magpie` (any case) makes the plugin look for skills thro
   <img src="./assets/preview-usage.svg" width="100%" alt="Usage module: today's calls, cost, credits and tokens, per model">
 </p>
 
-The plugin page's **Status** shows the panel directly (quotas module by default): the top bar shows only a one-line today's overview (models, account quotas, today's calls, tokens and cost), followed by the quota panel rows, with the module buttons at the bottom; there is no separate open button or extra overview row. The panel has no timed auto-refresh: Kettu's plugin view API has no auto-refresh hook, so the gateway is re-read when you press the refresh button at the top right, switch modules, or change the plugin settings.
+The plugin page's **Status** shows the panel directly (quotas module by default): the top bar shows only a one-line today's overview (models, account quotas, today's calls, tokens and cost), followed by the quota panel rows, starting with the same module row; there is no separate open button or extra overview row. The panel has no timed auto-refresh: Kettu's plugin view API has no auto-refresh hook, so the gateway is re-read when you press the refresh button at the top right, switch modules, or change the plugin settings.
 
 <a id="how-it-connects"></a>
 
@@ -146,12 +146,13 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 ## Known limitations
 
 - Kettu Tier 2 list rows allow at most 4 native badges of 40 characters each, no custom images and no native progress bar; the plugin only uses Kettu's text and native rounded badges.
-- Every module except quotas shows 10 rows per page with previous/next paging; switching modules or refreshing returns to page 1.
-- Memory reads at most 50 entries (the gateway's `memory_search` cap), shown 10 per page; the Kettu memory backend has the same cap, so entries past 50 are not listed. Plugin responses cap at 256 KiB, so with long memories `memory_search` retries with fewer lines (50→25→…→1) and a page may hold fewer entries; a single memory over 256 KiB cannot be read.
+- Every module except quotas shows 10 rows per page; the panel footer holds only Next/Previous while there is more than one page (a Skill source list also has its Back action), and the unfolded module row has the same pager rows; switching modules or refreshing returns to page 1.
+- Memory reads at most 50 entries (the gateway's `memory_search` cap), shown 10 per page; the Kettu memory backend has the same cap, so entries past 50 are not listed. Plugin responses cap at 256 KiB; the Kettu memory backend halves the `memory_search` limit when memories are long (50→25→…→1), so a page may hold fewer entries, and a single memory over 256 KiB cannot be read.
 - The Kettu memory backend has no Magpie API to read one memory by id: `read_memory` re-checks the layer's first 50 entries first (external edits, archives and removals show at once), then retries with the cached entry's first line and the layer tag; before creating, the plugin checks whether the same text already exists in another layer (cross-layer duplicates return `duplicate`, because Magpie merges by text within Everywhere); clearing Kettu's description does not clear an existing Magpie `why`; memories written by Kettu are kind `fact`; lists without a query are newest-updated-first (pinned memories are not forced ahead), keyword searches keep Magpie's relevance order; deleting an archived memory again returns `deleted: false`; a text read directly from Magpie whose last line ends in a literal ` (why: …)` cannot be told apart from why (Magpie's line format has no escaping; entries written by Kettu are unaffected).
 - MCP details show only the tool list and today's call count, not Magpie's MCP address, transport or sign-in state.
-- The `session.beforeSend` hook has a 500 ms Kettu deadline; the plugin gives `get_skill` 400 ms. When the gateway is unavailable or the skill is unknown, the attachment explains the failure and the message is sent anyway. Kettu attaches at most 5 items per message, 16 KB each and 32 KB total; the plugin recognises up to 5 names joined together.
-- Every module's Find button comes before Previous/Next, which stay last in the footer; Kettu's footer wraps automatically, but plugin actions have no forced line-break field, so the pager cannot be pinned to its own row.
+- The `session.beforeSend` hook has a 500 ms Kettu deadline; the plugin gives `get_skill` 300 ms. When the gateway is unavailable or the skill is unknown, the attachment explains the failure and the message is sent anyway. Kettu attaches at most 5 items per message, 16 KB each and 32 KB total; the plugin recognises up to 5 names joined together.
+- Find is a fixed row under the module row (not a footer action); the six panel modules' footer holds only Next/Previous while there is more than one page (a Skill source list also has its Back action), and module switching and the find reset live in the menu the module row unfolds (a source list's menu also has Back to sources).
+- Phones are handled from Kettu's mobile source and have not been checked on a device: the iOS panel draws only the first two list actions, and the Android plugin page draws none and does not follow a row's `open`, so module switching, paging and the find reset are rows of the unfolded module row; a secondary view opened without its parameters shows one line saying where to open it; the Android panel adds its own filter box when a list has more than 8 rows. Returning from a find row, detail or form goes back to the view it came from and keeps the find keyword (a Skill opened from a source returns to that source).
 - Panel refresh is controlled by Kettu: the plugin view API has no timed auto-refresh; data is re-read on the refresh button, on switching modules, or after plugin settings change.
 - Kettu Tier 2 plugins cannot register MCP servers at runtime. To use Magpie's MCP tools directly in Kettu, add a Streamable HTTP server manually in Kettu's MCP library: URL `http://<gateway-origin>/mcp/magpie/hub`, header `Authorization: Bearer <gateway key>`.
 
@@ -183,7 +184,7 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 94 cases) with no network access.
+- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 99 cases) with no network access.
 - `npm run typecheck`: TypeScript checking of the plugin entry and sources through JSDoc.
 - `npm run validate`: scans `plugins/magpie-gateway` and checks the manifest, permissions, file paths, sizes, suspected secrets and icon format.
 
