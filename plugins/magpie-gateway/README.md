@@ -20,7 +20,7 @@ Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会�
 list_models、list_quotas、get_usage、list_resources、read_skill、query_memory 与 invoke_model，在 Kettu 中通过自带的 MCP 服务暴露为 magpie_gateway__<工具名>。只有 invoke_model 会向网关发送一次对话请求并消耗额度。
 
 Kettu 记忆：
-在 Kettu 的「设置 → 记忆」里可以选择「Magpie 记忆」作为 global / project / bot 层的后端。Magpie 的 scope 不使用（Docker 部署下只有「所有地方」）：全局层是不带保留标签的记忆，项目层用 kettu-project-<key> 标签，Bot 层用 kettu-bot-<id> 标签，一条记忆可以带多个项目标签。Kettu 写入的记忆在 Magpie 里 kind 为事实、来源为 kettu；删除在 Magpie 里是归档（memory_forget）。同一文本不能同时放在两层：Magpie 在所有地方内按文本合并，跨层重名时新增返回 duplicate；读取、更新、删除会先在当前层重新查找，在 Magpie 里改过或归档后立即生效；会话启动记忆最多 20 条并把截断前的总数告诉 Kettu。
+在 Kettu 的「设置 → 记忆」里可以选择「Magpie 记忆」作为 global / project / bot 层的后端。Magpie 的 scope 不使用（Docker 部署下只有「所有地方」）：通过 Kettu 记忆后端新建的记忆都会自动带普通来源标签 `kettu`；全局层不带项目/Bot 保留标签，项目层另外带 `kettu-project-<key>`，Bot 层另外带 `kettu-bot-<id>`，一条记忆可以带多个项目标签。直接使用 Magpie Memory 工具创建的记忆不经过此插件，因此不自动加 `kettu`。Kettu 写入的记忆在 Magpie 里 kind 为事实、来源为 kettu；删除在 Magpie 里是归档（memory_forget）。同一文本不能同时放在两层：Magpie 在所有地方内按文本合并，跨层重名时新增返回 duplicate；读取、更新、删除会先在当前层重新查找，在 Magpie 里改过或归档后立即生效；会话启动记忆最多 20 条并把截断前的总数告诉 Kettu。
 
 隐私与安全：
 - 插件声明 tools、network.custom、network:open.er-api.com、prompt.attach 和 sessions.content 权限：网关请求只会访问你填写的那个网关地址，不跟随重定向；只有在面板选择人民币显示时，才会向 open.er-api.com 请求美元兑人民币汇率（不带任何密钥），失败时使用 7.2 的默认汇率。prompt.attach 与 sessions.content 只用于 session.beforeSend 钩子查找消息里的 Magpie 与技能名并附加技能内容，消息原文不会保存或外发。

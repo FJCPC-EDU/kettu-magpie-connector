@@ -97,7 +97,8 @@ const FX_FALLBACK = 7.2;
 const FX_TTL_MS = 12 * 60 * 60 * 1000;
 const FX_RETRY_MS = 10 * 60 * 1000;
 const FX_URL = "https://open.er-api.com/v6/latest/USD";
-/** Reserved Magpie memory tags mapping Kettu's project and Bot layers onto shared memory. */
+/** Kettu source tag plus reserved tags mapping project and Bot layers onto shared Magpie memory. */
+const MEMORY_SOURCE_TAG = "kettu";
 const MEMORY_PROJECT_PREFIX = "kettu-project-";
 const MEMORY_BOT_PREFIX = "kettu-bot-";
 const MEMORY_MAX_TEXT = 2000;
@@ -2021,7 +2022,9 @@ function createPluginApi(options = {}) {
     }
     /** @type {Input} */ const args = { text: prepared.text, kind: "fact", scope: "global" };
     if (prepared.why) args.why = prepared.why;
-    if (layer.tag) args.tags = [layer.tag];
+    // Kettu-origin memories always get a visible source tag. Project/Bot scope stays separate
+    // in its reserved tag, so the dashboard can show both `#kettu` and the layer badge.
+    args.tags = layer.tag ? [MEMORY_SOURCE_TAG, layer.tag] : [MEMORY_SOURCE_TAG];
     const result = await memoryMcp("memory_save", args);
     if (result.code) return memoryFailure(result);
     const merged = /^Already remembered, merged: /.test(result.text);
@@ -2047,6 +2050,10 @@ function createPluginApi(options = {}) {
     if (!existing) return { ok: false, code: "not_found", message: "Memory not found in this layer" };
     /** @type {Input} */ const args = { id, text: prepared.text };
     if (prepared.why) args.why = prepared.why;
+    const keptTags = memoryCache.get(id)?.tags.map(str).filter(Boolean) || [];
+    // Backfill the visible source tag when Kettu edits a pre-existing untagged memory, while
+    // sending all known tags so Magpie's update does not replace the project's layer tags.
+    if (!keptTags.includes(MEMORY_SOURCE_TAG)) args.tags = [...keptTags, MEMORY_SOURCE_TAG];
     const result = await memoryMcp("memory_save", args);
     if (result.code) return memoryFailure(result);
     const parsed = parseMemoryLines(result.text.replace(/^(?:Changed|Remembered|Already remembered, merged): /, ""))[0];

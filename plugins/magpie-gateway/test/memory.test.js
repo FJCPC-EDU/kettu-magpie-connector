@@ -235,19 +235,19 @@ test("M-005 create maps drafts to memory_save with layer tags and kind fact", as
   assert.equal(created.entry.title, "正文内容");
   assert.equal(created.entry.description, "为什么");
   const saves = calls(h, "memory_save");
-  assert.deepEqual(saves[0].arguments, { text: "正文内容", kind: "fact", scope: "global", why: "为什么" });
-  assert.equal("tags" in saves[0].arguments, false);
+  assert.deepEqual(saves[0].arguments, { text: "正文内容", kind: "fact", scope: "global", why: "为什么", tags: ["kettu"] },
+    "global memories get a visible Kettu source tag without a reserved layer tag");
 
   const project = await h.api.memoryBackend.create({ layer: "project", projectKey: "repo-1", projectName: "Repo" }, { title: "只有标题", description: "", body: "" }, {});
   assert.equal(project.ok, true);
   const projectArgs = calls(h, "memory_save")[1].arguments;
   assert.equal(projectArgs.text, "只有标题");
-  assert.deepEqual(projectArgs.tags, ["kettu-project-repo-1"]);
+  assert.deepEqual(projectArgs.tags, ["kettu", "kettu-project-repo-1"]);
   assert.equal("why" in projectArgs, false);
 
   const bot = await h.api.memoryBackend.create({ layer: "bot", botId: "b9", botName: "Bot" }, { title: "x", description: "d", body: "b" }, {});
   assert.equal(bot.ok, true);
-  assert.deepEqual(calls(h, "memory_save")[2].arguments.tags, ["kettu-bot-b9"]);
+  assert.deepEqual(calls(h, "memory_save")[2].arguments.tags, ["kettu", "kettu-bot-b9"]);
 
   const before = h.requests.length;
   const tooLong = await h.api.memoryBackend.create({ layer: "global" }, { title: "t", description: "", body: "字".repeat(2001) }, {});
@@ -259,21 +259,26 @@ test("M-005 create maps drafts to memory_save with layer tags and kind fact", as
   assert.equal(badScope.code, "invalid_params");
 });
 
-test("M-006 update edits only text and why, keeps tags, and respects layers", async () => {
+test("M-006 update edits text and why, adds the Kettu source tag, keeps tags, and respects layers", async () => {
   const h = makeMemoryHarness(SEED);
   await h.api.memoryBackend.list(ALPHA, {});
   const updated = await h.api.memoryBackend.update(ALPHA, "m_p1", { title: "新标题", description: "新原因", body: "新正文" }, {});
-  assert.equal(updated.ok, true);
+  assert.equal(updated.ok, true, JSON.stringify(updated));
   assert.equal(updated.entry.body, "新正文");
   assert.equal(updated.entry.description, "新原因");
   const save = calls(h, "memory_save")[0];
-  assert.deepEqual(save.arguments, { id: "m_p1", text: "新正文", why: "新原因" });
-  assert.equal(h.memories.get("m_p1").tags.includes("kettu-project-beta"), true, "tags are kept by Magpie untouched");
+  assert.deepEqual(save.arguments, {
+    id: "m_p1", text: "新正文", why: "新原因",
+    tags: ["kettu-project-alpha", "kettu-project-beta", "shared", "kettu"]
+  });
+  assert.equal(h.memories.get("m_p1").tags.includes("kettu-project-beta"), true, "other project tags survive source-tag backfill");
+  assert.equal(h.memories.get("m_p1").tags.includes("kettu"), true);
 
   const globalUpdate = await h.api.memoryBackend.update({ layer: "global" }, "m_g1", { title: "改", description: "", body: "改过的正文" }, {});
   assert.equal(globalUpdate.ok, true);
   const lastSave = calls(h, "memory_save").at(-1);
   assert.equal("why" in lastSave.arguments, false, "an empty description sends no why");
+  assert.deepEqual(lastSave.arguments.tags, ["配色", "kettu"], "an existing global memory gets the Kettu tag without losing user tags");
   assert.equal(globalUpdate.entry.description, "用户明确要求", "Magpie keeps the existing why");
   assert.equal(globalUpdate.entry.title, "改过的正文");
 
@@ -415,7 +420,7 @@ test("M-011 Magpie line parsing keeps why markers and stored leading-# tags", as
   const literal = await h.api.memoryBackend.create({ layer: "global" }, { title: "t", description: "", body: "Do X (why: note)" }, {});
   assert.equal(literal.ok, true);
   assert.equal(literal.entry.title, "Do X (why: note)", "the write confirmation keeps the text sent");
-  assert.equal(literal.entry.description, "事实");
+  assert.equal(literal.entry.description, "事实 · #kettu", "the Kettu source tag is used in the fallback description");
   const why = await h.api.memoryBackend.create({ layer: "global" }, { title: "t", description: "outer (why: inner", body: "Why memory" }, {});
   assert.equal(why.ok, true);
   assert.equal(why.entry.description, "outer (why: inner");

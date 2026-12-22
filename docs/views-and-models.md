@@ -1,4 +1,4 @@
-# 视图与模型注入（0.19.2）
+# 视图与模型注入（0.19.3）
 
 插件显示名称为“Magpie · 喜鹊与狐狸”（`extensions["sh.kettu"].title`，`en` 与 `zh-CN` 相同），侧栏面板视图 `dashboard` 的标题同名。Kettu 的 manifest 没有图标字段，图标是插件目录里的 `assets/icon.png`（方形、256–1024 像素、不超过 512 KB 的 PNG/WebP/JPG，SVG 不被接受）；本插件的图标由 Kettu 官网的狐狸与 Magpie 官网的喜鹊组合而成，矢量源文件是 `assets/icon.svg`。
 
@@ -92,13 +92,13 @@ Magpie 的 scope 不使用（Docker 部署下只有“所有地方”），层�
 
 | Kettu 层 | Magpie 记忆 |
 |---|---|
-| global | 不带任何 `kettu-project-*` / `kettu-bot-*` 标签（普通标签不影响） |
-| project（key k） | 带标签 `kettu-project-<k>`；`<k>` 由 Kettu `projectKey` 规范化：小写、`[^a-z0-9._-]` 换成 `-`、合并连字符；≤40 字直接用，超长截断为 `<前缀><前段>-<8 位哈希>`。一条记忆可带多个项目标签，出现在多个项目里 |
-| bot（id） | 带标签 `kettu-bot-<id>`（同样的规范化） |
+| global | 没有 `kettu-project-*` / `kettu-bot-*` 保留标签；通过 Kettu 记忆后端新建时自动带普通标签 `kettu` |
+| project（key k） | 自动带普通标签 `kettu` 和保留标签 `kettu-project-<k>`；`<k>` 由 Kettu `projectKey` 规范化：小写、`[^a-z0-9._-]` 换成 `-`、合并连字符；≤40 字直接用，超长截断为 `<前缀><前段>-<8 位哈希>`。一条记忆可带多个项目标签，出现在多个项目里 |
+| bot（id） | 自动带普通标签 `kettu` 和保留标签 `kettu-bot-<id>`（同样的规范化） |
 
-`memory_search` 的 `tags` 是“全部包含”语义；project / bot 层查询传单个保留标签。Kettu 记忆请求在 `POST /mcp/magpie/memory` 上带 `X-Magpie-Mcp-Client: Kettu`（不改 MCP 会话），所以 Magpie 侧来源显示“来自 kettu”，写入的 scope 固定 `global`、`kind` 固定 `fact`。
+`memory_search` 的 `tags` 是“全部包含”语义；project / bot 层查询只用相应的保留标签。Kettu 记忆请求在 `POST /mcp/magpie/memory` 上带 `X-Magpie-Mcp-Client: Kettu`（不改 MCP 会话），所以 Magpie 侧来源显示“来自 kettu”，写入的 scope 固定 `global`、`kind` 固定 `fact`。这里的 `#kettu` 是 Kettu 记忆后端写入时添加的来源标签；直接从 Magpie Memory 工具创建的记忆不会被此插件自动打标签。
 
-字段映射（读 Magpie → Kettu 条目）：`id` 原样；`title` = `text` 第一行截 80 字；`description` = `why`（截 200，空时用「kind 中文名 · #普通标签」）；`body` = 完整 `text`；`createdAt` / `updatedAt` 用行里的更新时间。写 Kettu → Magpie：`text = body || title`（>2000 字返回 `invalid_params`），`why = description`（非空才传），`kind = fact`，`scope = global`，project / bot 层附加保留标签；更新带 `id` 只传 `text` 与 `why`（保留已有 kind/tags/scope）；删除调 `memory_forget`（归档）。`memory_search` / `memory_save` 的文本行由本地解析器解析：多行正文按两空格缩进，标签按 Magpie 的 ` #` 分隔（保留存储标签自带的 `#`），`pinned`、时间戳、`(why: …)` 只在最后一行找第一个标记（`why` 自身不含换行，含 ` (why: ` 也能完整读出）；写入确认时 `text` 用刚发送的值、非空 `why` 用发送值，避免正文里字面 ` (why: …)` 被误拆。
+字段映射（读 Magpie → Kettu 条目）：`id` 原样；`title` = `text` 第一行截 80 字；`description` = `why`（截 200，空时用「kind 中文名 · #普通标签」）；`body` = 完整 `text`；`createdAt` / `updatedAt` 用行里的更新时间。写 Kettu → Magpie：`text = body || title`（>2000 字返回 `invalid_params`），`why = description`（非空才传），`kind = fact`，`scope = global`，所有新建项附加普通来源标签 `kettu`，project / bot 层再附加保留标签；更新带 `id`，只更新 `text` 与 `why`，若已有记忆缺少 `kettu` 则连同全部已知标签一起补上（保留已有 kind/tags/scope）；删除调 `memory_forget`（归档）。`memory_search` / `memory_save` 的文本行由本地解析器解析：多行正文按两空格缩进，标签按 Magpie 的 ` #` 分隔（保留存储标签自带的 `#`），`pinned`、时间戳、`(why: …)` 只在最后一行找第一个标记（`why` 自身不含换行，含 ` (why: ` 也能完整读出）；写入确认时 `text` 用刚发送的值、非空 `why` 用发送值，避免正文里字面 ` (why: …)` 被误拆。
 
 `memory_create` 写前用 `memory_search` 查同一规范化文本（大小写、空白、末尾句号忽略，同 Magpie 的合并规则；关键词搜索无命中时再列出当前层与全部记忆核对，纯标点/表情文本也算）：若同文本已在**另一层**，返回 `duplicate` 而不写入——因为所有层都存 `scope: global`，Magpie 会按文本合并并把标签并到已有记忆上，静默移动层的归属；同层重复仍交给 Magpie 合并并返回该条。写入后若 Magpie 合并到了别的层（例如写前查询失败），也返回 `duplicate`/`invalid_response` 而不会返回 `ok`。
 

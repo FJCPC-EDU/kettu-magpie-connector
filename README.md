@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.2"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.3-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.3"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content"></a>
@@ -162,15 +162,15 @@
 
 插件声明了 Kettu 的 `memoryBackend`（id `magpie`），可以在「设置 → 记忆」里把 global / project / bot 任一层的记忆提供方选为 **Magpie 记忆**。选好后，Kettu 自带的记忆工具、会话启动记忆和 Kettu 记忆页都读写 Magpie 共享记忆，Kettu 的智能体和 Magpie 的智能体共用同一份记忆。
 
-Magpie 的 scope 不使用（Docker 部署下只有「所有地方」），层完全靠保留标签区分：
+Magpie 的 scope 不使用（Docker 部署下只有「所有地方」）；通过 Kettu 记忆后端新建的记忆都带普通来源标签 `kettu`，项目 / Bot 层再用保留标签区分：
 
 | Kettu 层 | Magpie 里的记忆 |
 | --- | --- |
-| global | 不带任何 `kettu-project-*` / `kettu-bot-*` 标签的记忆（带普通用户标签的也算） |
-| project（项目 k） | 带标签 `kettu-project-<k>` 的记忆；`<k>` 由 Kettu 的 projectKey 规范化（小写、非法字符转 `-`，最长 40 字，超长截断加短哈希）。一条记忆可以带多个项目标签，出现在多个项目里 |
-| bot（Bot id） | 带标签 `kettu-bot-<id>` 的记忆 |
+| global | 带普通标签 `kettu`，不带 `kettu-project-*` / `kettu-bot-*` 保留标签（其它普通用户标签也算全局） |
+| project（项目 k） | 带普通标签 `kettu` 和保留标签 `kettu-project-<k>`；`<k>` 由 Kettu 的 projectKey 规范化（小写、非法字符转 `-`，最长 40 字，超长截断加短哈希）。一条记忆可以带多个项目标签，出现在多个项目里 |
+| bot（Bot id） | 带普通标签 `kettu` 和保留标签 `kettu-bot-<id>` |
 
-字段映射：Magpie 记忆的 `text` 是 Kettu 条目的正文；`title` 取正文第一行（最多 80 字）；`description` 取 `why`（为空时显示「类型 · #标签」）；`createdAt` / `updatedAt` 取记忆的更新时间。通过 Kettu 新增记忆时，正文写入 Magpie 的 `text`、`description` 写入 `why`、`kind` 固定为 `fact`、`scope` 为所有地方，项目 / Bot 层自动附加对应保留标签；更新只改正文与原因，保留原有标签和类型；删除调用 `memory_forget`（归档）。面板里的记忆视图仍只读。
+字段映射：Magpie 记忆的 `text` 是 Kettu 条目的正文；`title` 取正文第一行（最多 80 字）；`description` 取 `why`（为空时显示「类型 · #标签」）；`createdAt` / `updatedAt` 取记忆的更新时间。通过 Kettu 新增记忆时，正文写入 Magpie 的 `text`、`description` 写入 `why`、`kind` 固定为 `fact`、`scope` 为所有地方，并自动添加 `kettu` 来源标签；项目 / Bot 层另外附加对应保留标签。直接使用 Magpie Memory 工具创建的记录不经过此插件，因此不自动添加 `kettu`。更新只改正文与原因，并在旧记忆缺少 `kettu` 时补上来源标签（保留其它已有标签和类型）；删除调用 `memory_forget`（归档）。面板里的记忆视图仍只读。
 
 几个细节：所有层都存 Magpie 的「所有地方」，而 Magpie 会按文本（忽略大小写、空白和末尾句号）在同一 scope 内合并，所以插件在新增前先搜索（搜索无结果时再列出当前层和全部记忆核对，纯标点/表情文本也能发现重复）：同一文本已在另一层时返回 `duplicate`，不会把标签加到旧记忆上；同层重复由 Magpie 合并。`read_memory`、更新和删除每次都会先在当前层重新查找（找不到时再用缓存条目的首行做带标签的查询），在 Magpie 里被编辑、归档或删除后会立即体现，归档的记忆不能再编辑或再次删除；会话启动记忆按更新时间从新到旧取最多 20 条并受字节预算限制，`total` 告诉 Kettu 还有多少条；无关键词时列表也按更新时间从新到旧，带关键词搜索时保持 Magpie 的相关度顺序。
 

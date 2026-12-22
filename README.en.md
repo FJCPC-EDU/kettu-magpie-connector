@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.2"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.19.3-fa5615?style=flat-square&labelColor=27272a" alt="release 0.19.3"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content"></a>
@@ -162,15 +162,15 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 
 The plugin declares a Kettu `memoryBackend` (id `magpie`); in **Settings → Memory** you can select **Magpie Memory** as the provider for the global, project and bot layers. Kettu's memory tools, session-start context and memory page then read and write Magpie shared memory, so Kettu's agents and Magpie's agents share one memory.
 
-Magpie's scope is not used (only "Everywhere" exists on Docker); layers are told apart by reserved tags:
+Magpie's scope is not used (only "Everywhere" exists on Docker). Memories newly created through Kettu's memory backend always carry the ordinary source tag `kettu`; project / Bot layers add a reserved tag as well:
 
 | Kettu layer | Memory in Magpie |
 | --- | --- |
-| global | memories with no `kettu-project-*` / `kettu-bot-*` tag (ordinary user tags are fine) |
-| project (key k) | memories carrying `kettu-project-<k>`; `<k>` is Kettu's project key normalized (lower case, non `[a-z0-9._-]` to `-`, at most 40 chars, truncated with a short hash). One memory may carry several project tags and appear in several projects |
-| bot (id) | memories carrying `kettu-bot-<id>` |
+| global | carries `kettu`, with no reserved `kettu-project-*` / `kettu-bot-*` tag (other ordinary user tags are fine) |
+| project (key k) | carries `kettu` and `kettu-project-<k>`; `<k>` is Kettu's project key normalized (lower case, non `[a-z0-9._-]` to `-`, at most 40 chars, truncated with a short hash). One memory may carry several project tags and appear in several projects |
+| bot (id) | carries `kettu` and `kettu-bot-<id>` |
 
-Field mapping: Magpie `text` is the Kettu entry body; `title` is the first line of the text (up to 80 chars); `description` is `why` (falling back to "kind · #tags"); `createdAt` / `updatedAt` come from the memory's update time. Creating a memory from Kettu writes the body to `text`, `description` to `why`, `kind` is `fact`, scope is Everywhere, and project / Bot layers add the reserved tag; updates change only text and why and keep tags and kind; delete calls `memory_forget` (archive). The panel's own memory view stays read-only.
+Field mapping: Magpie `text` is the Kettu entry body; `title` is the first line of the text (up to 80 chars); `description` is `why` (falling back to "kind · #tags"); `createdAt` / `updatedAt` come from the memory's update time. Creating a memory from Kettu writes the body to `text`, `description` to `why`, `kind` is `fact`, scope is Everywhere, and automatically adds the `kettu` source tag plus the project / Bot reserved tag when applicable; updates change only text and why, add the `kettu` source tag if missing and keep other tags and kind; delete calls `memory_forget` (archive). Memories created directly with Magpie Memory tools do not pass through this plugin and are not automatically tagged. The panel's own memory view stays read-only.
 
 Details: every layer saves in Magpie's Everywhere scope, and Magpie merges by text (case, spacing and trailing full stop ignored) within one scope, so creation searches first (and, when search finds nothing, lists the layer and all memories to compare, so punctuation- or emoji-only text is covered too): when the same text already lives in another layer the plugin returns `duplicate` instead of adding a tag to the old memory; duplicates in the same layer are merged by Magpie. `read_memory`, update and delete always look again in the current layer first (falling back to a tagged search of the cached entry's first line when the id sits past 50), so edits, archives and removals in Magpie show at once, and archived memories can no longer be edited or deleted again; session-start context takes at most 20 entries newest-updated-first within its byte budget, with `total` telling Kettu how many more exist; lists without a query are newest-updated-first too, while keyword searches keep Magpie's relevance order.
 

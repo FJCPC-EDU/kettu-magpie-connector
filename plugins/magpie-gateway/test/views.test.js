@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.19.2 dashboard: every declared view is answered by the
+// Contract tests for the 0.19.3 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -549,7 +549,8 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
     { id: "m_g", text: "全局正文", why: "短原因", kind: "fact", scope: "everywhere", tags: ["tagx", "配色"], updated: "2026-12-20T10:00:00Z" },
     { id: "m_p", text: "项目正文第一行\n项目正文第二行", why: "项目原因", kind: "rule", scope: "everywhere", tags: ["kettu-project-kettu-magpie", "shared", "topic"], updated: "2026-12-20T09:00:00Z" },
     { id: "m_b", text: "Bot 决定", why: "", kind: "episode", scope: "everywhere", tags: ["kettu-bot-bot1"], updated: "2026-12-20T08:00:00Z" },
-    { id: "m_x", text: "跨层", why: "", kind: "mystery", scope: "everywhere", tags: ["kettu-project-a", "kettu-bot-b", "u1", "u2", "u3"], updated: "2026-12-20T07:00:00Z" }
+    { id: "m_x", text: "跨层", why: "", kind: "mystery", scope: "everywhere", tags: ["kettu-project-a", "kettu-bot-b", "u1", "u2", "u3"], updated: "2026-12-20T07:00:00Z" },
+    { id: "m_k", text: "Kettu 写入", why: "source tag", kind: "fact", scope: "everywhere", tags: ["kettu"], updated: "2026-12-20T06:00:00Z" }
   ] };
   const { api } = makeViewHarness({ memoryData });
   await api.viewAction("dashboard", "module-memory");
@@ -570,6 +571,9 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
     { text: "#tagx", tone: "neutral" }, { text: "#配色", tone: "neutral" }
   ]);
   assert.equal(row("m_g").subtitle.split("\n")[0], "全局正文");
+  assert.deepEqual(row("m_k").badges, [
+    { text: "事实", tone: "info" }, { text: "全局", tone: "success" }, { text: "#kettu", tone: "neutral" }
+  ], "the Kettu source tag is visible even for a global memory");
   assert.deepEqual(row("m_b").badges, [{ text: "决定", tone: "info" }, { text: "Bot", tone: "success" }]);
   assert.equal(row("m_b").title, "Bot 决定");
   assert.equal(row("m_b").subtitle, undefined);
