@@ -1,6 +1,6 @@
 // @ts-nocheck
 "use strict";
-// Contract tests for the 0.19.3 dashboard: every declared view is answered by the
+// Contract tests for the 0.19.4 dashboard: every declared view is answered by the
 // script, and every answer fits Kettu's own view checks. The frozen 43-case contract in
 // contract.test.js is left untouched.
 const assert = require("node:assert/strict");
@@ -559,9 +559,10 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
   const row = (/** @type {string} */ id) => data.rows.find((item) => item.id === id);
   assert.equal(row("m_p").title, "项目原因");
   assert.deepEqual(row("m_p").badges, [
-    { text: "规则", tone: "info" }, { text: "项目", tone: "success" },
-    { text: "#shared", tone: "neutral" }, { text: "#topic", tone: "neutral" }
-  ], "all four tags stay pills beside the title");
+    { text: "规则", tone: "info" }, { text: "kettu-magpie", tone: "danger" },
+    { text: "#shared", tone: "neutral" }
+  ], "the project key is shown as a red badge beside ordinary tags");
+  assert.match(row("m_p").subtitle, /#topic/, "a badge that does not fit on the phone stays visible in the subtitle");
   assert.equal(row("m_p").end, undefined, "with four tags the right-hand time cannot fit beside them");
   const projectLines = row("m_p").subtitle.split("\n");
   assert.deepEqual(projectLines.slice(0, 2), ["项目正文第一行", "项目正文第二行"], "the memory text is still what a phone shows first");
@@ -572,14 +573,14 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
   ]);
   assert.equal(row("m_g").subtitle.split("\n")[0], "全局正文");
   assert.deepEqual(row("m_k").badges, [
-    { text: "事实", tone: "info" }, { text: "全局", tone: "success" }, { text: "#kettu", tone: "neutral" }
-  ], "the Kettu source tag is visible even for a global memory");
+    { text: "事实", tone: "info" }, { text: "kettu", tone: "warning" }, { text: "全局", tone: "success" }
+  ], "the Kettu source tag is shown without # in orange even for a global memory");
   assert.deepEqual(row("m_b").badges, [{ text: "决定", tone: "info" }, { text: "Bot", tone: "success" }]);
   assert.equal(row("m_b").title, "Bot 决定");
   assert.equal(row("m_b").subtitle, undefined);
   assert.match(row("m_b").end, /^\d{2}-\d{2} \d{2}:\d{2}$/, "a row with two tags keeps its time on the right");
   assert.deepEqual(row("m_x").badges, [
-    { text: "记忆", tone: "info" }, { text: "项目 + Bot", tone: "success" },
+    { text: "记忆", tone: "info" }, { text: "a", tone: "danger" }, { text: "Bot", tone: "success" },
     { text: "#u1 #u2 #u3", tone: "neutral" }
   ]);
   const shownTime = (/** @type {any} */ item) => item.end || (item.subtitle || "").split("\n").pop();
@@ -590,6 +591,8 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
   assert.equal(detail.fields.find((/** @type {any} */ field) => field.label === "类型").value, "规则");
   assert.equal(detail.fields.find((/** @type {any} */ field) => field.label === "层").value, "项目");
   assert.equal(detail.fields.find((/** @type {any} */ field) => field.label === "标签").value, "#shared #topic");
+  const sourceDetail = await api.viewData("memory-detail", { id: "m_k" });
+  assert.deepEqual(sourceDetail.fields.find((/** @type {any} */ field) => field.label === "来源"), { label: "来源", value: "kettu" });
 });
 
 test("V-008b memory is limited to ten rows and paged with previous/next actions", async () => {
@@ -1291,7 +1294,7 @@ test("V-031 quota and memory row tags fit a narrow phone, and whatever cannot is
   // A memory row whose tags and time cannot share the width keeps all its tags and moves the time.
   await api.viewAction("dashboard", "module-memory");
   const memory = (await api.viewData("dashboard")).rows.find((row) => row.id === "m_many");
-  assert.deepEqual(memory.badges.map((badge) => badge.text), ["事实", "项目", "#alpha #beta #gamma"]);
+  assert.deepEqual(memory.badges.map((badge) => badge.text), ["事实", "a", "#alpha #beta #gamma"]);
   assert.equal(memory.end, undefined);
   assert.match(shownTime(memory), /^\d{2}-\d{2} \d{2}:\d{2}$/);
   const two = (await api.viewData("dashboard")).rows.find((row) => row.id === "m_two");

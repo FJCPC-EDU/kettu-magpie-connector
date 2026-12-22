@@ -136,16 +136,30 @@ function memoryLayerLabel(tags) {
   if (bot) return "Bot";
   return "全局";
 }
-/** Magpie tags the user set, leaving out the reserved layer tags that the layer badge already shows.
+/** Magpie tags the user set, leaving out Kettu's source and reserved layer tags.
  * @param {unknown} tags @returns {string[]} */
 function memoryUserTags(tags) {
   /** @type {string[]} */ const out = [];
   for (const raw of Array.isArray(tags) ? tags : []) {
     const tag = str(raw);
-    if (tag && !isReservedMemoryTag(tag) && !out.includes(tag)) out.push(tag);
+    if (tag && tag !== MEMORY_SOURCE_TAG && !isReservedMemoryTag(tag) && !out.includes(tag)) out.push(tag);
   }
   return out;
 }
+/** Kettu project keys carried by reserved tags, shown as names rather than a generic layer label.
+ * @param {unknown} tags @returns {string[]} */
+function memoryProjectLabels(tags) {
+  /** @type {string[]} */ const out = [];
+  for (const raw of Array.isArray(tags) ? tags : []) {
+    const tag = str(raw);
+    if (!tag.startsWith(MEMORY_PROJECT_PREFIX)) continue;
+    const key = tag.slice(MEMORY_PROJECT_PREFIX.length);
+    if (key && !out.includes(key)) out.push(key);
+  }
+  return out;
+}
+/** @param {unknown} tags @returns {boolean} */
+function hasMemorySourceTag(tags) { return Array.isArray(tags) && tags.some((tag) => str(tag) === MEMORY_SOURCE_TAG); }
 /** Magpie's text sameness for merge: case, spacing and trailing sentence marks ignored. @param {unknown} value */
 function memoryNorm(value) {
   return str(value).toLowerCase().trim().replace(/\s+/g, " ").replace(/[.。!！ ]+$/, "");
@@ -1360,6 +1374,7 @@ function createPluginApi(options = {}) {
       { label: "类型", value: memoryKindLabel(entry.kind) },
       { label: "层", value: memoryLayerLabel(entry.tags) }
     ];
+    if (hasMemorySourceTag(entry.tags)) fields.push({ label: "来源", value: "kettu" });
     if (tags.length) fields.push({ label: "标签", value: cutText(tags.map((tag) => "#" + tag).join(" "), VIEW_LIMITS.fieldValue) });
     fields.push({ label: "更新时间", value: fmtTime(entry.updated) });
     if (entry.why) fields.push({ label: "原因", value: cutText(str(entry.why), VIEW_LIMITS.fieldValue) });
@@ -1646,7 +1661,7 @@ function createPluginApi(options = {}) {
       const result = await recentMemory({ limit: 100 });
       if (result.code) return problemView(result, "memory");
       const allEntries = result.entries;
-      const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags), ...memoryUserTags(entry.tags)));
+      const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags), ...memoryProjectLabels(entry.tags), ...(hasMemorySourceTag(entry.tags) ? ["kettu"] : []), ...memoryUserTags(entry.tags)));
       const total = entries.length;
       const page = pageInfo("memory", total);
       if (allEntries.length === 0) return { scope: ["没有记忆"], rows: [noteRow("memory", "没有记忆", "Magpie 里还没有有效的记忆。")], actions: dashboardActions("memory") };
@@ -1657,9 +1672,16 @@ function createPluginApi(options = {}) {
         const firstLine = (text.split("\n")[0] || "").trim();
         const rest = text.slice(firstLine.length).trim();
         const tags = memoryUserTags(entry.tags);
+        const projectLabels = memoryProjectLabels(entry.tags);
         const badges = [
           { text: cutText(memoryKindLabel(entry.kind), VIEW_LIMITS.badgeText), tone: "info" },
-          { text: cutText(memoryLayerLabel(entry.tags), VIEW_LIMITS.badgeText), tone: "success" }
+          ...(hasMemorySourceTag(entry.tags) ? [{ text: "kettu", tone: "warning" }] : []),
+          ...(projectLabels.length
+            ? projectLabels.map((label) => ({ text: cutText(label, VIEW_LIMITS.badgeText), tone: "danger" }))
+            : [{ text: cutText(memoryLayerLabel(entry.tags), VIEW_LIMITS.badgeText), tone: "success" }]),
+          ...(projectLabels.length && (Array.isArray(entry.tags) && entry.tags.some((tag) => str(tag).startsWith(MEMORY_BOT_PREFIX)))
+            ? [{ text: "Bot", tone: "success" }]
+            : [])
         ];
         const tagBadges = tags.length > 2
           ? [{ text: cutText(clip(tags.map((tag) => "#" + tag).join(" "), 22), VIEW_LIMITS.badgeText), tone: "neutral" }]
@@ -1672,7 +1694,7 @@ function createPluginApi(options = {}) {
           end: cutText(fmtTime(entry.updated), VIEW_LIMITS.end),
           mono: false,
           actions: [{ id: "open", label: "查看完整记忆", icon: "info", open: openView("memory-detail", { id: entry.id, memoryQuery: query, from }) }]
-        });
+        }, 2);
       });
       const scope = pagedScope(page, `${total} 条`);
       const find = findRow("memory-find", "记忆", "按正文、原因、类型或标签查找", query, openView("memory-search", { memoryQuery: query, from }));
@@ -2023,7 +2045,7 @@ function createPluginApi(options = {}) {
     /** @type {Input} */ const args = { text: prepared.text, kind: "fact", scope: "global" };
     if (prepared.why) args.why = prepared.why;
     // Kettu-origin memories always get a visible source tag. Project/Bot scope stays separate
-    // in its reserved tag, so the dashboard can show both `#kettu` and the layer badge.
+    // in its reserved tag, so the dashboard can show both the Kettu source and layer badges.
     args.tags = layer.tag ? [MEMORY_SOURCE_TAG, layer.tag] : [MEMORY_SOURCE_TAG];
     const result = await memoryMcp("memory_save", args);
     if (result.code) return memoryFailure(result);
