@@ -18,8 +18,6 @@
   /** @type {Record<string, any>|null} */ let data = null;
   /** The compact item the composer shows, computed by the plugin's script. */
   /** @type {Record<string, any>|null} */ let status = null;
-  /** The second quota window's status line, when the pinned provider has two. */
-  /** @type {Record<string, any>|null} */ let status2 = null;
   let state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { skill: "", mcp: "", memory: "" } };
   /** What the list of the current module shows: null for its list. */
   /** @type {{ source: string, name: string, id: string }|null} */ let detail = null;
@@ -51,10 +49,10 @@
     for (const kid of kids) if (kid !== null && kid !== undefined && kid !== false) el.appendChild(typeof kid === "string" ? doc.createTextNode(kid) : kid);
     return el;
   }
-  /** @param {string[]} paths @param {string} [cls] */
-  function icon(paths, cls) {
+  /** @param {string[]} paths @param {string} [cls] @param {string} [viewBox] */
+  function icon(paths, cls, viewBox) {
     const svg = doc.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("viewBox", viewBox || "0 0 16 16");
     if (cls) svg.setAttribute("class", cls);
     svg.setAttribute("aria-hidden", "true");
     for (const d of paths) {
@@ -67,6 +65,10 @@
   const STATUS_ICONS = {
     chart: ["M3 13V8", "M8 13V3", "M13 13V6"],
     alert: ["M8 3.8v4.6", "M8 11.4v.2"]
+  };
+  /** The provider mark the manifest slot uses for its line (Codex / OpenAI), drawn filled. */
+  const STATUS_MARKS = {
+    codex: { viewBox: "2 2 20 20", paths: ["M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z"] }
   };
   /** @param {string} tone @param {string} text */
   const chip = (tone, text) => h("span", { class: "chip", "data-tone": tone }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { text }));
@@ -204,10 +206,12 @@
     return card;
   }
 
-  /** One line of the composer status preview, mirroring a native statusbar item. @param {Record<string, any>} item */
+  /** One line of the composer status preview, mirroring the native statusbar item. @param {Record<string, any>} item */
   function previewLine(item) {
     const line = h("div", { class: "preview__line", "data-tone": String(item.tone || "neutral") });
-    line.appendChild(icon(STATUS_ICONS[item.icon] || STATUS_ICONS.chart, "preview__icon"));
+    const mark = item.mark && STATUS_MARKS[item.mark];
+    const glyph = mark ? icon(mark.paths, "preview__icon preview__icon--mark", mark.viewBox) : icon(STATUS_ICONS[item.icon] || STATUS_ICONS.chart, "preview__icon");
+    line.appendChild(glyph);
     line.appendChild(h("span", { class: "preview__text", text: String(item.text || "") }));
     if (item.value) line.appendChild(h("span", { class: "preview__value", text: String(item.value) }));
     if (typeof item.progress === "number" && Number.isFinite(item.progress)) {
@@ -217,7 +221,7 @@
     }
     return line;
   }
-  /** The compact lines under the composer, exactly as the two slots show them. */
+  /** The compact line under the composer, exactly as the statusbar item shows it. */
   function renderPreview() {
     const box = $("preview");
     box.textContent = "";
@@ -226,10 +230,8 @@
       box.appendChild(h("span", { class: "preview__empty", text: t("pinPreviewEmpty") }));
       return;
     }
-    const detail = [status.detail, status2 && status2 !== status ? status2.detail : ""].filter(Boolean).join(" · ");
-    if (detail) box.setAttribute("title", detail); else box.removeAttribute("title");
+    if (status.detail) box.setAttribute("title", String(status.detail)); else box.removeAttribute("title");
     box.appendChild(previewLine(status));
-    if (status2 && status2.progress !== undefined) box.appendChild(previewLine(status2));
   }
 
   /** One injection control action; the script answers with a fresh models panel. @param {Record<string, any>} action */
@@ -629,7 +631,6 @@
     const msg = /** @type {Record<string, any>} */ (message);
     if (msg.type === "status") {
       status = msg.status && typeof msg.status === "object" ? msg.status : null;
-      status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
       if (!dirty && msg.state) applyState(msg.state);
       renderPreview();
       return;
@@ -641,7 +642,6 @@
     data = msg;
     injectBusy = false;
     status = msg.status && typeof msg.status === "object" ? msg.status : null;
-    status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
     busy = false;
     $("refresh").removeAttribute("data-busy");
     // The stored state only fills a panel the user has not changed yet; afterwards the panel leads.

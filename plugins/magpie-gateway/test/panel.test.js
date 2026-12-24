@@ -107,8 +107,8 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.equal(shown.includes("Bearer"), false);
   assert.equal(shown.includes("token estimate"), false, "a bucket the plugin never counts is not a bar");
   assert.equal(shown.includes("sign-in refused"), false, "the gateway's own error text is not shown");
-  assert.deepEqual(message.status, { text: "ChatGPT · 5h", value: "已用：69%", tone: "success", icon: "chart", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 69 }, "the panel receives the exact compact status for its pinned provider");
-  assert.deepEqual(message.statusSecond, { text: "ChatGPT · 7d", value: "已用：15%", tone: "success", icon: "chart", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 15 }, "a second window arrives as its own line for the composer");
+  assert.deepEqual(message.status, { text: "ChatGPT · 5h", value: "已用：69% · 7d 已用：15%", tone: "success", mark: "codex", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 69 }, "the panel receives one merged compact status with the Codex mark for its pinned provider");
+  assert.equal("statusSecond" in message, false, "there is no separate second status line");
 });
 
 test("P-002 every other module is sent its own rows, and a detail route its one item", async () => {
@@ -160,17 +160,15 @@ test("P-003 the status line under the composer follows the pinned provider and m
   const auto = await api.quotasStatus({ state: {}, locale: "zh-CN" });
   assert.equal(auto.ok, true);
   assert.equal(auto.status.text, "ChatGPT · 5h", "automatic picks the provider with the highest used share");
-  assert.equal(auto.status.value, "剩余：31%");
-  assert.equal(auto.status.progress, 31, "the bar draws the remaining share in remaining mode");
-  assert.equal(auto.status.tone, "success");
-  assert.equal(auto.status.icon, "chart");
-  assert.equal(auto.second.text, "ChatGPT · 7d");
-  assert.equal(auto.second.value, "剩余：85%");
-  assert.equal(auto.second.progress, 85);
+  assert.equal(auto.status.value, "剩余：31% · 7d 剩余：85%", "both windows share one line, each percent carrying its used/remaining word");
+  assert.equal(auto.status.progress, 31, "the bar draws the first window's remaining share");
+  assert.equal(auto.status.tone, "success", "the tone follows the most used window (69%)");
+  assert.equal(auto.status.mark, "codex", "the ChatGPT provider gets the Codex mark");
+  assert.equal("icon" in auto.status, false, "the manifest slot supplies the Codex mark");
+  assert.equal("second" in auto, false, "a provider with two windows still sends one status item");
 
   const used = await api.quotasStatus({ state: { pinned: "provider:codex", mode: "used" }, locale: "en" });
-  assert.deepEqual(used.status, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", icon: "chart", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
-  assert.deepEqual(used.second, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", icon: "chart", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 15 });
+  assert.deepEqual(used.status, { text: "ChatGPT · 5h", value: "Used: 69% · 7d Used: 15%", tone: "success", mark: "codex", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
 
   const wb = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "zh-CN" });
   assert.equal(wb.status.text, "WorkBuddy");
@@ -178,21 +176,18 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal(wb.status.progress, 71);
   assert.match(wb.status.detail, /总积分 剩余 70\.81%/);
   assert.match(wb.status.detail, /1 个账号异常/);
-  assert.equal(wb.second, null, "a provider with one window shows no second line");
 
   const wallet = await api.quotasStatus({ state: { pinned: "provider:ac" }, locale: "zh-CN" });
   assert.deepEqual(wallet.status, { text: "AC", value: "$745.19", tone: "success", icon: "chart", detail: "AC · 余额 $745.19" }, "a wallet has no progress bar");
-  assert.equal(wallet.second, null);
 
   const failed = await api.quotasStatus({ state: { pinned: "provider:om" }, locale: "zh-CN" });
   assert.equal(failed.status.value, "额度未知");
   assert.equal(failed.status.tone, "danger");
   assert.equal(failed.status.icon, "alert");
   assert.equal("progress" in failed.status, false);
-  assert.equal(failed.second, null);
 
   const hidden = await api.quotasStatus({ state: { pinned: "none" } });
-  assert.deepEqual(hidden, { version: 1, ok: true, status: null, second: null, pinned: "none" }, "choosing not to show a bar hides it");
+  assert.deepEqual(hidden, { version: 1, ok: true, status: null, pinned: "none" }, "choosing not to show a bar hides it");
   const missing = await api.quotasStatus({ state: { pinned: "provider:gone" }, locale: "zh-CN" });
   assert.equal(missing.status.text, "ChatGPT · 5h", "a pinned provider that vanished falls back to automatic instead of showing an empty line");
   assert.equal(missing.pinned, "auto");
@@ -210,11 +205,9 @@ test("P-004 the status item stays compact and carries a tone for every threshold
   assert.equal(one.progress, 5);
   assert.equal(one.text.length <= 80, true);
   assert.equal(one.value.length <= 24, true);
-  assert.equal(one.value, "剩余：5%", "the percent carries its used/remaining word");
+  assert.equal(one.value, "剩余：5% · 7d 剩余：60%", "two windows share one line with each percent carrying its used/remaining word");
   assert.equal(one.detail.length <= 200, true);
   assert.match(one.detail, /5h.*5%.*7d.*60%.*30d.*80%.*90d.*90%/);
-  assert.equal(oneResult.second.value, "剩余：60%", "two windows become two progress lines");
-  assert.equal(oneResult.second.progress, 60);
   const two = (await api.quotasStatus({ state: { pinned: "provider:two" }, locale: "zh-CN" })).status;
   assert.equal(two.tone, "warning", "70% is warning");
   assert.equal(two.progress, 30);
@@ -469,17 +462,13 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(posted[0][0].module, "quotas");
     assert.equal(posted[0][0].state.pinned, "auto");
     assert.equal(posted[0][0].status.text, "ChatGPT · 5h");
-    assert.equal(posted[0][0].statusSecond.text, "ChatGPT · 7d");
-    assert.equal(setItems.length, 2, "opening the panel syncs both status-bar lines");
+    assert.equal(posted[0][0].status.value, "剩余：31% · 7d 剩余：85%");
+    assert.equal("statusSecond" in posted[0][0], false);
+    assert.equal(setItems.length, 1, "opening the panel syncs the one status-bar line");
     assert.equal(setItems[0][0], "quota-status");
     assert.equal(setItems[0][1].text, "ChatGPT · 5h");
+    assert.equal(setItems[0][1].value, "剩余：31% · 7d 剩余：85%");
     assert.deepEqual(setItems[0][2], { refreshSeconds: 15 });
-    assert.equal(setItems[1][0], "quota-status-2");
-    assert.equal(setItems[1][1].text, "ChatGPT · 7d");
-    assert.equal(setItems[1][1].progress, 85);
-    assert.deepEqual(setItems[1][2], { refreshSeconds: 15 });
-    const pulledSecond = await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" });
-    assert.equal(pulledSecond.text, "ChatGPT · 7d", "the second slot reads the second window of the same stored pin");
 
     // A route to another module keeps the current module's keyword and stores the module.
     assert.deepEqual(await page({ type: "route", route: { module: "models" } }), { sent: true });
@@ -499,24 +488,21 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(posted[3][0].status.text, "WorkBuddy");
     assert.equal(posted[3][0].status.value, "已用：29.19%");
     assert.equal(posted[3][0].status.progress, 29);
-    assert.equal(posted[3][0].statusSecond, null, "a single-window provider has no second line");
-    const stateItems = setItems.slice(-2);
-    assert.equal(stateItems[0][0], "quota-status");
-    assert.equal(stateItems[0][1].text, "WorkBuddy");
-    assert.equal(stateItems[1][0], "quota-status-2");
-    assert.equal(stateItems[1][1], null, "the second slot is cleared for a single-window provider");
+    assert.equal("statusSecond" in posted[3][0], false);
+    const stateItem = setItems[setItems.length - 1];
+    assert.equal(stateItem[0], "quota-status");
+    assert.equal(stateItem[1].text, "WorkBuddy");
 
     const pulled = await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" });
     assert.equal(pulled.text, "WorkBuddy", "the slot reads the same stored pin");
     assert.equal(pulled.refreshSeconds, 15);
     assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
 
-    // Hiding the status bar clears both composer slots.
+    // Hiding the status bar clears the composer slot.
     assert.deepEqual(await page({ type: "state", state: { pinned: "none" } }), { saved: true });
     assert.equal(posted[posted.length - 1][0].status, null);
-    assert.deepEqual(setItems.slice(-2).map((call) => call[1]), [null, null]);
+    assert.equal(setItems[setItems.length - 1][1], null);
     assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" }), undefined, "a null item from the only listener means no line under the composer");
-    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
 
     // The plugin page is the same panel, and so is the fixed page in the sidebar.
     assert.deepEqual(await answer("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true });
