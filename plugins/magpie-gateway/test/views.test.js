@@ -155,7 +155,7 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   const statusSlots = (ext.slots || []).filter((entry) => entry.slot === "statusbar.item");
   assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status", "quota-status-2"], "two compact quota lines under the composer");
   assert.ok(statusSlots.every((entry) => entry.view === undefined), "statusbar lines declare no view so Kettu shows them by default instead of treating them as optional shortcuts");
-  assert.deepEqual(ext.slots.filter((entry) => entry.slot === "island.item").map((entry) => [entry.id, entry.view]), [["quota-island", "dashboard"]], "the optional macOS island line opens the panel directly");
+  assert.equal((ext.slots || []).some((entry) => entry.slot === "island.item"), false, "no island slot is declared");
   for (const action of ext.actions || []) assert.match(action.id, /^[A-Za-z0-9_.:-]{1,64}$/);
   assert.ok(manifest.description.length > 120 && manifest.description.length <= 2000, "the manifest description carries the listing about text");
   const flatDescription = manifest.description.replace(/\s+/g, " ").trim();

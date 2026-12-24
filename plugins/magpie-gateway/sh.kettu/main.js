@@ -117,7 +117,6 @@ const INJECT_NAME = "Magpie";
 const INJECT_KEY_SETTING = "credential";
 const INJECT_PROTOCOLS = ["anthropic", "chat", "responses", "gemini"];
 const INJECT_MINUTES_MAX = 1440;
-const ISLAND_SLOT = "quota-island";
 const COMMANDS_KEY = "commands";
 const COMMAND_SYNC_MS = 120000;
 const MEMORY_TAG_KEY = "memory-tag";
@@ -1491,24 +1490,6 @@ function createPluginApi(options = {}) {
       return fail("INJECT_FAILED", "Kettu refused the model provider; check its permissions and the gateway address", { detail: cutText(error instanceof Error ? error.message : String(error), 200) });
     }
   }
-  /** A compact quota reading for the hover-expanded island: one summary bar set per provider, no accounts.
-   * @param {Input} [input] @returns {Promise<Result>} */
-  async function islandMessage(input = {}) {
-    const rawState = panelState(input.state);
-    const resolvedState = resolvePanelState(rawState, null);
-    let result;
-    try { result = await readQuotas({ fresh: input.fresh !== false }); }
-    catch { result = fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later"); }
-    if (result.code) {
-      const code = str(result.code);
-      const [status] = quotaStatusItems([], { pinned: resolvedState.pinned, mode: resolvedState.mode, locale: input.locale, error: { code } });
-      return { type: "island", version: 1, ok: false, code, hint: failureHint(code, input.locale), status: panelStatusValue({ code, status }), statusSecond: null, at: new Date().toISOString() };
-    }
-    const groups = quotaPageGroups(result.entries, 0);
-    const resolved = resolvePanelState(rawState, groups);
-    const [status, second] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale });
-    return { type: "island", version: 1, ok: true, groups, state: resolved, status: panelStatusValue({ code: null, status }), statusSecond: panelStatusValue({ code: null, status: second }), at: new Date().toISOString() };
-  }
   /** Calls one tool of a gateway MCP server through the hub, after checking the hub lists it.
    * @param {Input} input @returns {Promise<Result>} */
   async function callMcp(input) {
@@ -2739,7 +2720,7 @@ function createPluginApi(options = {}) {
     memoryBackend,
     loadCredentials: async () => { const off = disabled(); if (off) return off; const value = await credential(); return value.code ? value : { version: 1, ok: true }; },
     buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, skillAttachment, queryMemory, writeMemory, mcpTools, mcpToolCall, callMcp, listMcpTools,
-    listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, islandMessage, commandCatalog, injectModels,
+    listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, commandCatalog, injectModels,
     getCapabilities: async () => ({ version: 1, tools: tools.map(name => ({ name, exposedName: `magpie-gateway__${name}` })) }),
     /** @param {Input} [input] */
     getStatus: async (input = {}) => input.models ? { version: 1, initialized, enabled, ...input } : ({ version: 1, initialized, enabled, ...states }),
@@ -2950,7 +2931,6 @@ exports.PHONE_TEXT_WIDTH = PHONE_TEXT_WIDTH;
 exports.INJECT_PROTOCOLS = INJECT_PROTOCOLS;
 exports.INJECT_MINUTES_MAX = INJECT_MINUTES_MAX;
 exports.INJECT_SCHEDULE = INJECT_SCHEDULE;
-exports.ISLAND_SLOT = ISLAND_SLOT;
 exports.injectState = injectState;
 exports.injectProviderBase = injectProviderBase;
 exports.injectIntervalText = injectIntervalText;
@@ -3152,11 +3132,6 @@ async function panelStored() {
       const stored = await panelStored();
       const route = object(message.route) ? message.route : null;
       const query = typeof message.query === "string" ? message.query : undefined;
-      if (message.type === "island") {
-        const said = await runtimeApi.islandMessage({ fresh: message.fresh !== false, state: stored, locale });
-        await kettu.call("ui.postMessage", said, { frame: request.frame });
-        return { sent: true };
-      }
       if (message.type === "inject") {
         const op = str(message.op);
         let state = await injectStored();
@@ -3225,14 +3200,13 @@ async function panelStored() {
     if (!object(request)) return undefined;
     const second = request.slot === "statusbar.item" && request.id === QUOTA_STATUS_SLOT_2;
     const bar = request.slot === "statusbar.item" && request.id === QUOTA_STATUS_SLOT;
-    const island = request.slot === "island.item" && request.id === ISLAND_SLOT;
-    if (!bar && !second && !island) return undefined;
+    if (!bar && !second) return undefined;
     const locale = str(request.locale) || "zh-CN";
     try {
       const runtimeApi = await runtime();
       const answer = await runtimeApi.quotasStatus({ state: await panelStored(), locale, fresh: false });
       const status = panelStatusValue(answer);
-      const item = island ? status : second ? (status ? answer.second || null : null) : status;
+      const item = second ? (status ? answer.second || null : null) : status;
       return item ? { ...item, refreshSeconds: 15 } : null;
     } catch (error) {
       if (second) return null;

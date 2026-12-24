@@ -33,11 +33,6 @@
   /** @type {{ el: HTMLElement, meta: HTMLElement|null, bar: Record<string, any>, card: number }[]} */ let live = [];
   /** @type {Map<string, HTMLElement>} */ let byKey = new Map();
   /** @type {HTMLElement|null} */ let tipRow = null;
-  /** The island's own quota reading, and whether an injection or island request is in flight. */
-  /** @type {Record<string, any>|null} */ let islandData = null;
-  let islandBusy = false;
-  let islandAsked = 0;
-  let islandTimer = 0;
   let injectBusy = false;
   /** @param {string} key @param {Record<string, unknown>} [vars] */
   const t = (key, vars) => model.t(key, vars);
@@ -229,78 +224,14 @@
     if (!status) {
       box.removeAttribute("title");
       box.appendChild(h("span", { class: "preview__empty", text: t("pinPreviewEmpty") }));
-      renderIsland();
       return;
     }
     const detail = [status.detail, status2 && status2 !== status ? status2.detail : ""].filter(Boolean).join(" · ");
     if (detail) box.setAttribute("title", detail); else box.removeAttribute("title");
     box.appendChild(previewLine(status));
     if (status2 && status2.progress !== undefined) box.appendChild(previewLine(status2));
-    renderIsland();
   }
 
-  /** The island's pill (the same compact item as the composer bar) and its expanded quota panel. */
-  function renderIsland() {
-    const island = $("island"), pill = $("island-pill"), panel = $("island-panel");
-    if (!island || !pill || !panel) return;
-    island.setAttribute("aria-label", t("islandLabel"));
-    island.setAttribute("data-tone", status && status.tone ? String(status.tone) : "neutral");
-    pill.textContent = "";
-    pill.appendChild(icon(STATUS_ICONS[status && status.icon] || STATUS_ICONS.chart, "island__icon"));
-    pill.appendChild(h("span", { class: "island__name", text: status && status.text ? String(status.text) : t("title") }));
-    pill.appendChild(h("span", { class: "island__value", text: status && status.value ? String(status.value) : t("islandNoData") }));
-    if (status && typeof status.progress === "number" && Number.isFinite(status.progress)) {
-      const fill = h("span", { class: "island__fill" });
-      fill.style.width = Math.max(0, Math.min(100, status.progress)) + "%";
-      pill.appendChild(h("span", { class: "island__bar", "aria-hidden": "true" }, fill));
-    }
-    pill.setAttribute("title", status && status.detail ? String(status.detail) : t("islandHint"));
-    panel.textContent = "";
-    panel.appendChild(h("div", { class: "island__head" },
-      h("span", { class: "island__title", text: t("islandLabel") }),
-      islandData && islandData.ok && islandData.at ? h("span", { class: "island__time", text: t("updated", { time: M.clock(islandData.at).slice(6) }) }) : null));
-    panel.appendChild(h("button", { class: "btn", type: "button", disabled: islandBusy, "data-key": "island-refresh", text: islandBusy ? t("islandLoading") : t("islandRefresh"), onclick: () => { islandAsked = 0; requestIsland(true); } }));
-    if (!islandData) return;
-    if (!islandData.ok) {
-      const said = model.errorText(islandData.code);
-      panel.appendChild(emptyState(said.title, [said.text || islandData.hint || "", said.code].filter(Boolean).join(" · ")));
-      return;
-    }
-    const groups = Array.isArray(islandData.groups) ? islandData.groups : [];
-    if (!groups.length) { panel.appendChild(emptyState(t("islandNoData"), t("emptyQuotasText"))); return; }
-    for (const group of groups) {
-      const box = h("div", { class: "island__group" });
-      box.appendChild(h("div", { class: "island__groupname" }, h("span", { text: String(group.name || group.id || "") }), group.errors ? chip("bad", t("accountErrors", { n: group.errors })) : null));
-      const bars = (Array.isArray(group.bars) ? group.bars : []).filter((/** @type {Record<string, any>} */ bar) => M.num(bar && bar.used) !== null || M.num(bar && bar.remaining) !== null);
-      if (!bars.length) {
-        box.appendChild(h("div", { class: "island__meter" }, h("span", { text: group.balance ? t("balance", { v: group.balance }) : group.kind === "incompatible" ? t("incompatible") : t("unknown") })));
-      }
-      for (const bar of bars) {
-        const used = M.num(bar.used), remaining = M.num(bar.remaining);
-        const effective = used === null ? Math.max(0, 100 - remaining) : used;
-        const shown = state.mode === "used" ? effective : (remaining === null ? 100 - used : remaining);
-        const tone = M.toneOf(effective);
-        const fill = h("span", { class: "island__fill" });
-        fill.style.width = Math.max(0, Math.min(100, shown)) + "%";
-        box.appendChild(h("div", { class: "island__meter", "data-tone": tone }, h("span", { text: model.barTitle(bar) }), h("span", { class: "island__track" }, fill), h("span", { class: "island__value", text: M.percent(shown) })));
-      }
-      panel.appendChild(box);
-    }
-  }
-  /** Hovering or focusing the island asks the script for a fresh quota reading; repeated hovers within two
-   * seconds reuse the one just asked for. The refresh button ignores that window. @param {boolean} fresh */
-  function requestIsland(fresh) {
-    if (!host || islandBusy) return;
-    const now = Date.now();
-    if (fresh !== true && now - islandAsked < 2000) return;
-    if (now - islandAsked < 2000 && fresh === true && islandAsked !== 0) return;
-    islandAsked = now;
-    islandBusy = true;
-    renderIsland();
-    window.clearTimeout(islandTimer);
-    islandTimer = window.setTimeout(() => { if (islandBusy) { islandBusy = false; renderIsland(); } }, 10000);
-    send({ type: "island", fresh: true });
-  }
   /** One injection control action; the script answers with a fresh models panel. @param {Record<string, any>} action */
   function injectOp(action) {
     if (injectBusy) return;
@@ -703,16 +634,6 @@
       renderPreview();
       return;
     }
-    if (msg.type === "island") {
-      window.clearTimeout(islandTimer);
-      islandBusy = false;
-      islandData = msg;
-      if (msg.state) applyState(msg.state);
-      if (msg.status !== undefined) status = msg.status && typeof msg.status === "object" ? msg.status : null;
-      if (msg.statusSecond !== undefined) status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
-      renderPreview();
-      return;
-    }
     if (msg.type !== "panel") return;
     const active = doc.activeElement;
     const focus = active && active.getAttribute ? active.getAttribute("data-key") : null;
@@ -745,11 +666,6 @@
   }
 
   $("refresh").addEventListener("click", () => refresh());
-  const islandBox = $("island");
-  if (islandBox) {
-    islandBox.addEventListener("pointerenter", () => requestIsland(true));
-    islandBox.addEventListener("focusin", () => requestIsland(true));
-  }
   $("pin-select").addEventListener("change", (event) => { state.pinned = String(event.target.value || "auto"); save(); });
   $("tabs").addEventListener("keydown", (event) => {
     const at = MODULES.indexOf(state.module);

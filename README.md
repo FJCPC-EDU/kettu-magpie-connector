@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.20.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.20.2"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.20.3-fa5615?style=flat-square&labelColor=27272a" alt="release 0.20.3"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -65,7 +65,7 @@
 | **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 / Bot）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行都用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），没有副标题小字；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
-| **界面** | 会话右侧面板、插件页与左侧边栏的 Magpie 页都是插件自己的 HTML 面板（`custom` 视图）：顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、筛选、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。面板底部有悬停展开的**额度灵动岛**：悬停即刷新额度并展开各供应商的额度条，macOS 上另声明 `island.item` 槽位让 Kettu 灵动岛显示同一额度条目。 |
+| **界面** | 会话右侧面板、插件页与左侧边栏的 Magpie 页都是插件自己的 HTML 面板（`custom` 视图）：顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、筛选、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
 | **/命令** | 把 Magpie Library 的 Skill 映射为同名 `/命令`（如 `/ponytail`），MCP 服务映射为 `/mcp-<服务名>`；命令只提示智能体调用 `magpie_gateway__read_skill`、`magpie_gateway__list_mcp_tools`、`magpie_gateway__call_mcp` 等工具经网关读取或调用，不在本机安装 Skill 或 MCP，插件停用后命令随之移除。 |
 
 面板顶部用六个标签切换模块（额度、用量、模型、Skill、MCP、记忆），当前模块高亮；每个模块各有自己的筛选框，Skill、MCP 与记忆的关键词由插件按名称、工具名、正文、原因、类型或标签查找。不声明支持自定义页面的端显示原生列表 `dashboard-list`：六个模块用底部按钮切换，除额度外每页 10 条，查找行固定在列表第一行。
@@ -140,7 +140,7 @@
 
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
-| `dashboard` | custom | 会话右侧面板 / 左侧边栏 Magpie 页 | 插件自己的 HTML 面板（`pane: true`，`sidebar.page` 槽位引用，`sh.kettu/ui/panel.html`）：顶部切换六个模块，额度只用条形图显示百分比（供应商卡片默认收起账号明细、下方显示汇总），含固定供应商选择器与输入框状态条预览、模型注入控件与底部额度灵动岛 |
+| `dashboard` | custom | 会话右侧面板 / 左侧边栏 Magpie 页 | 插件自己的 HTML 面板（`pane: true`，`sidebar.page` 槽位引用，`sh.kettu/ui/panel.html`）：顶部切换六个模块，额度只用条形图显示百分比（供应商卡片默认收起账号明细、下方显示汇总），含固定供应商选择器与输入框状态条预览、模型注入控件 |
 | `status` | custom | 插件页 | 与 `dashboard` 相同的 HTML 面板（`page: true`） |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill-search` | form | 二级 | 输入关键词查找 Skill（文本输入框 + 查找提交），可查找全部来源或单个来源 |
@@ -165,7 +165,7 @@
 - “查找”是各列表第一行的固定行（不在底部动作里）；底部依次是六个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表把“返回 Skill”放在最前，再“清除查找”和翻页）。
 - 手机端按 Kettu 手机端源码适配，没有在真机上目测；HTML 面板能否在手机端绘制取决于该端是否声明支持自定义页面，未确认前不作承诺，不支持的端显示原生回退列表 `dashboard-list`。
 - 面板刷新由 Kettu 控制：点击右上角刷新会重新读取；HTML 面板的“自动刷新”开关打开后每分钟由页面自己请求一次新读数。
-- Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；插件通过「一键注入」、后台按分钟自动注入以及面板刷新时的重新注册来更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。真正的系统级灵动岛与托盘面板在 Kettu 中仅 macOS 提供；Windows 等平台只有面板内悬停展开的额度灵动岛，`island.item` 槽位不会显示。
+- Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；插件通过「一键注入」、后台按分钟自动注入以及面板刷新时的重新注册来更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。Kettu 的系统级灵动岛与托盘面板仅 macOS 提供，本插件已不声明灵动岛槽位，也不在面板内显示灵动岛；输入框下方使用原生 `statusbar.item` 状态条显示固定供应商的额度。
 - 命令映射会在首次加载、面板打开与 Skill/MCP 刷新时同步 Library 的技能和 MCP 服务；同名 Skill 取第一个，名称不合法的自动跳过并生成 `mcp-<服务名>`。命令只引导智能体调用插件的网关工具，不下载或安装本机 Skill/MCP 服务器；若要直接把 Magpie MCP 挂进 Kettu，请在 Kettu 的 MCP 库手动添加 Streamable HTTP 服务器：URL 填 `http://<网关地址>/mcp/magpie/hub`，请求头填 `Authorization: Bearer <网关密钥>`。
 
 <a id="kettu-memory"></a>

@@ -1,4 +1,4 @@
-// Tests for model-provider injection, slash-command mapping, the gateway MCP tools and the quota island.
+// Tests for model-provider injection, slash-command mapping and the gateway MCP tools.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const fs = require("node:fs");
@@ -56,8 +56,8 @@ function makeHost(overrides = {}) {
   return { api, host, registered, requests };
 }
 
-test("I-001 the manifest declares injection, background, command mapping and the island within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.20.2");
+test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
+  assert.equal(manifest.version, "0.20.3");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -71,9 +71,6 @@ test("I-001 the manifest declares injection, background, command mapping and the
     for (const required of tool.inputSchema.required || []) assert.ok(Object.hasOwn(tool.inputSchema.properties, required));
   }
   assert.deepEqual(ext.tools.slice(-2).map((tool) => tool.name), ["call_mcp", "list_mcp_tools"]);
-  const island = ext.slots.find((slot) => slot.id === "quota-island");
-  assert.equal(island.slot, "island.item");
-  assert.equal(island.view, "dashboard");
   assert.ok(manifest.description.length <= 2000);
   for (const locale of Object.values(ext.locales)) assert.ok(locale.about.length <= 4000);
 });
@@ -182,23 +179,14 @@ test("I-006 the gateway MCP tools check the hub and pass one tool call through i
   assert.equal((await api.invokeTool("call_mcp", { server: "run_code", tool: "x" })).code, "NOT_FOUND", "Magpie's own hub tools are not MCP servers");
 });
 
-test("I-007 the island reading is one compact provider list with the pinned status, and the models panel carries the injection state", async () => {
+test("I-007 the models panel carries the injection state", async () => {
   const { api } = makeHost();
-  const island = await api.islandMessage({ fresh: true, state: { pinned: "provider:codex", mode: "used" }, locale: "zh-CN" });
-  assert.equal(island.type, "island");
-  assert.equal(island.ok, true);
-  assert.deepEqual(island.groups.map((group) => group.id).sort(), ["ac", "codex"]);
-  for (const group of island.groups) assert.deepEqual(group.items, [], "the island sends summaries only, never accounts");
-  assert.equal(island.status.text, "ChatGPT");
-  assert.equal(island.status.value, "已用：50%");
-  assert.equal(island.status.progress, 50);
-
   const message = await api.panelMessage({ module: "models", pinned: "auto" }, { route: { module: "models" } }, "zh-CN", { fresh: true, inject: { protocol: "gemini", autoMinutes: 15, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } } });
   assert.deepEqual(message.inject, { protocol: "gemini", autoMinutes: 15, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" }, fetched: null });
   assert.equal(message.models.length, 5, "the models panel still lists the gateway's catalogue");
 });
 
-test("I-008 the Kettu binding injects providers, schedules auto injection, maps commands and answers the island", async () => {
+test("I-008 the Kettu binding injects providers, schedules auto injection, maps commands and answers the status bar", async () => {
   const listeners = new Map();
   const storage = new Map();
   const posted = [];
@@ -294,21 +282,13 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(registered.length, before + 1);
     assert.equal(registered[registered.length - 1].protocol, "responses");
 
-    // The island slot and the island reading both answer; the status bar still does too.
-    const islandItem = (await emit("slot.item", { slot: "island.item", id: "quota-island", locale: "zh-CN" })).find(Boolean);
-    assert.equal(islandItem.text, "ChatGPT");
-    assert.equal(islandItem.refreshSeconds, 15);
+    // The status bar slot answers and opens the panel when clicked.
     assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean).text, "ChatGPT");
     assert.deepEqual((await emit("slot.run", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN", subject: { kind: "item" } })).find(Boolean), { open: { view: "dashboard" } }, "clicking a composer quota line opens the Magpie panel");
     assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean)?.open?.view, "dashboard");
     assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "other" })).find(Boolean), undefined);
-    assert.equal((await emit("slot.item", { slot: "island.item", id: "other", locale: "zh-CN" })).find(Boolean), undefined);
-    assert.deepEqual(await page({ type: "island", fresh: true }), { sent: true });
-    const island = posted[posted.length - 1][0];
-    assert.equal(island.type, "island");
-    assert.equal(island.ok, true);
-    assert.equal(island.groups.length, 1);
-    assert.equal(island.groups[0].items.length, 0);
+    assert.equal((await emit("slot.item", { slot: "island.item", id: "quota-island", locale: "zh-CN" })).find(Boolean), undefined, "no island slot is answered");
+    assert.deepEqual(await page({ type: "island", fresh: true }), { ignored: true }, "an island message is ignored");
 
     // A refresh of the Skill module forces a command sync: the Library's skills and MCP servers become /commands.
     assert.deepEqual(await page({ type: "refresh", route: { module: "skill" } }), { sent: true });

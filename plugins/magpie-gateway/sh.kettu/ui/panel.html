@@ -186,33 +186,6 @@ button { cursor: pointer; }
 .inject__note { color: var(--ink3); font-size: .88em; }
 .btn[disabled] { opacity: .55; cursor: default; }
 
-/* The island: a pill docked at the bottom of the panel; hovering or focusing it expands the quota list
-   and asks the script for a fresh reading. The system-level island slot is macOS-only in Kettu. */
-.island { position: fixed; z-index: 6; left: 50%; bottom: 12px; transform: translateX(-50%); display: grid; justify-items: center; max-width: calc(100vw - 16px); pointer-events: none; }
-.island > * { pointer-events: auto; }
-.island__pill { display: flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--line2); border-radius: 999px; background: var(--bg); box-shadow: 0 6px 20px rgba(0, 0, 0, .16); font-size: .92em; white-space: nowrap; }
-.island[data-tone="success"] { --ptone: var(--ok); }
-.island[data-tone="warning"] { --ptone: var(--warn); }
-.island[data-tone="danger"] { --ptone: var(--bad); }
-.island[data-tone="info"], .island[data-tone="neutral"] { --ptone: var(--ink3); }
-.island__icon { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--ptone, var(--ink2)); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.island__name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.island__value { color: var(--ptone, var(--ink2)); font-variant-numeric: tabular-nums; }
-.island__bar { width: 54px; height: 4px; border-radius: 999px; background: var(--soft); overflow: hidden; flex: none; }
-.island__fill { display: block; height: 100%; border-radius: 999px; background: var(--ptone, var(--ink3)); }
-.island__panel { display: none; order: -1; width: min(340px, calc(100vw - 16px)); max-height: min(60vh, 420px); overflow: auto; padding: 10px 11px; border: 1px solid var(--line2); border-radius: var(--ui-r, 6px); background: var(--bg); box-shadow: 0 12px 36px rgba(0, 0, 0, .22); }
-.island:hover .island__panel, .island:focus-within .island__panel, .island[data-open="true"] .island__panel { display: grid; gap: 8px; }
-.island__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-.island__title { font-weight: 600; }
-.island__time { color: var(--ink3); font-size: .88em; }
-.island__group { display: grid; gap: 4px; padding-top: 7px; border-top: 1px solid var(--line); }
-.island__groupname { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: .92em; font-weight: 600; }
-.island__groupname > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.island__meter { display: grid; grid-template-columns: minmax(44px, 1fr) minmax(40px, 1.8fr) auto; align-items: center; gap: 2px 8px; font-size: .9em; }
-.island__meter > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.island__track { height: 6px; border-radius: 999px; background: var(--soft); overflow: hidden; }
-.island__meter[data-tone] .island__fill { background: var(--tone, var(--ink3)); }
-.island__panel .btn { justify-self: start; }
 @media (prefers-reduced-motion: reduce) { .meter__fill, .card__chev, .stack { transition: none; } .icon[data-busy="true"] svg { animation: none; } }
 </style>
 </head>
@@ -240,10 +213,6 @@ button { cursor: pointer; }
   <main id="main"></main>
 </div>
 <div class="tip" id="tip" role="tooltip" hidden></div>
-<aside class="island" id="island" tabindex="0" aria-label="Magpie 额度灵动岛" aria-describedby="island-pill">
-  <div class="island__pill" id="island-pill"></div>
-  <div class="island__panel" id="island-panel" role="region" aria-label="Magpie 额度"></div>
-</aside>
 <script src="panel-model.js"></script>
 <script src="panel.js"></script>
 </body>

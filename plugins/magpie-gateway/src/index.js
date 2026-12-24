@@ -84,12 +84,12 @@ async function validatePackage(packageDir, options = {}) {
     // Everything a `custom` view draws, loaded into one page: Kettu keeps the folder under 5 MiB.
     const pageBytes = files.filter((file) => file.startsWith("sh.kettu/ui/")).reduce((sum, file) => sum + fs.statSync(path.join(root, file)).size, 0);
     if (pageBytes > 5 * 1024 * 1024) return error("PACKAGE_TOO_LARGE", "The plugin's own pages exceed 5 MiB", { file: "sh.kettu/ui" });
-    // Slot declarations this plugin uses: the sidebar page, the compact status lines under the composer and, where Kettu shows it, the Dynamic Island line.
+    // Slot declarations this plugin uses: the sidebar page and the compact status lines under the composer.
     const slotIds = new Set();
     for (const entry of Array.isArray(ext.slots) ? ext.slots : []) {
       const iconPath = typeof entry.icon === "string" && entry.icon.startsWith("./") ? entry.icon.slice(2) : "";
       const iconOk = entry.icon === undefined || VIEW_ICONS.includes(entry.icon) || (iconPath.endsWith(".svg") && !unsafe(iconPath) && files.includes(iconPath) && fs.statSync(path.join(root, iconPath)).size <= 32 * 1024);
-      if (!entry || typeof entry !== "object" || !["sidebar.page", "statusbar.item", "island.item"].includes(entry.slot) || !/^[a-z][a-z0-9-]{0,39}$/.test(entry.id || "") || slotIds.has(entry.id) || !entry.title || !iconOk) return error("MANIFEST_INVALID", "Invalid slot declaration");
+      if (!entry || typeof entry !== "object" || !["sidebar.page", "statusbar.item"].includes(entry.slot) || !/^[a-z][a-z0-9-]{0,39}$/.test(entry.id || "") || slotIds.has(entry.id) || !entry.title || !iconOk) return error("MANIFEST_INVALID", "Invalid slot declaration");
       const view = views.find((item) => item.id === entry.view);
       if (entry.slot === "sidebar.page" && (!view || view.page)) return error("MANIFEST_INVALID", "A sidebar page must name a view of the plugin that is not its own page", { file: String(entry.view || "") });
       if (entry.view !== undefined && (!view || view.page)) return error("MANIFEST_INVALID", "A slot must name a view of the plugin that is not its own page", { file: String(entry.view || "") });

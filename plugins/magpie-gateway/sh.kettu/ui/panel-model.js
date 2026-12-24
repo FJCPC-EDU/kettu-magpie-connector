@@ -59,8 +59,7 @@
       protocolLabel: "协议", autoInject: "自动注入", autoPlaceholder: "分钟", autoOn: "每 {m} 分钟自动注入", autoOff: "关闭自动注入",
       autoInvalid: "请输入 1–1440 的分钟数", notInjected: "尚未注入", injected: "已注入 {n} 个模型 · {time}", injectFailed: "注入失败：{error}",
       fetched: "已获取 {n} 个模型 · {time}", fetchFailed: "获取模型失败：{error}",
-      injectNote: "注入后到 设置 → 模型服务商 为智能体开启",
-      islandLabel: "Magpie 额度灵动岛", islandRefresh: "刷新额度", islandLoading: "正在刷新…", islandNoData: "暂无额度", islandHint: "悬停展开"
+      injectNote: "注入后到 设置 → 模型服务商 为智能体开启"
     },
     en: {
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
@@ -106,8 +105,7 @@
       protocolLabel: "Protocol", autoInject: "Auto inject", autoPlaceholder: "minutes", autoOn: "Auto inject every {m} min", autoOff: "Turn off auto inject",
       autoInvalid: "Enter minutes from 1 to 1440", notInjected: "Not injected yet", injected: "Injected {n} models · {time}", injectFailed: "Injection failed: {error}",
       fetched: "Fetched {n} models · {time}", fetchFailed: "Fetch failed: {error}",
-      injectNote: "After injecting, turn it on for each agent in Settings › Model providers",
-      islandLabel: "Magpie quota island", islandRefresh: "Refresh quotas", islandLoading: "Refreshing…", islandNoData: "No quotas yet", islandHint: "Hover to expand"
+      injectNote: "After injecting, turn it on for each agent in Settings › Model providers"
     }
   };
 
