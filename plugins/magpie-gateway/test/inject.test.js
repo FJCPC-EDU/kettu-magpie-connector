@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background, command mapping and the island within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.20.0");
+  assert.equal(manifest.version, "0.20.1");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);

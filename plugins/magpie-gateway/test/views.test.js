@@ -147,6 +147,9 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   }
   const sidebarSlots = (ext.slots || []).filter((entry) => entry.slot === "sidebar.page");
   assert.deepEqual(sidebarSlots.map((entry) => [entry.id, entry.view]), [["magpie", "dashboard"]], "one fixed Magpie page in the sidebar opens the same HTML panel");
+  assert.equal(sidebarSlots[0].icon, "./sh.kettu/icon.svg", "the sidebar page uses the package's monochrome SVG icon");
+  assert.ok(fs.existsSync(path.join(__dirname, "..", sidebarSlots[0].icon)), "the sidebar SVG icon file is in the package");
+  assert.ok(fs.statSync(path.join(__dirname, "..", sidebarSlots[0].icon)).size <= 32 * 1024, "the sidebar SVG icon stays within Kettu's 32 KB limit");
   const sidebarView = ext.views.find((view) => view.id === sidebarSlots[0].view);
   assert.equal(sidebarView.page === true, false, "a sidebar page names a view that is not the plugin's own page");
   const statusSlots = (ext.slots || []).filter((entry) => entry.slot === "statusbar.item");
