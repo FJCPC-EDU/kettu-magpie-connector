@@ -1,0 +1,559 @@
+// @ts-nocheck
+"use strict";
+// Tests for the plugin's own HTML panel and its compact status bar under the composer.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const core = require("../sh.kettu/main.js");
+const { createPluginApi, createGatewayAdapters, validateView } = core;
+const model = require("../sh.kettu/ui/panel-model.js");
+
+const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
+const ext = manifest.extensions["sh.kettu"];
+const IDS = ext.views.map((view) => view.id);
+const UI = path.join(__dirname, "..", "sh.kettu", "ui");
+
+/** One gateway that answers every read the panel makes. */
+const QUOTAS = {
+  data: [
+    { provider: "codex", name: "ChatGPT", user: "codex@example.test", plan: "plus", kind: "subscription", windows: [{ name: "5 hours", used: 69, remaining: 31, resetsAt: "2026-12-19T09:00:47Z" }, { name: "7 days", used: 15, remaining: 85, resetsAt: "2026-12-26T09:00:47Z" }] },
+    { provider: "workbuddy", name: "WorkBuddy", user: "wb-account-a", plan: "Free plan", windows: [{ name: "Credits", used: 0, remaining: 100, display: "0 / 500", limit: 500, unit: "credits", aside: true }, { name: "Total credits", used: 29, remaining: 71, amount: 1199, display: "1199 / 4107", limit: 4107, unit: "credits" }, { name: "token estimate", used: 99, remaining: 1, limit: 200000000, amount: 198000000 }] },
+    { provider: "workbuddy", name: "WorkBuddy", user: "wb-account-b", plan: "Free plan", error: "sign-in refused", windows: [] },
+    { provider: "ac", name: "AC", kind: "balance", balance: "$745.19", windows: [] },
+    { provider: "om", name: "OM", kind: "balance", error: "no reading", windows: [] }
+  ]
+};
+const USAGE = {
+  period: "today", calls: 568, errors: 26, cost: 22.5, input: 7326127, output: 678807, cache_read: 66530502, reasoning: 514267,
+  models: [{ id: "a", name: "M4", provider: "workbuddy", calls: 30, errors: 0, cost: 1.2, input: 10, output: 20, cache_read: 30, cache_write: 0, reasoning: 0 }]
+};
+const MODELS = { data: [{ id: "group/china", display_name: "国产开发", owned_by: "workbuddy", context_window: 1048576, max_output_tokens: 128000, reasoning: true, supported_reasoning_levels: [{ effort: "max" }], modalities: { input: ["text", "image"], output: ["text"] }, tool_call: true }] };
+const SKILLS = { skills: [{ name: "magpie-api", description: "Read magpie API", repo: "magpie-community/plugins" }, { name: "review", description: "Review code", repo: "acme/tools" }] };
+const SKILL_BODY = "# Skill\nbody";
+const TOOLS = { jsonrpc: "2.0", id: 1, result: { tools: [{ name: "github__get_file_contents", description: "Read a file" }, { name: "magpie-memory__memory_search", description: "Search memory" }] } };
+const MEMORY = "[m_1] fact, everywhere, #kettu, 2026-12-20T10:00+08:00: 用户偏好绿色额度 (why: 用户明确要求)\n[m_2] rule, everywhere, #kettu-project-demo, 2026-12-19T10:00+08:00: 项目规则正文\n";
+
+function makeHarness(overrides = {}) {
+  const state = { reads: 0, requests: [] };
+  const quotaData = overrides.quotaData === undefined ? QUOTAS : overrides.quotaData;
+  const host = {
+    credentials: { async read() { return { authorization: "Bearer test-key" }; } },
+    network: {
+      async request(request) {
+        state.reads += 1;
+        state.requests.push(request);
+        const p = request.url.replace(/^https?:\/\/[^/]+/, "");
+        let body;
+        if (p.startsWith("/v1/magpie/quotas")) body = quotaData;
+        else if (p.startsWith("/v1/magpie/usage/requests")) body = /[?&]q=github__/.test(p) ? { total: 12, rows: [{ req: "github__get_file_contents" }] } : { total: 0, rows: [] };
+        else if (p.startsWith("/v1/magpie/usage")) body = USAGE;
+        else if (p === "/v1/models") body = MODELS;
+        else if (p === "/v1/magpie/admin/library/skills") body = SKILLS;
+        else if (p === "/mcp/magpie/hub") {
+          const rpc = JSON.parse(request.body || "{}");
+          body = rpc.method === "tools/call"
+            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: `The skill ${rpc.params.arguments.name}, from magpie's Library.\n\n${SKILL_BODY}` }] } }
+            : TOOLS;
+        } else if (p === "/mcp/magpie/memory") body = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: MEMORY }] } };
+        else body = {};
+        return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+      }
+    },
+    ...(overrides.host || {})
+  };
+  const api = createPluginApi({ defaultOrigin: "http://192.0.2.10:3430", host });
+  Object.assign(host, createGatewayAdapters(api));
+  return { api, state };
+}
+const groupOf = (message, id) => message.groups.find((group) => group.id === id);
+
+test("P-001 the quota module is sent every provider with its bars, accounts, switches and status preview", async () => {
+  const { api, state } = makeHarness();
+  const message = await api.panelMessage({ module: "quotas", mode: "used", auto: true, onlyWarn: true, opened: ["codex", 7], pinned: "provider:codex", junk: 1 }, {}, "zh-CN", { fresh: true });
+  assert.equal(message.type, "panel");
+  assert.equal(message.version, 1);
+  assert.equal(message.ok, true);
+  assert.equal(message.module, "quotas");
+  assert.equal(Number.isNaN(Date.parse(message.at)), false, "the reading is stamped");
+  assert.equal(state.reads, 1, "the quota module and the status line share one gateway read");
+  assert.deepEqual(state.requests.map((request) => request.method), ["GET"]);
+  assert.deepEqual(message.groups.map((group) => group.id), ["workbuddy", "om", "codex", "ac"], "providers keep the panel's order: problems first");
+  assert.deepEqual(message.state, { module: "quotas", mode: "used", currency: "usd", auto: true, onlyWarn: true, opened: ["codex"], pinned: "provider:codex", query: { skill: "", mcp: "", memory: "" } }, "the panel's own switches survive the round trip");
+
+  const workbuddy = groupOf(message, "workbuddy");
+  assert.equal(workbuddy.kind, "count");
+  assert.equal(workbuddy.accounts, 2);
+  assert.equal(workbuddy.errors, 1);
+  assert.equal(workbuddy.account, "", "a provider with several accounts names none of them in its header");
+  assert.deepEqual(workbuddy.bars.map((bar) => [bar.name, bar.total]), [["总积分", true]]);
+  assert.equal(workbuddy.bars[0].limit, 4107);
+  assert.equal(workbuddy.bars[0].amount, 1199);
+  assert.deepEqual(workbuddy.items.map((item) => [item.name, item.failed, item.bars.length]), [["wb-account-a", false, 1], ["wb-account-b", true, 0]]);
+  assert.deepEqual(workbuddy.items[0].bars.map((bar) => [bar.name, bar.total, bar.limit, bar.amount]), [["Total credits", true, 4107, 1199]]);
+
+  const codex = groupOf(message, "codex");
+  assert.equal(codex.account, "codex@example.test", "a provider with one account is that account");
+  assert.deepEqual(codex.items, [], "so its bars are not sent twice");
+  assert.deepEqual(codex.bars.map((bar) => [bar.name, bar.used, bar.remaining]), [["5h", 69, 31], ["7d", 15, 85]]);
+  assert.equal(codex.bars[0].resetsAt, "2026-12-19T09:00:47Z");
+  const ac = groupOf(message, "ac");
+  assert.equal(ac.balance, "$745.19");
+  assert.deepEqual(ac.bars, []);
+  assert.equal(groupOf(message, "om").errors, 1);
+  const shown = JSON.stringify(message);
+  assert.equal(shown.includes("test-key"), false);
+  assert.equal(shown.includes("Bearer"), false);
+  assert.equal(shown.includes("token estimate"), false, "a bucket the plugin never counts is not a bar");
+  assert.equal(shown.includes("sign-in refused"), false, "the gateway's own error text is not shown");
+  assert.deepEqual(message.status, { text: "ChatGPT · 5h", value: "已用：69%", tone: "success", icon: "chart", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 69 }, "the panel receives the exact compact status for its pinned provider");
+  assert.deepEqual(message.statusSecond, { text: "ChatGPT · 7d", value: "已用：15%", tone: "success", icon: "chart", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 15 }, "a second window arrives as its own line for the composer");
+});
+
+test("P-002 every other module is sent its own rows, and a detail route its one item", async () => {
+  const { api } = makeHarness();
+  const usage = await api.panelMessage({ module: "usage", currency: "cny" }, {}, "zh-CN");
+  assert.equal(usage.ok, true);
+  assert.equal(usage.module, "usage");
+  assert.deepEqual(usage.summary, { calls: 568, errors: 26, cost: 22.5, credits: 0, input: 7326127, output: 678807, cacheRead: 66530502, cacheWrite: 0, reasoning: 514267, cacheRate: 90 });
+  assert.equal(usage.rate, 7.2);
+  assert.deepEqual(usage.models, [{ name: "M4", provider: "workbuddy", calls: 30, errors: 0, cost: 1.2, credits: 0, input: 10, output: 20, cacheRead: 30, cacheWrite: 0, cacheRate: 75 }]);
+  assert.equal(usage.query, "", "usage and models are filtered by the panel, not by the gateway");
+
+  const models = await api.panelMessage({ module: "models" }, {}, "zh-CN");
+  assert.deepEqual(models.models, [{ id: "group/china", name: "国产开发", provider: "workbuddy", context: 1048576, output: 128000, maxInput: 0, capabilities: "推理 max · 工具 · 图片" }]);
+
+  const skill = await api.panelMessage({ module: "skill" }, {}, "zh-CN");
+  assert.deepEqual(skill.sources, [{ name: "acme/tools", count: 1 }, { name: "magpie-community/plugins", count: 1 }]);
+  const source = await api.panelMessage({ module: "skill" }, { route: { module: "skill", source: "acme/tools" } }, "zh-CN");
+  assert.deepEqual(source.skills, [{ name: "review", description: "Review code", version: "" }]);
+  const content = await api.panelMessage({ module: "skill" }, { route: { module: "skill", source: "acme/tools", name: "review" } }, "zh-CN");
+  assert.equal(content.content, SKILL_BODY, "the hub's note about the skill folder is stripped");
+  assert.equal(content.cut, false);
+
+  const mcp = await api.panelMessage({ module: "mcp" }, {}, "zh-CN");
+  assert.deepEqual(mcp.servers.map((server) => [server.name, server.toolCount, server.calls]), [["github", 1, 12], ["magpie-memory", 1, 0]]);
+  const found = await api.panelMessage({ module: "mcp" }, { route: { module: "mcp" }, query: "memory_search" }, "zh-CN");
+  assert.deepEqual(found.servers.map((server) => [server.name, server.matched]), [["magpie-memory", ["magpie-memory__memory_search"]]], "a find matches tool names only");
+  const detail = await api.panelMessage({ module: "mcp" }, { route: { module: "mcp", name: "github" } }, "zh-CN");
+  assert.deepEqual(detail.tools, [{ name: "github__get_file_contents", description: "Read a file" }]);
+  assert.equal(detail.calls, 12);
+  const missing = await api.panelMessage({ module: "mcp" }, { route: { module: "mcp", name: "nope" } }, "zh-CN");
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, "NOT_FOUND");
+
+  const memory = await api.panelMessage({ module: "memory" }, {}, "zh-CN");
+  assert.deepEqual(memory.entries.map((entry) => [entry.id, entry.title, entry.kind, entry.layer, entry.layerTone, entry.source]), [
+    ["m_1", "用户明确要求", "事实", "全局", "success", true],
+    ["m_2", "项目规则正文", "规则", "项目 demo", "danger", false]
+  ]);
+  const one = await api.panelMessage({ module: "memory" }, { route: { module: "memory", id: "m_2" } }, "zh-CN");
+  assert.equal(one.entry.id, "m_2");
+  const none = await api.panelMessage({ module: "memory" }, { route: { module: "memory", id: "m_gone" } }, "zh-CN");
+  assert.equal(none.ok, false);
+  assert.equal(none.code, "NOT_FOUND");
+});
+
+test("P-003 the status line under the composer follows the pinned provider and mode", async () => {
+  const { api } = makeHarness();
+  const auto = await api.quotasStatus({ state: {}, locale: "zh-CN" });
+  assert.equal(auto.ok, true);
+  assert.equal(auto.status.text, "ChatGPT · 5h", "automatic picks the provider with the highest used share");
+  assert.equal(auto.status.value, "剩余：31%");
+  assert.equal(auto.status.progress, 31, "the bar draws the remaining share in remaining mode");
+  assert.equal(auto.status.tone, "success");
+  assert.equal(auto.status.icon, "chart");
+  assert.equal(auto.second.text, "ChatGPT · 7d");
+  assert.equal(auto.second.value, "剩余：85%");
+  assert.equal(auto.second.progress, 85);
+
+  const used = await api.quotasStatus({ state: { pinned: "provider:codex", mode: "used" }, locale: "en" });
+  assert.deepEqual(used.status, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", icon: "chart", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
+  assert.deepEqual(used.second, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", icon: "chart", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 15 });
+
+  const wb = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "zh-CN" });
+  assert.equal(wb.status.text, "WorkBuddy");
+  assert.equal(wb.status.value, "剩余：70.81%");
+  assert.equal(wb.status.progress, 71);
+  assert.match(wb.status.detail, /总积分 剩余 70\.81%/);
+  assert.match(wb.status.detail, /1 个账号异常/);
+  assert.equal(wb.second, null, "a provider with one window shows no second line");
+
+  const wallet = await api.quotasStatus({ state: { pinned: "provider:ac" }, locale: "zh-CN" });
+  assert.deepEqual(wallet.status, { text: "AC", value: "$745.19", tone: "success", icon: "chart", detail: "AC · 余额 $745.19" }, "a wallet has no progress bar");
+  assert.equal(wallet.second, null);
+
+  const failed = await api.quotasStatus({ state: { pinned: "provider:om" }, locale: "zh-CN" });
+  assert.equal(failed.status.value, "额度未知");
+  assert.equal(failed.status.tone, "danger");
+  assert.equal(failed.status.icon, "alert");
+  assert.equal("progress" in failed.status, false);
+  assert.equal(failed.second, null);
+
+  const hidden = await api.quotasStatus({ state: { pinned: "none" } });
+  assert.deepEqual(hidden, { version: 1, ok: true, status: null, second: null, pinned: "none" }, "choosing not to show a bar hides it");
+  const missing = await api.quotasStatus({ state: { pinned: "provider:gone" }, locale: "zh-CN" });
+  assert.equal(missing.status.text, "ChatGPT · 5h", "a pinned provider that vanished falls back to automatic instead of showing an empty line");
+  assert.equal(missing.pinned, "auto");
+});
+
+test("P-004 the status item stays compact and carries a tone for every threshold", async () => {
+  const { api } = makeHarness({ quotaData: { data: [
+    { provider: "one", name: "Provider With A Very Long Display Name That Must Be Cut To Fit The Compact Status Bar", user: "u1", windows: [{ name: "5 hours", used: 95, remaining: 5 }, { name: "7 days", used: 40, remaining: 60 }, { name: "30 days", used: 20, remaining: 80 }, { name: "90 days", used: 10, remaining: 90 }] },
+    { provider: "two", name: "Two", user: "u2", windows: [{ name: "5 hours", used: 70, remaining: 30 }] },
+    { provider: "three", name: "Three", user: "u3", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }
+  ] } });
+  const oneResult = await api.quotasStatus({ state: { pinned: "provider:one" }, locale: "zh-CN" });
+  const one = oneResult.status;
+  assert.equal(one.tone, "danger", "90% or more is danger");
+  assert.equal(one.progress, 5);
+  assert.equal(one.text.length <= 80, true);
+  assert.equal(one.value.length <= 24, true);
+  assert.equal(one.value, "剩余：5%", "the percent carries its used/remaining word");
+  assert.equal(one.detail.length <= 200, true);
+  assert.match(one.detail, /5h.*5%.*7d.*60%.*30d.*80%.*90d.*90%/);
+  assert.equal(oneResult.second.value, "剩余：60%", "two windows become two progress lines");
+  assert.equal(oneResult.second.progress, 60);
+  const two = (await api.quotasStatus({ state: { pinned: "provider:two" }, locale: "zh-CN" })).status;
+  assert.equal(two.tone, "warning", "70% is warning");
+  assert.equal(two.progress, 30);
+  assert.equal(two.value, "剩余：30%");
+  const three = (await api.quotasStatus({ state: { pinned: "provider:three" }, locale: "zh-CN" })).status;
+  assert.equal(three.tone, "success");
+  assert.equal(three.progress, 88);
+  const used = (await api.quotasStatus({ state: { pinned: "provider:two", mode: "used" }, locale: "zh-CN" })).status;
+  assert.equal(used.progress, 70);
+  assert.equal(used.value, "已用：70%");
+});
+
+test("P-005 a budget of accounts is spread over the providers, and each says what it left out", async () => {
+  const { api } = makeHarness();
+  const message = await api.panelMessage({ module: "quotas" }, {}, "zh-CN");
+  assert.equal(groupOf(message, "workbuddy").truncated, 0);
+  const accounts = Array.from({ length: 700 }, (_, index) => ({
+    provider: "big", name: "Big", user: `account-${index}`, windows: Array.from({ length: 2 }, (_, window) => ({
+      name: `window-number-${window}-with-a-long-name`, used: 12.5, remaining: 87.5, resetsAt: "2026-12-26T09:00:47Z"
+    }))
+  }));
+  assert.ok(Buffer.byteLength(JSON.stringify({ data: accounts })) < 256 * 1024, "the reading itself fits what the plugin may read from the gateway");
+  const big = makeHarness({ quotaData: { data: accounts } });
+  const sent = await big.api.panelMessage({ module: "quotas" }, {}, "zh-CN");
+  assert.equal(big.state.reads, 1);
+  const group = groupOf(sent, "big");
+  assert.equal(group.accounts, 700);
+  assert.equal(group.items.length, 600, "the budget is the most accounts one message carries");
+  assert.equal(group.truncated, 100, "and the provider says how many it left out");
+  assert.equal(group.bars.length, 2);
+  assert.ok(JSON.stringify(sent).length < 1044480, "one message stays under what a page may carry");
+  assert.equal(JSON.stringify(sent).includes("account-699"), false, "an account left out is not in the message at all");
+});
+
+test("P-006 a failed read tells the panel the code and what to do, and the status hides until configured", async () => {
+  const { api, state } = makeHarness({ host: { credentials: { async read() { throw new Error("unconfigured"); } } } });
+  const message = await api.panelMessage({ module: "quotas", pinned: "provider:codex" }, {}, "zh-CN");
+  assert.equal(message.ok, false);
+  assert.equal(message.module, "quotas");
+  assert.equal(message.code, "CREDENTIALS_MISSING");
+  assert.equal(message.hint, "检查插件设置中的网关 API 密钥");
+  assert.equal(message.state.pinned, "provider:codex", "a failed read keeps the pin the user chose: there is no provider list to check it against");
+  assert.equal(message.status, null, "an unconfigured gateway shows no status line in every session");
+  assert.equal(state.reads, 0);
+  const other = await api.panelMessage({ module: "models" }, {}, "en");
+  assert.equal(other.ok, false);
+  assert.equal(other.module, "models");
+  assert.equal(other.hint, "Add the gateway API key in the plugin settings");
+  const status = await api.quotasStatus({ state: {}, locale: "en" });
+  assert.equal(status.ok, false);
+  assert.equal(status.code, "CREDENTIALS_MISSING");
+  assert.equal(status.status.value, "Unavailable");
+});
+
+test("P-007 a key-looking account name is never shown as one", async () => {
+  const keyLike = ["sk", "abcdefgh12345678"].join("-");
+  const { api } = makeHarness({ quotaData: { data: [{ provider: "p", name: "P", user: keyLike, windows: [{ name: "5 hours", used: 1, remaining: 99 }] }] } });
+  const message = await api.panelMessage({ module: "quotas" }, {}, "zh-CN");
+  assert.equal(groupOf(message, "p").account, "密钥账号");
+  assert.equal(JSON.stringify(message).includes(keyLike), false);
+});
+
+test("P-008 the native list stands in for the HTML panel, and its rows open the account totals", async () => {
+  const { api } = makeHarness();
+  const list = await api.viewData("dashboard-list");
+  assert.equal(validateView("list", list, IDS), null);
+  assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
+  assert.deepEqual(list.rows.find((row) => row.id === "workbuddy").actions, [{ id: "open", label: "账号总积分", icon: "info", open: { view: "quota", params: { provider: "workbuddy" } } }]);
+  assert.deepEqual(list.actions.map((action) => [action.id, action.icon]), [["module-quotas", "check"], ["module-usage", "clock"], ["module-models", "code"], ["module-skill", "file"], ["module-mcp", "tool"], ["module-memory", "database"]], "the native list still switches modules from its footer");
+  assert.deepEqual(await api.viewAction("dashboard-list", "refresh"), { notice: "额度已刷新" });
+  const detail = await api.viewData("quota", { provider: "codex" });
+  assert.equal(validateView("list", detail, IDS), null);
+  assert.deepEqual(detail.actions, [{ id: "back", label: "返回额度", icon: "list", open: { view: "dashboard-list" } }]);
+  const empty = makeHarness({ quotaData: { data: [] } });
+  const none = await empty.api.viewData("dashboard-list");
+  assert.equal(validateView("list", none, IDS), null);
+  assert.deepEqual(none.rows.map((row) => row.id), ["quota-note"]);
+});
+
+test("P-009 the panel's own numbers: thresholds, shapes and clock", () => {
+  assert.deepEqual([null, 0, 69.99, 70, 89.99, 90, 100, 150].map(model.toneOf), ["none", "ok", "ok", "warn", "warn", "bad", "bad", "bad"]);
+  assert.equal(model.needsAttention({ used: 69.99 }), false);
+  assert.equal(model.needsAttention({ used: 70 }), true);
+  assert.equal(model.needsAttention({ used: null }), false);
+  assert.equal(model.amount(1234567.891), "1,234,567.89");
+  assert.equal(model.amount(4107), "4,107");
+  assert.equal(model.percent(29.194), "29.19%");
+  assert.equal(model.percent(120), "100%");
+  assert.equal(model.percent(-5), "0%");
+  assert.equal(model.clock("not a date"), "");
+  assert.equal(model.tokens(1048576), "1M");
+  assert.equal(model.tokens(128000), "128K");
+  assert.equal(model.tokens(950), "950");
+  assert.equal(model.tokens(null), "—");
+  assert.equal(model.money(22.5, "usd"), "$22.50");
+  assert.equal(model.money(22.5, "cny", 7.2), "¥162.00");
+  assert.equal(model.money(null, "usd"), "—");
+  assert.equal(model.count(1234567), "1,234,567");
+});
+
+test("P-010 the panel's wording exists in both languages, with the same keys", () => {
+  assert.deepEqual(Object.keys(model.TEXT.zh).sort(), Object.keys(model.TEXT.en).sort());
+  const zh = model.createModel("zh-CN");
+  const en = model.createModel("en");
+  assert.equal(zh.lang, "zh");
+  assert.equal(en.lang, "en");
+  assert.deepEqual(model.MODULES.map((id) => zh.t("tab_" + id)), ["额度", "用量", "模型", "Skill", "MCP", "记忆"]);
+  assert.equal(zh.t("pinLabel"), "固定到输入框下方");
+  assert.equal(en.t("pinLabel"), "Pin under the composer");
+  assert.equal(zh.t("accountCount", { n: 3 }), "3 个账号");
+  assert.equal(en.t("accountCount", { n: 3 }), "3 accounts");
+  assert.equal(zh.t("noSuchKey"), "noSuchKey");
+  assert.equal(zh.barTitle({ name: "Total credits", total: true }), "总积分");
+  assert.equal(en.barTitle({ name: "Total credits", total: true }), "Total credits");
+  assert.equal(zh.barTitle({ name: "5h" }), "5h");
+  assert.equal(zh.barMeta({ name: "Total credits", total: true, limit: 4107, amount: 1199 }, "remaining"), "剩余 2,908 / 总积分 4,107");
+  assert.equal(zh.barMeta({ name: "Total credits", total: true, limit: 4107, amount: 1199 }, "used"), "已用 1,199 / 总积分 4,107");
+  assert.equal(zh.barMeta({ name: "5h", used: 69, remaining: 31 }, "remaining"), "");
+  assert.deepEqual(zh.errorText("CREDENTIALS_MISSING"), { title: "读取失败", text: "在插件设置中填写网关 API 密钥", code: "CREDENTIALS_MISSING" });
+  assert.deepEqual(en.errorText("SOMETHING_NEW"), { title: "Could not read", text: "", code: "SOMETHING_NEW" });
+});
+
+test("P-011 the panel's countdowns name a passed reset instead of showing zero", () => {
+  const now = Date.parse("2026-12-23T12:00:00Z");
+  const zh = model.createModel("zh-CN");
+  const at = (minutes) => new Date(now + minutes * 60000).toISOString();
+  const line = (minutes) => zh.barMeta({ name: "5h", resetsAt: at(minutes) }, "remaining", now);
+  assert.equal(line(30), `重置 ${model.clock(at(30))} · 距 30分`);
+  assert.equal(line(90), `重置 ${model.clock(at(90))} · 距 1小时30分`);
+  assert.equal(line(5 * 1440 + 5 * 60), `重置 ${model.clock(at(5 * 1440 + 5 * 60))} · 距 5天5小时`);
+  assert.equal(line(-1), `重置 ${model.clock(at(-1))} · 已到点`);
+  assert.equal(zh.barMeta({ name: "5h", resetsAt: "nonsense" }, "remaining", now), "");
+});
+
+test("P-012 the keyword and the needs-attention switch slice what each provider shows", () => {
+  const zh = model.createModel("zh-CN");
+  const groups = [
+    { id: "workbuddy", name: "WorkBuddy", plan: "Free plan", accounts: 2, errors: 1, known: 1,
+      bars: [{ name: "总积分", total: true, used: 29.2, remaining: 70.8, limit: 4107, amount: 1199 }],
+      items: [
+        { name: "wb-account-a", plan: "Free plan", bars: [{ name: "Total credits", total: true, used: 29.2, remaining: 70.8, limit: 4107, amount: 1199 }] },
+        { name: "wb-account-b", failed: true, bars: [] }
+      ] },
+    { id: "codex", name: "ChatGPT", plan: "plus", accounts: 1, account: "codex@example.test",
+      bars: [{ name: "5h", used: 95, remaining: 5 }, { name: "7d", used: 15, remaining: 85 }], items: [] },
+    { id: "ac", name: "AC", accounts: 1, account: "未命名账号", balance: "$745.19", bars: [], items: [] }
+  ];
+  const all = zh.visible(groups[0], {});
+  assert.equal(all.show, true);
+  assert.equal(all.named, "");
+  assert.deepEqual(all.items.map((entry) => entry.item.name), ["wb-account-a", "wb-account-b"], "a failed account has no bar and is still listed");
+  assert.deepEqual(zh.visible(groups[1], {}).named, "codex@example.test");
+  assert.deepEqual(zh.visible(groups[2], {}), { bars: [], items: [], named: "未命名账号", show: true });
+  assert.equal(zh.visible(groups[2], { onlyWarn: true }).show, false);
+  assert.deepEqual(zh.visible(groups[0], { onlyWarn: true }), { bars: [], items: [], named: "", show: false });
+  assert.deepEqual(zh.visible(groups[1], { onlyWarn: true }).bars.map((bar) => bar.name), ["5h"]);
+  assert.deepEqual(zh.visible(groups[1], { query: "7D" }).bars.map((bar) => bar.name), ["7d"]);
+  assert.deepEqual(zh.visible(groups[1], { query: "codex@" }).bars.map((bar) => bar.name), ["5h", "7d"]);
+  assert.deepEqual(zh.visible(groups[0], { query: "account-b" }).items.map((entry) => entry.item.name), ["wb-account-b"]);
+  assert.equal(zh.visible(groups[1], { query: "nothing here" }).show, false);
+  assert.deepEqual(zh.tiles(groups), { providers: 3, accounts: 4, windows: 4, attention: 1, failed: 1 });
+  assert.equal(zh.visible(groups[2], { query: "ac" }).show, true);
+  assert.equal(zh.visible(groups[2], { query: "nope" }).show, false);
+});
+
+test("P-013 the usage rows carry each model's share of calls and tokens", () => {
+  const zh = model.createModel("zh-CN");
+  const data = { rate: 7.2, summary: { calls: 100, errors: 2, cost: 9, credits: 5, input: 400, output: 100, cacheRead: 500, cacheWrite: 0, reasoning: 0, cacheRate: 56 },
+    models: [{ name: "A", provider: "p", calls: 75, errors: 1, cost: 8, credits: 0, input: 300, output: 50, cacheRead: 450, cacheWrite: 0, cacheRate: 60 }, { name: "B", provider: "q", calls: 25, errors: 0, cost: 1, credits: 5, input: 100, output: 50, cacheRead: 50, cacheWrite: 0, cacheRate: 33 }] };
+  assert.deepEqual(zh.usageTiles(data, "usd").map((tile) => [tile.label, tile.value, tile.note]), [
+    ["调用", "100", "错误 2"], ["花费", "$9.00", ""], ["积分", "5", ""], ["Token", "1K", ""], ["缓存命中", "56%", ""]
+  ]);
+  const rows = zh.usageRows(data, "cny");
+  assert.deepEqual(rows.map((row) => [row.name, row.callsShare, row.tokenShare, row.cost]), [["A", 75, 80, "¥57.60"], ["B", 25, 20, "¥7.20"]]);
+  assert.match(rows[0].flow, /输入 300 · 输出 50 · 缓存 450/);
+  assert.equal(rows[0].cacheRate, 60);
+  assert.deepEqual(zh.filterModels([{ name: "国产开发", id: "group/china", provider: "workbuddy", capabilities: "推理 max · 工具" }], "CHINA").map((m) => m.id), ["group/china"]);
+  assert.equal(zh.filterModels([{ name: "国产开发", id: "group/china", provider: "workbuddy", capabilities: "推理 max · 工具" }], "工具").length, 1);
+  assert.equal(zh.filterModels([{ name: "国产开发", id: "group/china", provider: "workbuddy", capabilities: "推理 max · 工具" }], "nothing").length, 0);
+  assert.deepEqual(zh.memoryBadges({ kind: "规则", layer: "项目 demo", layerTone: "danger", source: true, tags: ["a", "b"] }), [
+    { text: "规则", tone: "info" }, { text: "项目 demo", tone: "bad" }, { text: "kettu", tone: "warn" }, { text: "a", tone: "plain" }, { text: "b", tone: "plain" }
+  ]);
+});
+
+test("P-014 the panel's files are what Kettu can draw, and hold nothing it must not", () => {
+  const html = fs.readFileSync(path.join(UI, "panel.html"), "utf8");
+  const page = fs.readFileSync(path.join(UI, "panel.js"), "utf8");
+  const logic = fs.readFileSync(path.join(UI, "panel-model.js"), "utf8");
+  assert.deepEqual([...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((match) => match[1]), ["panel-model.js", "panel.js"], "the logic loads before the page that draws with it");
+  for (const name of ["panel.html", "panel.js", "panel-model.js"]) assert.ok(fs.existsSync(path.join(UI, name)), `${name} is in the package`);
+  const declared = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]));
+  const used = [...new Set([...page.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]))];
+  assert.deepEqual(used.filter((id) => !declared.has(id)).sort(), ["auto", "only-bad", "search", "search-clear", "stack"], "every element the page looks up is in the page or is drawn by the page itself");
+  for (const [name, text] of [["panel.js", page], ["panel-model.js", logic]]) {
+    assert.doesNotMatch(text, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|fetch|XMLHttpRequest|WebSocket|EventSource|importScripts)\b/, `${name} neither reaches the network nor writes markup`);
+    const addresses = [...text.matchAll(/https?:\/\/[^\s"'`)]+/g)].map((match) => match[0]);
+    assert.deepEqual(addresses, name === "panel.js" ? ["http://www.w3.org/2000/svg"] : [], `${name} names no address beyond the SVG namespace`);
+    assert.doesNotMatch(text, /<\/script/i, `${name} cannot close its own script tag when Kettu inlines it`);
+  }
+  assert.doesNotMatch(html, /<(?:link|img|iframe|object|embed|video|audio)\b/i, "the page loads nothing but its own two scripts");
+  assert.match(html, /id="tabs"/, "the header carries the module tabs");
+  assert.match(html, /id="pin-select"/, "the quota module carries the provider selector for the composer status bar");
+  assert.match(html, /id="preview"/, "and the preview of the same compact status bar");
+  assert.doesNotMatch(html, /id="collapse"/, "the header has no expand/collapse button");
+  assert.match(html, /\.card\[data-accounts="true"\]\[data-open="false"\] \.sub \{ display: none; \}/, "provider accounts start collapsed while their total bars stay visible");
+  assert.doesNotMatch(html, /table-wrap|collapsed-line/, "the table view and folded-panel styles are gone");
+  assert.doesNotMatch(page, /stateMark|quotaTable|tableRows|t\("state_|t\("table"|t\("bars"/, "the quota page has only bars, without state words or a view toggle");
+  assert.match(html, /--ok: #2a78d6; --warn: #e5a000; --bad: #dc3f3a;/);
+  assert.match(html, /:root\[data-theme="dark"\] \{ --ok: #3987e5; --warn: #c99400; --bad: #e5605a; \}/);
+});
+
+test("P-015 the Kettu binding answers the panel's messages and keeps its switches", async () => {
+  const listeners = new Map();
+  const storage = new Map();
+  const posted = [];
+  const setItems = [];
+  const fetches = [];
+  globalThis.kettu = {
+    on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
+    async call(name, ...args) {
+      if (name === "settings.get") return "http://192.0.2.10:3430";
+      if (name === "settings.secret") return "test-key";
+      if (name === "storage.get") return storage.has(args[0]) ? storage.get(args[0]) : null;
+      if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
+      if (name === "ui.postMessage") { posted.push(args); return 1; }
+      if (name === "ui.setItem") { setItems.push(args); return null; }
+      if (name === "network.fetch") {
+        fetches.push(args[0]);
+        const p = args[0].replace(/^https?:\/\/[^/]+/, "");
+        const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] } : p.startsWith("/v1/magpie/usage") ? USAGE : p === "/v1/models" ? MODELS : {};
+        return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+      }
+      throw new Error(`unexpected call ${name}`);
+    }
+  };
+  const file = require.resolve("../sh.kettu/main.js");
+  delete require.cache[file];
+  try {
+    require(file);
+    const answer = (name, payload) => {
+      const set = listeners.get(name);
+      assert.ok(set && set.size > 0, `a listener of ${name} is registered`);
+      return Promise.all([...set].map((listener) => listener(payload))).then((list) => list.find((item) => item !== null && item !== undefined));
+    };
+    const frame = "a".repeat(32);
+    const page = (message) => answer("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" });
+
+    assert.deepEqual(await page({ type: "ready" }), { sent: true });
+    assert.equal(posted.length, 1);
+    assert.deepEqual(posted[0][1], { frame }, "the answer goes to the page that asked, and to no other");
+    assert.equal(posted[0][0].type, "panel");
+    assert.equal(posted[0][0].module, "quotas");
+    assert.equal(posted[0][0].state.pinned, "auto");
+    assert.equal(posted[0][0].status.text, "ChatGPT · 5h");
+    assert.equal(posted[0][0].statusSecond.text, "ChatGPT · 7d");
+    assert.equal(setItems.length, 2, "opening the panel syncs both status-bar lines");
+    assert.equal(setItems[0][0], "quota-status");
+    assert.equal(setItems[0][1].text, "ChatGPT · 5h");
+    assert.deepEqual(setItems[0][2], { refreshSeconds: 15 });
+    assert.equal(setItems[1][0], "quota-status-2");
+    assert.equal(setItems[1][1].text, "ChatGPT · 7d");
+    assert.equal(setItems[1][1].progress, 85);
+    assert.deepEqual(setItems[1][2], { refreshSeconds: 15 });
+    const pulledSecond = await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" });
+    assert.equal(pulledSecond.text, "ChatGPT · 7d", "the second slot reads the second window of the same stored pin");
+
+    // A route to another module keeps the current module's keyword and stores the module.
+    assert.deepEqual(await page({ type: "route", route: { module: "models" } }), { sent: true });
+    assert.equal(posted[1][0].module, "models");
+    assert.equal(posted[1][0].state.module, "models");
+    assert.equal(storage.get("panel").module, "models");
+
+    // Switching back to quotas with a keyword the panel filters itself.
+    assert.deepEqual(await page({ type: "route", route: { module: "quotas" }, query: "codex" }), { sent: true });
+    assert.equal(posted[2][0].module, "quotas");
+    assert.equal(posted[2][0].query, "", "the quota keyword is the panel's own, not the gateway's");
+
+    // Choosing a provider saves the pin, replies with the new preview and pushes the same items.
+    assert.deepEqual(await page({ type: "state", state: { mode: "used", pinned: "provider:workbuddy", opened: ["codex", 7] } }), { saved: true });
+    assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
+    assert.equal(posted[3][0].type, "status");
+    assert.equal(posted[3][0].status.text, "WorkBuddy");
+    assert.equal(posted[3][0].status.value, "已用：29.19%");
+    assert.equal(posted[3][0].status.progress, 29);
+    assert.equal(posted[3][0].statusSecond, null, "a single-window provider has no second line");
+    const stateItems = setItems.slice(-2);
+    assert.equal(stateItems[0][0], "quota-status");
+    assert.equal(stateItems[0][1].text, "WorkBuddy");
+    assert.equal(stateItems[1][0], "quota-status-2");
+    assert.equal(stateItems[1][1], null, "the second slot is cleared for a single-window provider");
+
+    const pulled = await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" });
+    assert.equal(pulled.text, "WorkBuddy", "the slot reads the same stored pin");
+    assert.equal(pulled.refreshSeconds, 15);
+    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
+
+    // Hiding the status bar clears both composer slots.
+    assert.deepEqual(await page({ type: "state", state: { pinned: "none" } }), { saved: true });
+    assert.equal(posted[posted.length - 1][0].status, null);
+    assert.deepEqual(setItems.slice(-2).map((call) => call[1]), [null, null]);
+    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" }), undefined, "a null item from the only listener means no line under the composer");
+    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
+
+    // The plugin page is the same panel, and so is the fixed page in the sidebar.
+    assert.deepEqual(await answer("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true });
+    assert.equal(posted[posted.length - 1][0].type, "panel");
+    const sidebarView = ext.slots.find((entry) => entry.slot === "sidebar.page").view;
+    assert.deepEqual(await answer("ui.message", { view: sidebarView, frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true }, "the sidebar page opens the same panel as the session side panel");
+
+    // Other inputs are answered without touching the gateway or another view's page.
+    assert.deepEqual(await page({ type: "something-else" }), { ignored: true });
+    assert.equal(await answer("ui.message", { view: "quota", frame, message: { type: "ready" } }), undefined);
+    assert.equal(await answer("ui.message", { view: "dashboard", frame: "not-a-frame", message: { type: "ready" } }), undefined);
+    assert.equal(await answer("ui.message", null), undefined);
+    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "other", locale: "zh-CN" }), undefined);
+    assert.equal(JSON.stringify(posted).includes("test-key"), false);
+    assert.equal(JSON.stringify(setItems).includes("test-key"), false);
+
+    // A project session's first message carries the project's Magpie memory tag hint for the agent.
+    const hint = await answer("session.beforeSend", { sessionId: "sess-1", session: { projectKey: "kettu-magpie", projectName: "kettu-Magpie" }, text: "hello" });
+    assert.equal(hint.attach.length, 1);
+    assert.match(hint.attach[0].title, /kettu-Magpie/);
+    assert.match(hint.attach[0].text, /kettu-project-kettu-magpie/);
+    assert.match(hint.attach[0].text, /memory_save/);
+    assert.ok(storage.get("memory-tag").sessions["sess-1"] > 0, "the hint is remembered per session");
+    const hintAgain = await answer("session.beforeSend", { sessionId: "sess-1", session: { projectKey: "kettu-magpie", projectName: "kettu-Magpie" }, text: "hello again" });
+    assert.deepEqual(hintAgain.attach, [], "the same session is not told again on every message");
+    const noProject = await answer("session.beforeSend", { sessionId: "sess-2", session: { projectKey: null, projectName: null }, text: "记住这个" });
+    assert.deepEqual(noProject.attach, [], "a session without a project adds no tag");
+    const hashed = await answer("session.beforeSend", { sessionId: "sess-3", session: { projectKey: "p-063b8d90a6e2", projectName: "PTrade" }, text: "remember this" });
+    assert.match(hashed.attach[0].text, /kettu-project-p-063b8d90a6e2/);
+
+    const list = await answer("view.data", { view: "dashboard-list", params: {} });
+    assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
+    assert.equal(await answer("view.data", { view: "dashboard", params: {} }), undefined, "Kettu draws the custom panel itself");
+    assert.equal(await answer("view.data", { view: "status", params: {} }), undefined);
+  } finally {
+    delete globalThis.kettu;
+    delete require.cache[file];
+    require(file);
+  }
+});

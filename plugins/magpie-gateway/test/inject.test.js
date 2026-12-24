@@ -1,0 +1,328 @@
+// Tests for model-provider injection, slash-command mapping, the gateway MCP tools and the quota island.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const core = require("../sh.kettu/main.js");
+const { createPluginApi, createGatewayAdapters, providerRegistration, providerModelsFromGateway, injectState, injectIntervalText, injectIntervalMinutes, buildCommandPlan, skillCommandText, mcpCommandText, injectProviderBase } = core;
+
+const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
+const ext = manifest.extensions["sh.kettu"];
+const ORIGIN = "http://192.0.2.10:3430";
+
+const MODELS = {
+  data: [
+    { id: "group/china", display_name: "国产开发", owned_by: "workbuddy", context_window: 1048576, max_output_tokens: 128000, reasoning: true },
+    { id: "ar/gemini-4-neon", owned_by: "ar", context_length: 200000, max_input_tokens: 180000, max_output_tokens: 32768 },
+    { id: "text-embedding-3-small", owned_by: "openai" },
+    { id: "has space", owned_by: "bad" },
+    { id: "group/china", owned_by: "dup" }
+  ]
+};
+const HUB_TOOLS = {
+  jsonrpc: "2.0", id: 1, result: { tools: [
+    { name: "github__get_me", description: "Who am I" },
+    { name: "github__list_issues", description: "List issues" },
+    { name: "magpie-memory__memory_search", description: "Search memory" },
+    { name: "run_code", description: "Magpie's own tool" }
+  ] }
+};
+
+/** A host with the gateway reads the injection and command mapping need, and a recording providers bridge. */
+function makeHost(overrides = {}) {
+  const registered = [];
+  const requests = [];
+  const host = {
+    credentials: { async read() { return { authorization: "Bearer test-key" }; } },
+    providers: { async register(registration) { registered.push(registration); return { provider: `p0123456789ab-${registration.id}` }; } },
+    network: { async request(request) {
+      requests.push(request);
+      const p = request.url.replace(/^https?:\/\/[^/]+/, "");
+      let rpc = null;
+      if (p === "/mcp/magpie/hub") { try { rpc = JSON.parse(request.body || "{}"); } catch {} }
+      const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 50, remaining: 50 }] }, { provider: "ac", name: "AC", balance: "$1.00", windows: [] }] }
+        : p === "/v1/models" ? MODELS
+        : p === "/v1/magpie/admin/library/skills" ? { skills: [{ name: "ponytail", description: "Keep code small", repo: "acme/skills" }, { name: "bad name!", description: "skipped" }] }
+        : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
+        : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call" ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: `answer for ${rpc.params.name}` }] } } : HUB_TOOLS)
+        : {};
+      return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+    } },
+    ...overrides
+  };
+  const api = createPluginApi({ defaultOrigin: ORIGIN, host });
+  Object.assign(host, createGatewayAdapters(api));
+  return { api, host, registered, requests };
+}
+
+test("I-001 the manifest declares injection, background, command mapping and the island within Kettu's limits", () => {
+  assert.equal(manifest.version, "0.20.0");
+  for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
+  assert.deepEqual(ext.background, { start: true });
+  assert.equal(ext.tools.length, 9);
+  for (const tool of ext.tools) {
+    assert.match(tool.name, /^[a-z0-9_]{1,24}$/);
+    assert.equal(tool.inputSchema.additionalProperties, false);
+    for (const [key, arg] of Object.entries(tool.inputSchema.properties || {})) {
+      assert.match(key, /^[a-z][a-zA-Z0-9_]{0,63}$/);
+      assert.ok(["string", "number", "integer", "boolean"].includes(arg.type));
+    }
+    for (const required of tool.inputSchema.required || []) assert.ok(Object.hasOwn(tool.inputSchema.properties, required));
+  }
+  assert.deepEqual(ext.tools.slice(-2).map((tool) => tool.name), ["call_mcp", "list_mcp_tools"]);
+  const island = ext.slots.find((slot) => slot.id === "quota-island");
+  assert.equal(island.slot, "island.item");
+  assert.equal(island.view, "dashboard");
+  assert.ok(manifest.description.length <= 2000);
+  for (const locale of Object.values(ext.locales)) assert.ok(locale.about.length <= 4000);
+});
+
+test("I-002 the provider registration uses each protocol's gateway base and keeps only chat models Kettu accepts", () => {
+  const built = providerRegistration(MODELS.data, { origin: ORIGIN, protocol: "anthropic" });
+  assert.equal(built.code, undefined);
+  const reg = built.registration;
+  assert.deepEqual({ id: reg.id, name: reg.name, protocol: reg.protocol, baseUrl: reg.baseUrl, auth: reg.auth, keySetting: reg.keySetting }, { id: "magpie", name: "Magpie", protocol: "anthropic", baseUrl: `${ORIGIN}/v1`, auth: "bearer", keySetting: "credential" });
+  assert.deepEqual(reg.models, [
+    { id: "group/china", name: "国产开发", contextWindow: 1048576, maxOutputTokens: 128000, reasoning: true },
+    { id: "ar/gemini-4-neon", contextWindow: 200000, maxOutputTokens: 32768 }
+  ], "non-chat, invalid and duplicate ids are left out, and Kettu's field names are used");
+  for (const protocol of ["anthropic", "chat", "responses"]) assert.equal(injectProviderBase(ORIGIN, protocol), `${ORIGIN}/v1`);
+  assert.equal(injectProviderBase(ORIGIN, "gemini"), `${ORIGIN}/v1beta`);
+  assert.equal(providerRegistration(MODELS.data, { origin: "", protocol: "anthropic" }).code, "CONFIG_INVALID");
+  assert.equal(providerRegistration([{ id: "text-embedding-3-small" }], { origin: ORIGIN, protocol: "chat" }).count, 0);
+  const capped = providerModelsFromGateway(Array.from({ length: 600 }, (_, index) => ({ id: `m/${index}` })));
+  assert.equal(capped.length, 500);
+});
+
+test("I-003 one-click injection closes over the gateway catalogue and registers or updates the provider", async () => {
+  const { api, registered, requests } = makeHost();
+  assert.equal(typeof api.injectModels, "function");
+  const result = await api.injectModels({ protocol: "chat" });
+  assert.equal(result.code, undefined);
+  assert.equal(result.ok, true);
+  assert.equal(result.count, 2);
+  assert.equal(result.provider, "p0123456789ab-magpie");
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].baseUrl, `${ORIGIN}/v1`);
+  assert.equal(registered[0].protocol, "chat");
+  assert.deepEqual(registered[0].models.map((model) => model.id), ["group/china", "ar/gemini-4-neon"]);
+  assert.ok(requests.some((request) => request.url.endsWith("/v1/models")));
+  assert.equal(JSON.stringify(result).includes("test-key"), false);
+
+  const noKey = makeHost({ providers: undefined });
+  assert.equal((await noKey.api.injectModels({})).code, "PROVIDERS_UNAVAILABLE");
+  const refused = makeHost({ providers: { async register() { throw new Error("providers.register needs the permission"); } } });
+  const failed = await refused.api.injectModels({});
+  assert.equal(failed.code, "INJECT_FAILED");
+  assert.equal(failed.detail.includes("permission"), true);
+});
+
+test("I-004 injection switches are stored in a small bounded shape and intervals are exact minutes", () => {
+  assert.deepEqual(injectState(null), { protocol: "anthropic", autoMinutes: 0, last: null, fetched: null });
+  assert.deepEqual(injectState({ protocol: "gemini", autoMinutes: 30, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 4, provider: "p-magpie", reason: "manual", error: "", extra: 1 }, junk: true }), {
+    protocol: "gemini", autoMinutes: 30, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 4, provider: "p-magpie", reason: "manual", error: "" }, fetched: null
+  });
+  assert.equal(injectState({ protocol: "bogus", autoMinutes: 99999, last: { at: "never", error: "x".repeat(500) } }).protocol, "anthropic");
+  assert.equal(injectState({ autoMinutes: 99999 }).autoMinutes, 0);
+  assert.equal(injectState({ last: { at: "never", error: "x".repeat(500) } }).last.error.length, 200);
+  assert.equal(injectIntervalText(15), "15m");
+  assert.equal(injectIntervalText(0), null);
+  assert.equal(injectIntervalText(1441), null);
+  assert.equal(injectIntervalText(1.5), null);
+  assert.equal(injectIntervalMinutes("15m"), 15);
+  assert.equal(injectIntervalMinutes("2h"), 120);
+  assert.equal(injectIntervalMinutes("bad"), null);
+});
+
+test("I-005 every Library skill and MCP server becomes one safe slash command that routes through the gateway tools", async () => {
+  const { api } = makeHost();
+  const catalog = await api.commandCatalog();
+  assert.equal(catalog.code, undefined);
+  assert.deepEqual(catalog.skills, [{ name: "ponytail", description: "Keep code small" }, { name: "bad name!", description: "skipped" }]);
+  assert.deepEqual(catalog.servers.map((server) => server.name).sort(), ["github", "magpie-memory"]);
+  const plan = buildCommandPlan(catalog);
+  assert.deepEqual(plan.map((command) => command.name), ["ponytail", "mcp-github", "mcp-magpie-memory"], "invalid names are skipped and MCP commands keep their prefix");
+  for (const command of plan) {
+    assert.match(command.name, /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$/);
+    const front = /^---\ndescription: ("(?:[^"\\]|\\.)*")\n---\n/.exec(command.text);
+    assert.ok(front, `${command.name} has a quoted description line in plain front matter`);
+    assert.equal(typeof JSON.parse(front[1]), "string");
+    assert.doesNotMatch(command.text, /allowed-tools|permissionMode|hooks|!`/i, "Kettu refuses commands that grant tools or run commands");
+    assert.doesNotMatch(command.text, /<\/script/i);
+  }
+  const skill = plan[0].text;
+  assert.match(skill, /magpie_gateway__read_skill/);
+  assert.match(skill, /\{\{arguments\}\}/);
+  assert.match(plan[1].text, /magpie_gateway__list_mcp_tools/);
+  assert.match(plan[1].text, /magpie_gateway__call_mcp/);
+  assert.match(plan[1].text, /mcp-github|"github"/);
+  assert.match(mcpCommandText("a\"b", 1), /description: "Magpie MCP server a\\"b/);
+  assert.match(skillCommandText("x", "line\nbreak"), /description: "Magpie skill x: line break"/);
+  const many = buildCommandPlan({ skills: [{ name: "Same", description: "" }, { name: "same", description: "dup" }, { name: "a.b-c_d", description: "" }], servers: [{ name: "srv", toolCount: 2 }] });
+  assert.deepEqual(many.map((command) => command.name), ["Same", "a.b-c_d", "mcp-srv"]);
+});
+
+test("I-006 the gateway MCP tools check the hub and pass one tool call through it", async () => {
+  const { api, requests } = makeHost();
+  const tools = await api.invokeTool("list_mcp_tools", { server: "github" });
+  assert.equal(tools.code, undefined);
+  assert.deepEqual(tools.tools.map((tool) => tool.name), ["github__get_me", "github__list_issues"]);
+  assert.equal((await api.invokeTool("list_mcp_tools", { server: "nope" })).code, "NOT_FOUND");
+  assert.equal((await api.invokeTool("list_mcp_tools", { server: "../x" })).code, "INPUT_INVALID");
+
+  const called = await api.invokeTool("call_mcp", { server: "github", tool: "get_me", arguments: "{\"x\":1}" });
+  assert.equal(called.code, undefined);
+  assert.equal(called.text, "answer for github__get_me");
+  const call = requests.filter((request) => request.url.endsWith("/mcp/magpie/hub")).map((request) => JSON.parse(request.body || "{}")).find((rpc) => rpc.method === "tools/call");
+  assert.equal(call.params.name, "github__get_me");
+  assert.deepEqual(call.params.arguments, { x: 1 });
+  assert.equal((await api.invokeTool("call_mcp", { server: "github", tool: "missing" })).code, "NOT_FOUND");
+  assert.equal((await api.invokeTool("call_mcp", { server: "github", tool: "get_me", arguments: "not json" })).code, "INPUT_INVALID");
+  assert.equal((await api.invokeTool("call_mcp", { server: "run_code", tool: "x" })).code, "NOT_FOUND", "Magpie's own hub tools are not MCP servers");
+});
+
+test("I-007 the island reading is one compact provider list with the pinned status, and the models panel carries the injection state", async () => {
+  const { api } = makeHost();
+  const island = await api.islandMessage({ fresh: true, state: { pinned: "provider:codex", mode: "used" }, locale: "zh-CN" });
+  assert.equal(island.type, "island");
+  assert.equal(island.ok, true);
+  assert.deepEqual(island.groups.map((group) => group.id).sort(), ["ac", "codex"]);
+  for (const group of island.groups) assert.deepEqual(group.items, [], "the island sends summaries only, never accounts");
+  assert.equal(island.status.text, "ChatGPT");
+  assert.equal(island.status.value, "已用：50%");
+  assert.equal(island.status.progress, 50);
+
+  const message = await api.panelMessage({ module: "models", pinned: "auto" }, { route: { module: "models" } }, "zh-CN", { fresh: true, inject: { protocol: "gemini", autoMinutes: 15, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } } });
+  assert.deepEqual(message.inject, { protocol: "gemini", autoMinutes: 15, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" }, fetched: null });
+  assert.equal(message.models.length, 5, "the models panel still lists the gateway's catalogue");
+});
+
+test("I-008 the Kettu binding injects providers, schedules auto injection, maps commands and answers the island", async () => {
+  const listeners = new Map();
+  const storage = new Map();
+  const posted = [];
+  const setItems = [];
+  const calls = [];
+  const registered = [];
+  const addedCommands = [];
+  const removedCommands = [];
+  const scheduled = [];
+  const cancelled = [];
+  let networkCalls = 0;
+  const emit = (name, payload) => Promise.all([...(listeners.get(name) || [])].map((listener) => listener(payload)));
+  globalThis.kettu = {
+    on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
+    async call(name, ...args) {
+      calls.push(name);
+      if (name === "settings.get") return ORIGIN;
+      if (name === "settings.secret") return "test-key";
+      if (name === "storage.get") return storage.has(args[0]) ? JSON.parse(JSON.stringify(storage.get(args[0]))) : null;
+      if (name === "storage.set") { storage.set(args[0], JSON.parse(JSON.stringify(args[1]))); return null; }
+      if (name === "ui.postMessage") { posted.push(args); return 1; }
+      if (name === "ui.setItem") { setItems.push(args); return null; }
+      if (name === "providers.register") { registered.push(args[0]); return { provider: `p0123456789ab-${args[0].id}` }; }
+      if (name === "providers.list") return [{ id: "p0123456789ab-magpie", name: "Magpie", endpoints: {}, models: [] }];
+      if (name === "extensions.list") return addedCommands.map((item) => ({ kind: "command", name: item.name, description: "", on: true, agents: "all" }));
+      if (name === "extensions.addCommand") { addedCommands.push(args[0]); return { kind: "command", name: args[0].name, description: "", on: true, agents: "all" }; }
+      if (name === "extensions.remove") { removedCommands.push(args[0]); return true; }
+      if (name === "background.list") return { lastWoke: null, schedules: [] };
+      if (name === "background.schedule") { scheduled.push(args); return { name: args[0], every: args[1].every, next: Date.now() + 60000 }; }
+      if (name === "background.cancel") { cancelled.push(args[0]); return true; }
+      if (name === "network.fetch") {
+        networkCalls += 1;
+        const p = args[0].replace(/^https?:\/\/[^/]+/, "");
+        let rpc = null;
+        if (p === "/mcp/magpie/hub") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
+        const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }] }
+          : p === "/v1/models" ? MODELS
+          : p === "/v1/magpie/admin/library/skills" ? { skills: [{ name: "ponytail", description: "Keep it small" }] }
+          : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
+          : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call" ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ok" }] } } : HUB_TOOLS)
+          : {};
+        return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+      }
+      throw new Error(`unexpected call ${name}`);
+    }
+  };
+  const file = require.resolve("../sh.kettu/main.js");
+  delete require.cache[file];
+  try {
+    // A sync just happened, so the startup sync is skipped and the test drives the next ones itself.
+    storage.set("commands", { at: new Date().toISOString(), count: 2, hashes: {}, error: "" });
+    const loaded = require(file);
+    for (const tool of ["list_models", "invoke_model", "list_resources", "read_skill", "query_memory", "list_quotas", "get_usage", "call_mcp", "list_mcp_tools"]) assert.equal(typeof loaded[tool], "function", `the script exports the ${tool} tool`);
+    const frame = "b".repeat(32);
+    const page = (message) => emit("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" }).then((list) => list.find((item) => item !== null && item !== undefined));
+
+    assert.deepEqual(await page({ type: "ready" }), { sent: true });
+    assert.equal(posted[posted.length - 1][0].module, "quotas");
+
+    // One-click injection registers the provider with the gateway address and the catalogue's models.
+    assert.deepEqual(await page({ type: "inject", op: "inject" }), { sent: true });
+    assert.equal(registered.length, 1);
+    assert.equal(registered[0].baseUrl, `${ORIGIN}/v1`);
+    assert.equal(registered[0].keySetting, "credential");
+    assert.deepEqual(registered[0].models.map((model) => model.id), ["group/china", "ar/gemini-4-neon"]);
+    const injected = posted[posted.length - 1][0];
+    assert.equal(injected.module, "models");
+    assert.equal(injected.inject.last.ok, true);
+    assert.equal(injected.inject.last.count, 2);
+    assert.equal(storage.get("inject").last.ok, true);
+    assert.equal(JSON.stringify(storage).includes("test-key"), false);
+
+    assert.deepEqual(await page({ type: "inject", op: "protocol", protocol: "responses" }), { sent: true });
+    assert.equal(storage.get("inject").protocol, "responses");
+    assert.deepEqual(await page({ type: "inject", op: "read" }), { sent: true });
+    assert.equal(posted[posted.length - 1][0].inject.fetched.ok, true);
+    assert.equal(posted[posted.length - 1][0].inject.fetched.count, 5, "the fetch reports the gateway catalogue as listed; injection later keeps the chat models Kettu accepts");
+
+    // Auto injection stores minutes and schedules the background wake.
+    assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 30 }), { sent: true });
+    assert.equal(storage.get("inject").autoMinutes, 30);
+    assert.deepEqual(scheduled[0], ["magpie-auto-inject", { every: "30m" }]);
+    assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 0 }), { sent: true });
+    assert.equal(cancelled[0], "magpie-auto-inject");
+    assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 99999 }), { ignored: true });
+    assert.deepEqual(await page({ type: "inject", op: "protocol", protocol: "bogus" }), { ignored: true });
+    // A background wake injects only while auto injection is on.
+    const before = registered.length;
+    await emit("background.wake", { name: "magpie-auto-inject", due: Date.now(), missed: 0 });
+    assert.equal(registered.length, before, "auto injection is off");
+    await page({ type: "inject", op: "auto", minutes: 15 });
+    await emit("background.wake", { name: "magpie-auto-inject", due: Date.now(), missed: 0 });
+    assert.equal(registered.length, before + 1);
+    assert.equal(registered[registered.length - 1].protocol, "responses");
+
+    // The island slot and the island reading both answer; the status bar still does too.
+    const islandItem = (await emit("slot.item", { slot: "island.item", id: "quota-island", locale: "zh-CN" })).find(Boolean);
+    assert.equal(islandItem.text, "ChatGPT");
+    assert.equal(islandItem.refreshSeconds, 15);
+    assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean).text, "ChatGPT");
+    assert.equal((await emit("slot.item", { slot: "island.item", id: "other", locale: "zh-CN" })).find(Boolean), undefined);
+    assert.deepEqual(await page({ type: "island", fresh: true }), { sent: true });
+    const island = posted[posted.length - 1][0];
+    assert.equal(island.type, "island");
+    assert.equal(island.ok, true);
+    assert.equal(island.groups.length, 1);
+    assert.equal(island.groups[0].items.length, 0);
+
+    // A refresh of the Skill module forces a command sync: the Library's skills and MCP servers become /commands.
+    assert.deepEqual(await page({ type: "refresh", route: { module: "skill" } }), { sent: true });
+    for (let i = 0; i < 100 && !(storage.get("commands") && storage.get("commands").added); i++) await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual(addedCommands.map((command) => command.name).sort(), ["mcp-github", "mcp-magpie-memory", "ponytail"]);
+    assert.equal(storage.get("commands").count, 3);
+    assert.equal(removedCommands.length, 0);
+
+    // The exported tool answers through the same gateway API.
+    const listed = await loaded.list_mcp_tools({ server: "github" });
+    assert.equal(listed.code, undefined);
+    assert.equal(listed.tools.length, 2);
+    assert.equal(JSON.stringify(posted).includes("test-key"), false);
+    assert.equal(JSON.stringify(storage).includes("test-key"), false);
+  } finally {
+    delete globalThis.kettu;
+    delete require.cache[file];
+    require(file);
+  }
+});

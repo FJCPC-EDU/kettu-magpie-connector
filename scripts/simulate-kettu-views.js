@@ -13,6 +13,9 @@ const ext = manifest.extensions["sh.kettu"];
 const listeners = new Map();
 const calls = [];
 const statuses = [];
+const storage = new Map();
+const posted = [];
+const setItems = [];
 globalThis.kettu = {
   on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
   async call(name, ...args) {
@@ -20,6 +23,10 @@ globalThis.kettu = {
     if (name === "settings.get") return args[0] === "origin" ? config.origin : null;
     if (name === "settings.secret") return args[0] === "credential" ? config.gatewayKey : null;
     if (name === "status.set") { statuses.push(args[0]); return null; }
+    if (name === "storage.get") return storage.has(args[0]) ? storage.get(args[0]) : null;
+    if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
+    if (name === "ui.postMessage") { posted.push(args); return 1; }
+    if (name === "ui.setItem") { setItems.push(args); return null; }
     if (name === "network.fetch") {
       const [url, init] = args;
       const response = await fetch(url, { method: init.method || "GET", headers: init.headers || {}, body: init.body, redirect: "manual", signal: AbortSignal.timeout(init.timeoutMs || 20000) });
@@ -74,7 +81,7 @@ function answer(name, payload) {
     if (result && result.code) fail(`tool ${tool.name}`, result.code);
   }
 
-  for (const id of ids) {
+  for (const id of ids.filter((view) => kinds[view] !== "custom")) {
     const params = id === "quota" ? { provider: "codex" } : id === "skill" ? { name: "magpie-api" } : id === "resource-detail" ? { type: "mcp", name: "github" } : {};
     const data = await answer("view.data", { view: id, params, locale: "zh-CN" });
     const problem = validateView(kinds[id], data, ids) || (kinds[id] === "list" ? widthProblem(data) : null);
@@ -83,9 +90,21 @@ function answer(name, payload) {
     if (problem) fail(`view.data ${id}`, problem);
   }
 
+  // The plugin's own HTML panel and the compact status bar under the composer.
+  const frame = "a".repeat(32);
+  await answer("ui.message", { view: "dashboard", frame, message: { type: "ready" }, locale: "zh-CN" });
+  const said = posted[0] && posted[0][0];
+  const pageProblem = !said || said.type !== "panel" || !said.ok || !Array.isArray(said.groups) || !said.status || JSON.stringify(posted[0][1]) !== JSON.stringify({ frame }) ? "the panel was not sent one reading with its status preview" : null;
+  console.log("html panel:", pageProblem ? `FAILED ${pageProblem}` : `ok (${said.groups.length} providers, status ${said.status.text} ${said.status.value})`);
+  if (pageProblem) fail("html panel", pageProblem);
+  const statusItem = await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" });
+  const statusProblem = !statusItem || typeof statusItem.text !== "string" || typeof statusItem.value !== "string" || statusItem.refreshSeconds !== 15 ? "the status bar item is missing or malformed" : null;
+  console.log("composer status:", statusProblem ? `FAILED ${statusProblem}` : `ok (${statusItem.text} ${statusItem.value})`);
+  if (statusProblem) fail("composer status", statusProblem);
+
   for (const module of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
-    const change = await answer("view.action", { view: "dashboard", action: `module-${module}` });
-    const data = await answer("view.data", { view: "dashboard", params: {} });
+    const change = await answer("view.action", { view: "dashboard-list", action: `module-${module}` });
+    const data = await answer("view.data", { view: "dashboard-list", params: {} });
     // Usage rows carry their details as badges on purpose (wider than the phone estimate), so the
     // width check covers the other modules; validateView still caps the badge count at four.
     const problem = validateActionResult(change, ids) || validateView("list", data, ids) || (module === "usage" ? null : widthProblem(data));
@@ -93,7 +112,7 @@ function answer(name, payload) {
     console.log(`dashboard/${module}:`, problem || failedRead ? "FAILED" : `ok (${data.rows.length} rows, scope ${JSON.stringify(data.scope || [])})`);
     if (problem || failedRead) fail(`dashboard/${module}`, problem || "gateway read failed");
   }
-  await answer("view.action", { view: "dashboard", action: "module-quotas" });
+  await answer("view.action", { view: "dashboard-list", action: "module-quotas" });
   const anonymous = await core.list_quotas();
   for (const provider of [...new Set((anonymous.entries || []).map((entry) => entry.provider))]) {
     const detail = await answer("view.data", { view: "quota", params: { provider } });
@@ -110,13 +129,13 @@ function answer(name, payload) {
   const mcpTools = (mcpDetail.fields || []).find((field) => field.label === "工具");
   console.log("mcp tools/github:", mcpTools ? mcpTools.value : "MISSING", "| body chars:", (mcpDetail.body || "").length);
   if (!mcpTools || !/\d+ 个/.test(mcpTools.value)) fail("resource-detail/github", "the MCP tool count is missing");
-  await answer("view.action", { view: "dashboard", action: "module-mcp" });
-  const mcpView = await answer("view.data", { view: "dashboard", params: {} });
+  await answer("view.action", { view: "dashboard-list", action: "module-mcp" });
+  const mcpView = await answer("view.data", { view: "dashboard-list", params: {} });
   const githubRow = (mcpView.rows || []).find((row) => row.id === "mcp:github");
   console.log("mcp/github tags:", githubRow ? githubRow.badges.map((badge) => badge.text).join(" | ") : "MISSING");
   if (!githubRow || !githubRow.badges.some((badge) => /^今日调用 [\d,]+$/.test(badge.text))) fail("mcp/github", "today's MCP call count tag is missing");
-  await answer("view.action", { view: "dashboard", action: "module-skill" });
-  const skillView = await answer("view.data", { view: "dashboard", params: {} });
+  await answer("view.action", { view: "dashboard-list", action: "module-skill" });
+  const skillView = await answer("view.data", { view: "dashboard-list", params: {} });
   console.log("skill module:", `${(skillView.rows || []).length} rows, scope ${JSON.stringify(skillView.scope || [])}`);
   const skillPages = skillView && skillView.scope && Number(/第 1\/(\d+) 页/.exec(skillView.scope[0] || "")?.[1] || 1);
   if (!skillView || (skillView.rows || []).length > 11) fail("skill module", "more than the find row and ten sources");
@@ -139,37 +158,37 @@ function answer(name, payload) {
   console.log("skill find form:", formProblem ? `FAILED ${formProblem}` : `ok (${searchForm.fields.length} field)`);
   if (formProblem) fail("skill-search", formProblem);
   const applied = await answer("view.action", { view: "skill-search", action: "skill-filter-apply", params: {}, values: { query: "magpie" } });
-  if (!applied || !applied.open || applied.open.view !== "dashboard") fail("skill-search/apply", JSON.stringify(applied));
+  if (!applied || !applied.open || applied.open.view !== "dashboard-list") fail("skill-search/apply", JSON.stringify(applied));
   else {
-    const filteredView = await answer("view.data", { view: "dashboard", params: applied.open.params || {} });
+    const filteredView = await answer("view.data", { view: "dashboard-list", params: applied.open.params || {} });
     const filteredProblem = validateView("list", filteredView, ids);
     console.log("skill find apply:", filteredProblem ? `FAILED ${filteredProblem}` : `ok (${(filteredView.rows || []).length} rows, first ${JSON.stringify((filteredView.rows || [])[0] && filteredView.rows[0].title)}, scope ${JSON.stringify(filteredView.scope || [])})`);
     const filteredFind = (filteredView.rows || []).find((row) => row.id === "skill-find");
     if (filteredProblem || widthProblem(filteredView) || !filteredFind || filteredFind.title !== "查找 Skill：magpie") fail("skill-search/filtered", filteredProblem || widthProblem(filteredView) || "the find row does not show the keyword");
   }
-  await answer("view.action", { view: "dashboard", action: "module-mcp" });
+  await answer("view.action", { view: "dashboard-list", action: "module-mcp" });
   const mcpForm = await answer("view.data", { view: "mcp-search", params: {} });
   const mcpFormProblem = validateView("form", mcpForm, ids);
   console.log("mcp find form:", mcpFormProblem ? `FAILED ${mcpFormProblem}` : `ok (${mcpForm.fields.length} field)`);
   if (mcpFormProblem) fail("mcp-search", mcpFormProblem);
   const mcpApplied = await answer("view.action", { view: "mcp-search", action: "mcp-filter-apply", params: {}, values: { query: "memory_search" } });
-  if (!mcpApplied || !mcpApplied.open || mcpApplied.open.view !== "dashboard") fail("mcp-search/apply", JSON.stringify(mcpApplied));
+  if (!mcpApplied || !mcpApplied.open || mcpApplied.open.view !== "dashboard-list") fail("mcp-search/apply", JSON.stringify(mcpApplied));
   else {
-    const mcpView = await answer("view.data", { view: "dashboard", params: mcpApplied.open.params || {} });
+    const mcpView = await answer("view.data", { view: "dashboard-list", params: mcpApplied.open.params || {} });
     const mcpProblem = validateView("list", mcpView, ids);
     console.log("mcp find apply:", mcpProblem ? `FAILED ${mcpProblem}` : `ok (${(mcpView.rows || []).length} rows, first ${JSON.stringify((mcpView.rows || [])[0] && mcpView.rows[0].title)}, scope ${JSON.stringify(mcpView.scope || [])})`);
     const mcpFind = (mcpView.rows || []).find((row) => row.id === "mcp-find");
     if (mcpProblem || widthProblem(mcpView) || !mcpFind || mcpFind.title !== "查找 MCP：memory_search") fail("mcp-search/found", mcpProblem || widthProblem(mcpView) || "the find row does not show the keyword");
   }
-  await answer("view.action", { view: "dashboard", action: "module-memory" });
+  await answer("view.action", { view: "dashboard-list", action: "module-memory" });
   const memoryForm = await answer("view.data", { view: "memory-search", params: {} });
   const memoryFormProblem = validateView("form", memoryForm, ids);
   console.log("memory find form:", memoryFormProblem ? `FAILED ${memoryFormProblem}` : `ok (${memoryForm.fields.length} field)`);
   if (memoryFormProblem) fail("memory-search", memoryFormProblem);
   const memoryApplied = await answer("view.action", { view: "memory-search", action: "memory-filter-apply", params: {}, values: { query: "开发" } });
-  if (!memoryApplied || !memoryApplied.open || memoryApplied.open.view !== "dashboard") fail("memory-search/apply", JSON.stringify(memoryApplied));
+  if (!memoryApplied || !memoryApplied.open || memoryApplied.open.view !== "dashboard-list") fail("memory-search/apply", JSON.stringify(memoryApplied));
   else {
-    const memoryView = await answer("view.data", { view: "dashboard", params: memoryApplied.open.params || {} });
+    const memoryView = await answer("view.data", { view: "dashboard-list", params: memoryApplied.open.params || {} });
     const memoryProblem = validateView("list", memoryView, ids);
     console.log("memory find apply:", memoryProblem ? `FAILED ${memoryProblem}` : `ok (${(memoryView.rows || []).length} rows, first ${JSON.stringify((memoryView.rows || [])[0] && memoryView.rows[0].title)}, scope ${JSON.stringify(memoryView.scope || [])})`);
     const memoryFind = (memoryView.rows || []).find((row) => row.id === "memory-find");

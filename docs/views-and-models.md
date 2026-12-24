@@ -1,4 +1,4 @@
-# 视图与模型注入（0.19.3）
+# 视图与模型注入（0.20.0）
 
 插件显示名称为“Magpie · 喜鹊与狐狸”（`extensions["sh.kettu"].title`，`en` 与 `zh-CN` 相同），侧栏面板视图 `dashboard` 的标题同名。Kettu 的 manifest 没有图标字段，图标是插件目录里的 `assets/icon.png`（方形、256–1024 像素、不超过 512 KB 的 PNG/WebP/JPG，SVG 不被接受）；本插件的图标由 Kettu 官网的狐狸与 Magpie 官网的喜鹊组合而成，矢量源文件是 `assets/icon.svg`。
 
@@ -6,9 +6,9 @@
 
 ## 1. 一个侧边栏面板
 
-`dashboard` 是唯一声明 `pane: true` 的视图，内含额度、用量、模型、Skill、MCP、记忆六个模块（原“资源库”模块已拆成 Skill 与 MCP，不再有资源库按钮或合并列表；指令集仍由 `list_resources` 工具返回，但不在面板单独显示）。模块导航使用底部列表动作：每个面板模块的底部依次是六个模块按钮（动作 id `module-<模块>`，当前模块带 `check` 图标，点击切换模块并回到该模块第 1 页）、查找生效时的“清除查找”按钮（`<模块>-filter-clear`）和多页时的“上一页 / 下一页”（`<模块>-prev` / `<模块>-next`）。Skill 来源列表（`skill-group`）的底部动作依次是“返回 Skill”、查找生效时的“清除查找”（`skill-filter-clear`）和多页时的“上一页 / 下一页”（`skill-group-prev` / `skill-group-next`）。额度模块的第一行是会话内“已用/剩余”切换行，不提供翻页。除额度外，模型、用量、Skill、MCP、记忆每页最多显示 10 条，上一页/下一页会在第一页或最后一页禁用，切换模块或刷新回到第一页。用量模块的汇总行固定显示在列表第一行，下面每页 10 个模型。`status` 是插件管理页的 `page: true` 的 `list` 视图：顶栏作用域只显示今日概览（模型数、账号额度数、今日调用次数与今日花费；读取失败时为“N 项读取失败”），不显示网关地址和“全部正常”，下面直接显示面板内容，默认是额度模块，底部同样是六个模块按钮，可切换模块；不再有单独的“打开额度面板”按钮，也不额外插入概览行，也不设置顶部状态文字（进入状态页时清除旧状态）。插件不再声明 Kettu 搜索动作（`extensions["sh.kettu"].actions`）：Kettu 的搜索动作只允许在已有打开的会话时打开 `pane` 视图，在插件页点会提示没有打开的会话，而且与状态页按钮重复，所以已删除。`quota`、`skill-search` / `mcp-search` / `memory-search`（均为 `form`，带文字输入框）、`skill-group`、`skill`、`resource-detail` 和 `memory-detail` 是二级视图。
+`dashboard` 是唯一声明 `pane: true` 的视图；0.20.0 起它是 `kind: "custom"` 的 HTML 面板（`sh.kettu/ui/panel.html`），顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块，原生列表 `dashboard-list` 作为回退仍以底部按钮切换这六个模块（原“资源库”模块已拆成 Skill 与 MCP，不再有资源库按钮或合并列表；指令集仍由 `list_resources` 工具返回，但不在面板单独显示）。
 
-Kettu 没有供此 Tier 2 插件使用的左上角、左下角或全局常驻卡片插槽，也没有自动为所有会话展开右侧面板的公开接口。
+Kettu 没有供此 Tier 2 插件使用的左上角、左下角或全局常驻卡片插槽，也没有自动为所有会话展开右侧面板的公开接口。0.1.98 起会话右侧面板与插件页可承载插件的 `custom` 视图，左侧边栏可用 `sidebar.page` 槽位固定插件页（见第 11 节），输入框下方可使用 `statusbar.item` 槽位。
 
 ## 2. 右上角与图标的真实限制
 
@@ -36,7 +36,7 @@ Kettu 没有供此 Tier 2 插件使用的左上角、左下角或全局常驻卡
 
 ## 3. 额度汇总规则
 
-- 额度页顶部先显示一个固定的模式切换行；其后每个供应商只有一行：供应商名（多个账号时附“· N 个账号”，单账号只显示名称），下方一个总额度和原生状态标签；不再展开多个账号、窗口或福利明细。
+- 原生列表 `dashboard-list` 的额度页顶部先显示一个固定的模式切换行；其后每个供应商只有一行：供应商名（多个账号时附“· N 个账号”，单账号只显示名称），下方一个总额度和原生状态标签；不再展开多个账号、窗口或福利明细。
 - 每个积分账号优先选择非 `aside` 的 `Total credits` / `总积分`，同名等价总项也接受 `Total points`、`总额度`、`总点数`。
 - WorkBuddy、CodeArts、OfficeAce 没有总积分读数时标为未知，绝不回退到 token 估算或签到、赠送、福利子项。
 - 汇总相同单位的各账号总额与已用量，再相除得到供应商占用比例；不是取最差账号，也不是简单平均百分比。签到、新用户福利和额外积分等组成部分不会再次相加，避免重复计数。
@@ -52,6 +52,8 @@ Kettu 没有供此 Tier 2 插件使用的左上角、左下角或全局常驻卡
 点供应商后每个账号一行：账号名是标题，标题旁的原生标签显示已用或剩余百分比（跟随当前额度显示方式），账号名下方显示 `剩余 X / 总积分 Y`；钱包账号显示余额标签和余额，读取失败的账号显示“额度未知”。ChatGPT 这类多窗口订阅在标题旁列出 `5h 剩余 31%`、`7d 剩余 85%` 两个标签，下方每个窗口一行，列出重置时间和倒计时（没有 `resetsAt` 时列出数值）。不再展示明细表、子积分、读数时间或原始供应商错误。网关没给名字时才使用“未命名账号 N”；已被网关打码的名字不尝试还原。密钥形式的 `user` 不显示，改为“密钥账号”。记忆列表行把 `why`（原因）作为标题、详细记忆正文作为下方小字；标题后的原生标签依次是中文类型（`fact`→事实、`preference`→偏好、`rule`→规则、`reference`→参考、`profile`→用户画像、`procedure`→流程、`episode`→决定，未知类型显示“记忆”）、层（不带保留标签为“全局”，带 `kettu-project-*` 为“项目”，带 `kettu-bot-*` 为“Bot”，两者都有为“项目 + Bot”）以及 Magpie 里的用户标签（`#标签`，隐藏 `kettu-project-*`/`kettu-bot-*` 保留标签；每行最多 4 个原生标签，超过 2 个用户标签时合并成一个标签）；不显示 Magpie 的 scope（everywhere 等）。记忆行右侧显示更新时间的本地时间；标签和右侧时间在窄屏上放不下时，先把时间改放在副标题最后一行，标签仍放不下时把标签文字写进副标题第一行。通过 `open` 动作进入 `memory-detail`，显示所选单条记忆的完整正文与类型、层、标签、更新时间、原因等字段。
 
 姓名只保存在用于 UI 的运行时内存中，不写本地 storage 或日志。首页、状态摘要与 `list_quotas` 工具结果仍不包含账号显示名。详情每次最多 200 个账号，超出时在 scope 中明确提示截断。
+
+记忆标签显示补充：面板和详情里的普通标签不加 `#`，来源 `kettu` 独立使用橙色 `warning` 标签，不与其它标签合并；项目层使用红色 `danger`，文字为“项目 <具体名称>”（多个项目用顿号连接）。名称优先用当前插件运行期间 Kettu 记忆请求提供的 `projectName`；尚未获知名称时从保留标签去掉前缀和末尾哈希作回退，截断后的旧标签无法完整还原原始项目名。仅改变显示，不修改存储标签或层归属；窄屏仍按 `phoneRow` 把放不下的标签移到副标题。
 
 ## 5. Kettu 数据契约
 
@@ -136,3 +138,34 @@ Magpie 的 scope 不使用（Docker 部署下只有“所有地方”），层�
 - 行宽按 360pt 宽的屏幕估算（比现款 iPhone 最窄的 375pt 再留一点余量；行宽 328pt，减去 22pt 图标、两个 12pt 间距和 8pt 间隔后剩 274pt；带打开箭头的行再减 26pt，右侧文字另占 12pt 加自身宽度）。放不下时先把右侧文字移进副标题最后一行，再把放不下的标签文字写进副标题第一行；内容不丢，只是不再是标签。用量行是例外：它把详细信息固定显示为最多 4 个标签，不做这层裁剪；模型行最多 3 个标签，走这层裁剪。
 
 参考：[Kettu 插件开发](https://www.kettu.sh/zh-CN/docs/plugins/writing/)、[Magpie 插件 API](https://usemagpie.ai/docs/plugins)、[DSH 参考连接器](https://github.com/prgrmrwy/dsh-magpie-connector)。
+
+## 11. 插件自己的 HTML 面板与输入框状态条（Kettu 0.1.98 起）
+
+清单声明 `views` 里的 `dashboard`（`kind: "custom"`、`pane: true`、`entry: "./sh.kettu/ui/panel.html"`、`fallback: "dashboard-list"`）与 `status`（同样的 `custom` 视图，`page: true`），回退列表 `dashboard-list`（`kind: "list"`），以及 `slots: [{ slot: "sidebar.page", id: "magpie", title: "Magpie", icon: "sparkles", view: "dashboard" }, { slot: "statusbar.item", id: "quota-status", view: "dashboard" }, { slot: "statusbar.item", id: "quota-status-2", view: "dashboard" }]`。`sidebar.page` 把 Magpie 页固定在左侧边栏，与总览、产物、定时任务、市场、用量并列（用户可在 Kettu 外观设置里隐藏）；点击它会在主区域打开同一个 `dashboard` HTML 面板。`sidebar.page` 引用的视图不能标 `page: true`，`pane: true` 的 `dashboard` 可以。会话右侧面板的 `dashboard` 与插件页的 `status` 因此是同一个 HTML 面板，入口与原来相同：会话右侧面板的插件分组、插件详情页的「状态」、左侧边栏的 Magpie 页。Kettu 没有让插件强制展开右侧面板的字段；固定入口由 `sidebar.page` 提供。点击输入框下方状态条会打开 `dashboard` 视图。
+
+页面文件都在 `sh.kettu/ui/`：`panel.html`（结构与样式）、`panel-model.js`（文案、数字格式、阈值、筛选与用量行计算，不碰 DOM，Node 下可测）和 `panel.js`（绘制）。Kettu 把同目录的本地脚本与样式内联进一个页面，放在封闭 frame 里：`connect-src 'none'`，只允许内联脚本与样式，图片只接受 `data:` / `blob:`；页面只能用 `window.kettu`（`view`、`params`、`locale`、`theme`、`postMessage`、`onMessage`、`onTheme`、`onLocale`）。页面发 `{ type: "ready" }`、`{ type: "route", route, query }`（切换模块或打开详情）、`{ type: "refresh" }` 或 `{ type: "state", state }`（含 `module`、`mode`、`currency`、`auto`、`onlyWarn`、`opened`、`pinned`、`query`；`opened` 是展开账号明细的供应商 id 列表，默认空、卡片账号明细默认收起）；脚本的 `ui.message` 监听器按路由读网关，用 `ui.postMessage(message, { frame })` 只回给那一页，并把开关写入插件 storage 的 `panel` 键。每次打开/刷新面板或切换固定供应商、显示方式时，脚本同时用 `ui.setItem("quota-status", 主条目, { refreshSeconds: 15 })` 与 `ui.setItem("quota-status-2", 第二条目或 null, ...)` 推送更新；`slot.item` 监听器以 15 秒（Kettu 轮询最短间隔）按条目 id 返回对应条目，供会话输入框下方拉取并刷新计数。第二条目在主条目隐藏或供应商只有一个额度窗口时为 null。不配置网关地址或密钥时状态条隐藏，不在每个会话里提示错误。
+
+发往页面的消息（`type: "panel"`）带 `module`、`ok`、`at`、`state`、`status`（当前固定供应商的主状态条目）、`statusSecond`（第二个窗口的主条目或 null）和该模块的数据。额度：`groups`，每个供应商含 `id`、`name`、`plan`、`kind`、`accounts`、`errors`、`cached`、`balance`、`known`、`account`（只有一个账号时的账号名）、`truncated`（超出预算的账号数）、`bars`（汇总横条）和 `items`（多账号时每个账号自己的横条）；每条横条含 `name`、`used`、`remaining`，总积分另有 `total`、`limit`、`amount`，窗口另有 `resetsAt`；所有供应商合计最多 600 个账号。用量：`summary`（调用、错误、花费、积分、输入/输出/缓存/推理 Token 与缓存命中率）、`rate` 与按调用次数排序的 `models`。模型：`models`（`id`、`name`、`provider`、`context`、`output`、`maxInput`、`capabilities`）。Skill：`sources`（按来源分组）、某来源下的 `skills`，或一条 `content`（`SKILL.md` 原文，`cut` 表示被截断）。MCP：`servers`（工具数、今日调用、匹配到的工具名）或单个服务的 `server` / `tools` / `calls`。记忆：`entries`（标题、正文、原因、类型、层、Kettu 来源、标签、更新时间）或单条 `entry`。全部只读，不向供应商刷新，不含密钥；账号名沿用面板的脱敏规则。`pinned` 取值 `auto`（自动选已用比例最高的供应商）、`none`（隐藏状态条）或 `provider:<id>`（固定某个供应商）；固定的供应商业已不存在时回退为 `auto`；读取失败时保留用户的选择。
+
+页面包含页眉（更新时间、刷新按钮；没有展开/折叠按钮）、顶部模块标签、一行工具（按模块：剩余 / 已用、美元 / 人民币、关键词筛选、只看需关注、自动刷新；额度页没有表格/条形图切换按钮）、额度模块的固定供应商选择器与状态条预览、概览数字、内容区（供应商卡片、行列表或详情）。额度只用条形图：供应商卡片标题下默认显示该供应商的汇总横条，多账号时账号明细默认收起（`data-open="false"`），点击标题展开/收起（筛选或“只看需关注”生效时自动展开匹配的账号）；横条按已用比例着色（≥70% 用 warning 色、≥90% 用 danger 色，与阈值一致），但条形旁不再显示“充足 / 偏高 / 紧张 / 未知”状态文字，只保留“读取失败 / 账号异常”等异常标签；配色明 `#2a78d6 / #e5a000 / #dc3f3a`、暗 `#3987e5 / #c99400 / #e5605a`，已用校验脚本在 Kettu 的明暗表面（`#ffffff`、`#212124`）上检查：暗色全部通过；浅色下色觉障碍与常规区分度通过，琥珀色对比度 2.24 低于 3:1，由进度条与百分比数字补足。表格视图、整个面板的折叠状态与折叠按钮已删除。内容全部用 `textContent` 写入，页面不持有网关密钥。
+
+输入框下方使用 Kettu 原生 `statusbar.item` 行，一条行只能带一个 `progress`，因此插件声明两个槽位分别画两个额度窗口：主条目 `quota-status` 与第二条目 `quota-status-2`。只有一个额度窗口（如总积分）时只有主条目显示；两个及以上窗口时按供应商原顺序（多于两个时取已用比例最高的两个）各取一个窗口：`text` 为 `供应商 · 窗口`（只有一个窗口时为供应商名），`value` 为带前缀的百分比——中文 `已用：69%` / `剩余：31%`，英文 `Used: 69%` / `Remaining: 31%`（随剩余/已用切换），`progress` 为该窗口在当前显示方式下的比例（0–100），`tone` 按该窗口已用比例取 `success` / `warning` / `danger`，`detail` 在悬停说明里列出全部窗口、异常账号数、缓存与余额提示。钱包只有主条目显示余额、没有进度条；读取失败只有主条目显示错误。它不是自定义 HTML，每行只有一个进度条；完整条形图面板在会话右侧面板或左侧边栏的 Magpie 页（`dashboard`）中。
+
+回退：不声明支持自定义页面的端读 `dashboard-list`——原生的六模块列表（额度模块带显示方式切换行，底部六个模块按钮，除额度外每页 10 条），点供应商进入 `quota`。`check_plugin` 这类不绘制自定义页面的读取同样得到回退列表（`standsIn: true`）。
+
+验证：`npm test` 含 `test/panel.test.js`（15 项：额度模块的数据形状与状态预览、其余五个模块的列表与详情、固定供应商/自动/隐藏/模式切换、双窗口两条状态条目、条目长度与阈值、账号预算、失败读数、原生回退列表、页面模型的文案/筛选/用量占比、页面文件约束、Kettu 绑定里的 `ui.message`、`slot.item`、`ui.setItem` 与 storage、`session.beforeSend` 的项目记忆标签提示）；页面此前在 Kettu 浏览器里用插件真实脚本和模拟宿主预览过明暗主题、六个模块、详情页往返、筛选与固定供应商。**尚未在 Kettu 窗口里目测 0.20.0 的面板改动（账号默认收起、无表格/折叠按钮、无状态文字、双进度状态条）**；此前已确认宿主接受 0.20.0 清单（`dashboard` 与 `status` 两个 `custom` 视图、`quota-status` 状态条槽位与 `magpie` 侧栏页槽位注册、无警告）。
+
+
+## 12. 模型注入、/命令映射与灵动岛（Kettu 0.1.98 / 0.1.101 核实）
+
+- **模型注入**：清单新增 `providers.read`、`providers.register`、`background`，`background` 声明 `{ "start": true }`。模型模块调用 `providers.register`，参数 `{ id: "magpie", name: "Magpie", protocol, baseUrl, auth: "bearer", keySetting: "credential", models }`；`baseUrl` 对 anthropic / chat / responses 为网关源 + `/v1`，对 gemini 为 `/v1beta`。模型来自网关 `GET /v1/models`：取 id（≤256、非空白）、显示名（≤128）、上下文窗口（`context_window` / `context_length` / `max_input_tokens`）、`max_output_tokens`、`reasoning`，过滤非对话模型（嵌入、图片、语音等）和非法 id，最多 500 个。实测 Kettu 的 `providers.register` 以 `pluginProviderId(pluginId, id)` 创建服务商（kind `plugin`），同一 id 重复注册会更新 `name`、`endpoints`、`authKind`、`models` 并保留用户勾选的 `enabled`；`keySetting` 必须指向插件的 secret 设置（`credential`），密钥由 Kettu 从该设置同步，插件不接触密钥明文。Kettu 0.1.98/0.1.101 不向插件发送「模型页刷新」事件：Kettu 自己的刷新会从网关 `/v1/models` 合并模型；插件提供「一键注入」、按分钟（1–1440）后台 `background.schedule` 定时重新注册，以及面板刷新时重新注册。注入状态存于插件 storage 的 `inject` 键（协议、自动分钟数、最近一次注入/读取结果，错误只保留 200 字以内的脱敏文本）。
+- **/命令映射**：清单新增 `extensions.register`。`buildCommandPlan` 把网关 Library 的每个 Skill 映射为同名命令（如 `/ponytail`），把每个 MCP Hub 服务映射为 `/mcp-<服务名>`；命令正文只提示智能体调用插件的 `magpie_gateway__read_skill`、`magpie_gateway__list_mcp_tools`、`magpie_gateway__call_mcp`（以及既有工具），经网关读取 SKILL.md 或调用 MCP 工具，不在本地安装任何 Skill 或 MCP。命令文本使用 Kettu 允许的普通 `description: "..."` front matter，不含 `allowed-tools`、`permissionMode`、`hooks` 或 `` !`...` ``；名称符合 Kettu 的 `PLUGIN_ITEM_NAME`，非法名跳过，同名 Skill 取第一个。同步时用 `extensions.list({kind:"command"})` 比对已添加项，只增改变化的命令并删除已不在 Library 的命令；插件停用后 Kettu 自动移除插件添加的命令。脚本同时在 Kettu 绑定块导出清单里的 9 个工具函数（此前只导出了测试/开发 API，Kettu 运行时调用工具会报未导出）。新增的 `call_mcp` / `list_mcp_tools` 经网关 `/mcp/magpie/hub` 的 `tools/list` 与 `tools/call` 路由，校验服务与工具在 Hub 清单中存在。
+- **额度灵动岛**：HTML 面板底部新增悬停展开的胶囊（`panel.html` 的 `#island`，`panel.js` 的 `renderIsland` / `requestIsland`），悬停或聚焦时向脚本发送 `{type:"island"}`，脚本调用 `islandMessage` 以 `fresh: true` 读取额度并返回每供应商的汇总条（`items` 为空，不含账号）。同时清单声明 `island.item` 槽位（id `quota-island`，`view: "dashboard"`），`slot.item` 用同一紧凑条目回答；Kettu 源码核实 `island.item` 与 `tray.widget` 走 macOS 的托盘面板 / 官方 Dynamic Island，Windows 等平台不显示，因此平台无关的入口是面板内的灵动岛与输入框下的 `statusbar.item` 状态条。
+- **验证**：`test/inject.test.js` 8 项覆盖清单权限 / 工具 / 槽位、各协议服务商地址与模型过滤、一键注入、间隔与状态形状、命令计划与安全文本、MCP 转发工具、额度岛消息，以及 Kettu 绑定层的注入 / 自动调度 / 唤醒 / 命令同步 / 灵动岛槽位与工具导出。
+
+## 13. 0.20.0：侧栏面板精简、双进度状态条与项目记忆标签提示
+
+- **供应商卡片默认收起账号明细**：`panelState` / `resolvePanelState` 用 `opened` 替代 `folded`，默认空数组；`panel.js` 的 `quotaCard` 对多账号供应商渲染按钮标题与折叠箭头，标题下始终显示汇总 `bars`，账号 `items` 放在 `.sub` 中，由 `data-open` 控制默认隐藏；`filterActive`（有筛选词或勾选“只看需关注”）时自动展开匹配账号。旧的 `folded` / `collapsed` / `view` 存储字段被忽略。
+- **删除表格视图、状态文字与整体折叠**：移除 `panel-model.js` 的 `tableRows` 与表格/状态文案、`panel.js` 的 `quotaTable`、`stateMark`、`STATE_ICONS`、视图切换控件与折叠按钮逻辑、`panel.html` 的表格与折叠样式及右上角折叠按钮；条形旁不再显示 `充足 / 偏高 / 紧张 / 未知`，保留“读取失败 / 账号异常 / 含缓存读数”等异常芯片与“只看需关注”筛选。
+- **输入框下方双进度条**：`quotaStatusItems(groups, options)` 取代单条目构造，返回 `[主条目, 第二条目]`；主条目供面板预览与灵动岛，两条都进入 `panelMessage` / `quotasStatus` / `islandMessage` 的状态字段。每个条目只含一个 `progress`、`text`（多窗口为 `供应商 · 窗口`）、`value`（`已用：xx%` / `剩余：xx%`，英文 `Used:` / `Remaining:`）、`tone`（按该窗口已用比例）与共同 `detail`。`quotasStatus` 返回 `status` 与 `second`，`panelMessage` 带 `status` / `statusSecond`；Kettu 绑定用 `pushStatusSlots` 同时推送 `quota-status` 与新增的 `quota-status-2` 两个 `statusbar.item` 槽位，`slot.item` 按 `request.id` 返回主条目或第二条目；单窗口、钱包、错误与隐藏时第二条目为 null。旧的单行拼接（`5h 69% · 7d 15%`、`+N`）已删除。
+- **项目记忆标签提示**：清单新增 `sessions.summary` 权限（普通风险），`session.beforeSend` 监听器保留技能附加并在项目会话中附加一条 `Magpie 项目标签 · <projectName>` 提示：内容给出 `kettu-project-<规范化 projectKey>` 标签，说明 Kettu `remember` 会自动加标签、若用 Magpie `memory_save` 则需传 `tags: ["<tag>"]`。项目会话首条消息必定附加，之后仅在消息包含记忆关键词且距上次附加 ≥30 分钟时再次附加；已提示会话记在插件 storage 的 `memory-tag` 键（最多 200 个会话，按时间裁剪），内存 Map 兜底。`session` 信息缺失或无 `projectKey` 时不附加。`memoryProjectFallback` 对 `kettu-project-p-<hash>` 等可移植键不再截成 `p`，而是显示键名。Kettu 记忆后端对项目层的 `kettu-project-<key>` 自动写入逻辑保持不变；直接写 Magpie Memory 工具的历史记忆不会被改写。

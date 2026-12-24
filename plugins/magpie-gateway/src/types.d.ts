@@ -11,6 +11,7 @@ export interface Host {
   library?: CapabilityAdapter;
   memory?: CapabilityAdapter;
   fx?: { rate(): Promise<unknown> };
+  providers?: { register(registration: Input): Promise<unknown>; unregister?(id: string): Promise<unknown>; list?(): Promise<unknown> };
 }
 declare global {
   const kettu: {

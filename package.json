@@ -3,7 +3,7 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "test": "node --test plugins/magpie-gateway/test/contract.test.js plugins/magpie-gateway/test/views.test.js plugins/magpie-gateway/test/memory.test.js",
+    "test": "node --test plugins/magpie-gateway/test/contract.test.js plugins/magpie-gateway/test/views.test.js plugins/magpie-gateway/test/memory.test.js plugins/magpie-gateway/test/panel.test.js plugins/magpie-gateway/test/inject.test.js",
     "typecheck": "tsc --noEmit",
     "validate": "node scripts/validate-plugin.js"
   },
