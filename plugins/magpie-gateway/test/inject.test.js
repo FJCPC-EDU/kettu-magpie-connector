@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background, command mapping and the island within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.20.1");
+  assert.equal(manifest.version, "0.20.2");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -299,6 +299,9 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(islandItem.text, "ChatGPT");
     assert.equal(islandItem.refreshSeconds, 15);
     assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean).text, "ChatGPT");
+    assert.deepEqual((await emit("slot.run", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN", subject: { kind: "item" } })).find(Boolean), { open: { view: "dashboard" } }, "clicking a composer quota line opens the Magpie panel");
+    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean)?.open?.view, "dashboard");
+    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "other" })).find(Boolean), undefined);
     assert.equal((await emit("slot.item", { slot: "island.item", id: "other", locale: "zh-CN" })).find(Boolean), undefined);
     assert.deepEqual(await page({ type: "island", fresh: true }), { sent: true });
     const island = posted[posted.length - 1][0];

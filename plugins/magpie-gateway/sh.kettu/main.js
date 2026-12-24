@@ -3212,6 +3212,15 @@ async function panelStored() {
       return { failed: true };
     }
   });
+  /** Clicking either composer quota line opens the Magpie panel: Kettu asks slot.run because the
+   * statusbar entries declare no view, which keeps them visible under the composer by default.
+   * @param {Input} request @returns {Result|undefined} */
+  function statusSlotRun(request) {
+    if (!object(request) || request.slot !== "statusbar.item") return undefined;
+    if (request.id !== QUOTA_STATUS_SLOT && request.id !== QUOTA_STATUS_SLOT_2) return undefined;
+    return { open: { view: PANEL_VIEW } };
+  }
+  kettu.on("slot.run", async (/** @type {Input} */ request) => statusSlotRun(request));
   kettu.on("slot.item", async (/** @type {Input} */ request) => {
     if (!object(request)) return undefined;
     const second = request.slot === "statusbar.item" && request.id === QUOTA_STATUS_SLOT_2;

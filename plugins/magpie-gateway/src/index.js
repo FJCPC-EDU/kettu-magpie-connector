@@ -91,7 +91,8 @@ async function validatePackage(packageDir, options = {}) {
       const iconOk = entry.icon === undefined || VIEW_ICONS.includes(entry.icon) || (iconPath.endsWith(".svg") && !unsafe(iconPath) && files.includes(iconPath) && fs.statSync(path.join(root, iconPath)).size <= 32 * 1024);
       if (!entry || typeof entry !== "object" || !["sidebar.page", "statusbar.item", "island.item"].includes(entry.slot) || !/^[a-z][a-z0-9-]{0,39}$/.test(entry.id || "") || slotIds.has(entry.id) || !entry.title || !iconOk) return error("MANIFEST_INVALID", "Invalid slot declaration");
       const view = views.find((item) => item.id === entry.view);
-      if (!view || view.page) return error("MANIFEST_INVALID", "A slot must name a view of the plugin that is not its own page", { file: String(entry.view || "") });
+      if (entry.slot === "sidebar.page" && (!view || view.page)) return error("MANIFEST_INVALID", "A sidebar page must name a view of the plugin that is not its own page", { file: String(entry.view || "") });
+      if (entry.view !== undefined && (!view || view.page)) return error("MANIFEST_INVALID", "A slot must name a view of the plugin that is not its own page", { file: String(entry.view || "") });
       slotIds.add(entry.id);
     }
     if (views.length > 16 || (ext.actions || []).length > 24 || (ext.actions || []).some((/** @type {any} */ a) => !a || !/^[A-Za-z0-9_.:-]{1,64}$/.test(a.id || "") || !a.title)) return error("MANIFEST_INVALID", "Invalid view or action declaration");
