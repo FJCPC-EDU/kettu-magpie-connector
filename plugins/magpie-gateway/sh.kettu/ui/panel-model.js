@@ -10,8 +10,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  /** How much of a window may be used before it counts as high, and then as tight. */
-  var THRESHOLDS = { high: 70, tight: 90 };
+  /** How much of a window may be used before its bar turns yellow, orange and then red. */
+  var THRESHOLDS = { mid: 50, high: 70, tight: 90 };
   var MODULES = ["quotas", "usage", "models", "skill", "mcp", "memory"];
 
   var TEXT = {
@@ -137,10 +137,12 @@
     if (h > 0) return hours.split("{h}").join(String(h)).split("{m}").join(String(left % 60));
     return minutes.split("{m}").join(String(left));
   }
-  /** The severity a reading carries; the same thresholds the plugin's panel tags use. @param {unknown} used */
+  /** The four-step severity of a reading from its used share: green (ok), yellow (warn), orange
+   * (high) and red (bad); more used is always closer to red, whether remaining or used is shown.
+   * @param {unknown} used */
   function toneOf(used) {
     var value = num(used);
-    return value === null ? "none" : value >= THRESHOLDS.tight ? "bad" : value >= THRESHOLDS.high ? "warn" : "ok";
+    return value === null ? "none" : value >= THRESHOLDS.tight ? "bad" : value >= THRESHOLDS.high ? "high" : value >= THRESHOLDS.mid ? "warn" : "ok";
   }
   /** @param {Record<string, any>} bar */
   function needsAttention(bar) { var used = num(bar && bar.used); return used !== null && used >= THRESHOLDS.high; }

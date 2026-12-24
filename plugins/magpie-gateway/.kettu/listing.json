@@ -1,0 +1,44 @@
+{
+  "language": "zh-CN",
+  "name": "Magpie · 喜鹊与狐狸",
+  "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量。",
+  "category": "development",
+  "tags": ["magpie", "gateway", "quota", "models", "library", "memory", "usage", "kettu"],
+  "icon": "assets/icon.png",
+  "screenshots": [
+    ".kettu/screenshots/quotas.png",
+    ".kettu/screenshots/quotas-used.png",
+    ".kettu/screenshots/usage.png",
+    ".kettu/screenshots/models.png",
+    ".kettu/screenshots/library.png",
+    ".kettu/screenshots/mcp.png",
+    ".kettu/screenshots/memory.png",
+    ".kettu/screenshots/dark.png"
+  ],
+  "examples": {
+    "zh-CN": [
+      "在 Magpie 面板查看额度和今日用量",
+      "用 Magpie 的 ponytail 技能优化这段代码",
+      "把 Magpie 网关模型注入为 Kettu 模型服务商",
+      "查看 Magpie Library 里有哪些 Skill 和 MCP"
+    ],
+    "en": [
+      "Show my Magpie gateway quotas and today's usage",
+      "Use Magpie's ponytail skill to simplify this code",
+      "Inject the Magpie gateway models as a Kettu model provider",
+      "List the Skills and MCP servers in Magpie Library"
+    ]
+  },
+  "locales": {
+    "zh-CN": {
+      "name": "Magpie · 喜鹊与狐狸",
+      "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量。"
+    },
+    "en": {
+      "name": "Magpie · 喜鹊与狐狸",
+      "description": "Read-only view of Magpie gateway quotas, models, Skill, MCP, memory and today's usage in Kettu's side panel."
+    }
+  },
+  "homepage": "https://github.com/FJCPC-EDU/kettu-magpie-connector",
+  "license": "MIT"
+}

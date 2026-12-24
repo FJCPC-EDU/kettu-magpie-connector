@@ -72,7 +72,8 @@ function answer(name, payload) {
 
   for (const tool of ext.tools) {
     if (tool.name === "invoke_model" && !process.argv.includes("--invoke")) { console.log("tool invoke_model: skipped (requires --invoke)"); continue; }
-    const input = tool.name === "invoke_model" ? { model: "group/free-gpt", prompt: "只回复 OK" } : tool.name === "read_skill" ? { name: "magpie-api" } : tool.name === "query_memory" ? { query: "插件" } : {};
+    const input = tool.name === "invoke_model" ? { model: "group/free-gpt", prompt: "只回复 OK" } : tool.name === "read_skill" ? { name: "magpie-api" } : tool.name === "query_memory" ? { query: "插件" } : tool.name === "list_mcp_tools" ? { server: "github" } : {};
+    if (tool.name === "call_mcp") { console.log("tool call_mcp: skipped (would call an external MCP tool)"); continue; }
     const exported = core[tool.name];
     if (typeof exported !== "function") { fail(`tool ${tool.name}`, "not exported"); continue; }
     if (tool.name === "invoke_model") { await core.list_models(); }
@@ -250,9 +251,14 @@ function answer(name, payload) {
   }
   const shown = JSON.stringify([...listeners.keys()]);
   console.log("listeners:", shown);
-  console.log("status.set lines:", statuses.map((line) => JSON.stringify(line)).join(", "));
-  for (const line of statuses) if (line !== null && (typeof line !== "string" || [...line].length > 120)) fail("status.set", "line is not at most 120 characters");
-  if (!statuses.length) fail("status.set", "never called");
+  // The composer lines are pushed through ui.setItem for the two statusbar slots (0.20+).
+  console.log("ui.setItem:", setItems.map((call) => JSON.stringify([call[0], call[1] && call[1].text, call[1] && call[1].value])).join(", "));
+  const pushed = setItems.filter((call) => call[0] === "quota-status" || call[0] === "quota-status-2");
+  if (!pushed.length) fail("ui.setItem", "no statusbar item was pushed");
+  for (const call of pushed) {
+    const item = call[1];
+    if (item !== null && (typeof item.text !== "string" || [...item.text].length > 80 || typeof item.value !== "string" || [...item.value].length > 24)) fail("ui.setItem", "item is not compact");
+  }
 
   const network = calls.filter((call) => call.name === "network.fetch");
   const posts = network.filter((call) => call.args[1].method !== "GET");

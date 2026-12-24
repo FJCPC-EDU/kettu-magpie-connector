@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.0"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.2"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -33,7 +33,13 @@
 </div>
 
 <p align="center">
-  <img src="./assets/preview-quotas.svg" width="100%" alt="The quota panel of Magpie · 喜鹊与狐狸: per-provider credits, balances, multi-window percentages and reset countdowns">
+  <img src="./assets/screenshots/quotas.png" width="300" alt="The quota panel of Magpie · 喜鹊与狐狸: provider icons, four-tier bar colours, remaining/used and reset countdowns">
+  &nbsp;
+  <img src="./assets/screenshots/quotas-used.png" width="300" alt="Quota panel in used mode: the less remaining, the closer the bar colour is to red">
+</p>
+
+<p align="center">
+  <sub>Quotas: provider icons plus a green / yellow / orange / red four-tier bar (more used is closer to red, in both remaining and used modes); 5h and 7d each get their own line and share one provider colour.</sub>
 </p>
 
 <a id="install"></a>
@@ -59,38 +65,40 @@ Model injection: in the panel's Models module, Fetch models reads the gateway ca
 
 | Module | What you see |
 | --- | --- |
-| **Quotas** | Per-provider totals or balances with remaining/used percent and reset countdowns; multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh. |
-| **Models** | The gateway's current model catalogue; the tags are provider, context and max output, and the small text below is the group/model id with the full capabilities (top reasoning level, tools, image, audio, video, PDF). |
+| **Quotas** | Per-provider totals or balances with a brand icon for each provider (a generic provider icon when the panel has no brand mark), remaining/used percent and reset countdowns; bars use a four-tier ramp of green, yellow, orange and red by remaining usability — more used is closer to red, and remaining and used modes share the same mapping. Multi-window subscriptions such as ChatGPT keep separate 5h and 7d windows. Only the gateway's kept reading is read; providers are never asked to refresh. |
+| **Models** | The gateway's current model catalogue; the tags are provider (with an icon), context and max output, and the small text below is the group/model id with the full capabilities (top reasoning level, tools, image, audio, video, PDF). |
 | **Skill** | Skills from Magpie's Library grouped by source: sources come first with their Skill counts (10 sources per page); the first row is **Find Skill**, which opens a form with a text input to find all sources or one source by name, description or source; open a source to list its Skills (10 per page) and read `SKILL.md`. |
 | **MCP** | MCP servers from the MCP Hub with their tools and today's call count; 10 per page with previous/next paging and a **Find MCP** row at the top that searches **tool names**, not server names. |
 | **Memory** | The gateway's active memories with the short reason as the title, the detailed text as the small line below, and badges after the title for the Chinese kind (for example 事实), layer (global/project/Bot) and Magpie tags (reserved tags hidden), without Magpie's scope; 10 per page with previous/next paging and a **Find Memory** row at the top. The plugin also works as Kettu's memory backend (see below). |
-| **Usage** | Today's calls, cost, credits and tokens, listed per model; the summary row and model rows show everything as tags (money, credits, calls and tokens, input/output/cache with the cache hit share), with no small text; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
+| **Usage** | Today's calls, cost, credits and tokens, listed per model; the summary row and model rows show everything as tags (money, credits, calls and tokens, input/output/cache with the cache hit share), with provider tags carrying an icon; click the summary row on the usage page to switch costs between USD and CNY at the exchange rate. The summary row stays on top and model rows page 10 at a time. |
 | **Interface** | The session side panel, the plugin page and the Magpie page in the left sidebar are the plugin's own HTML panel (a `custom` view): one header switches the six modules (quotas, usage, models, Skill, MCP, memory); quota percentages are bars only (no table view and no expand/collapse button), with remaining/used, filtering, needs-attention only and auto refresh; provider cards start with account details collapsed while the provider's total bars stay visible below its header, and expanding shows each account's bars under its own name; bars show no Plenty/High/Tight status words, leaving only read failures as exceptions. |
 
 The header's six tabs switch modules (quotas, usage, models, Skill, MCP, memory) with the current one highlighted; every module has its own filter box, and the Skill, MCP and memory keywords are matched by the plugin against names, tool names, text, reason, kind or tags. A client that does not declare support for custom pages shows the native list `dashboard-list`: six module buttons in the footer, 10 rows per page except quotas, and the find row fixed as the first row.
 
 ### The plugin's own HTML panel and composer status line
 
-The session side panel's `dashboard`, the plugin page's `status` and the Magpie page in the left sidebar are the same `custom` HTML panel (sources in `sh.kettu/ui/`), opened from the Plugins group of the session side panel, the plugin page's Status, and the **Magpie** page in the left sidebar (the `sidebar.page` slot, id `magpie`, alongside Overview, Artifacts, Routines, Marketplace and Usage; it can be hidden in Kettu's appearance settings). It runs in Kettu's closed frame: no network and no Kettu calls, only `kettu.postMessage` / `kettu.onMessage` with the plugin's script, so the gateway key never leaves the script. In the quota module a provider card starts with only its title and total summary bars (account details stay collapsed until its title is clicked; filtering expands matching accounts); the page header has only Refresh, with no expand/collapse button; the quota page has only bars, with no table view toggle. You can pin **one provider** under the composer: options are Auto (needs attention most), Do not show, and each provider; the choice is kept in the plugin's own storage and previewed in the panel. The composer row uses Kettu's native `statusbar.item` slot (id `quota-status`, with the Codex provider mark `sh.kettu/codex.svg` as its icon): one tiny progress bar merges the pinned provider's windows on one line — for example ChatGPT 5h and 7d read `ChatGPT · 5h` with `Used: 69% · 7d Used: 15%` (or `Remaining: 31% · 7d Remaining: 85%`), each percent carrying `Used:` / `Remaining:`; a provider with one window shows that window's percent alone; a wallet balance shows its figure with no progress bar. Drawing the panel needs Kettu 0.1.98 or later; a client without custom page support shows the native list `dashboard-list`.
+The session side panel's `dashboard`, the plugin page's `status` and the Magpie page in the left sidebar are the same `custom` HTML panel (sources in `sh.kettu/ui/`), opened from the Plugins group of the session side panel, the plugin page's Status, and the **Magpie** page in the left sidebar (the `sidebar.page` slot, id `magpie`, alongside Overview, Artifacts, Routines, Marketplace and Usage; it can be hidden in Kettu's appearance settings). It runs in Kettu's closed frame: no network and no Kettu calls, only `kettu.postMessage` / `kettu.onMessage` with the plugin's script, so the gateway key never leaves the script. In the quota module a provider card starts with only its title and total summary bars (account details stay collapsed until its title is clicked; filtering expands matching accounts); the page header has only Refresh, with no expand/collapse button; the quota page has only bars, with no table view toggle. You can pin **one provider** under the composer: options are Auto (needs attention most), Do not show, and each provider; the choice is kept in the plugin's own storage and previewed in the panel. The composer row uses two Kettu native `statusbar.item` slots (`quota-status`, `quota-status-2`, icon: the Codex provider mark `sh.kettu/codex.svg`): a multi-window provider such as ChatGPT gets one tiny progress bar per window (5h and 7d), titled `ChatGPT · 5h` / `ChatGPT · 7d`, each value carrying the `Used:` / `Remaining:` prefix (following the remaining/used switch); both lines use the same provider tone so 5h and 7d do not show different colours; a provider with one window shows only the primary line and clears the second; a wallet balance shows its figure with no progress bar. Drawing the panel needs Kettu 0.1.98 or later; a client without custom page support shows the native list `dashboard-list`.
 
 ### Using Magpie skills through the gateway
 
 Any message containing `Magpie` (any case) makes the plugin look for skills through its `session.beforeSend` hook: write `用 Magpie 的技能 ponytail 来实现…`, `用 Magpie 的 ponytail` (技能 is optional), or `使用 Magpie 技能 magpie-sessions`; a standalone English word equal to a current Magpie Library skill name also counts. A matching skill is loaded with `get_skill` through the gateway MCP routing and its `SKILL.md` attached to the message; no skill folder is downloaded or saved locally. Join several names with 和 / 与 / 、 / commas (up to 5); a Magpie mention with no skill name attaches nothing.
 
 <p align="center">
-  <img src="./assets/preview-models.svg" width="100%" alt="Models module: model names, providers, context windows, max output and capability tags">
+  <img src="./assets/screenshots/usage.png" width="300" alt="Usage module: today's calls, cost, credits and tokens, per model, with provider icons">
+  &nbsp;
+  <img src="./assets/screenshots/models.png" width="300" alt="Models module: model names, provider icon and name, context windows, max output and capability tags">
 </p>
 
 <p align="center">
-  <img src="./assets/preview-library.svg" width="100%" alt="Skill and MCP modules: Skill list, MCP servers and today's call counts">
+  <img src="./assets/screenshots/library.png" width="300" alt="Skill module: Skills grouped by source">
+  &nbsp;
+  <img src="./assets/screenshots/mcp.png" width="300" alt="MCP module: MCP servers, tool counts and today's call counts">
 </p>
 
 <p align="center">
-  <img src="./assets/preview-memory.svg" width="100%" alt="Memory module: recently updated active memories with paging">
-</p>
-
-<p align="center">
-  <img src="./assets/preview-usage.svg" width="100%" alt="Usage module: today's calls, cost, credits and tokens, per model">
+  <img src="./assets/screenshots/memory.png" width="300" alt="Memory module: recently updated active memories">
+  &nbsp;
+  <img src="./assets/screenshots/dark.png" width="300" alt="The quota panel in dark theme">
 </p>
 
 The plugin page's **Status** shows the same HTML panel (quotas module by default), with the header tabs switching modules and no separate open button. Refresh: the refresh button at the top right re-reads the gateway, and with Auto refresh on the page asks for a new reading once a minute.
@@ -156,7 +164,7 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 ## Known limitations
 
 - Kettu Tier 2 list rows allow at most 4 native badges of 40 characters each, no custom images and no native progress bar; the native fallback list only uses Kettu's text and native rounded badges (the HTML panel is the plugin's own page and is not bound by this).
-- The HTML panel is a `custom` view from Kettu 0.1.98, opened from the Plugins group of the session side panel, the plugin page's Status and the Magpie page in the left sidebar (the `sidebar.page` slot fills the main area with the same panel and can be hidden in Kettu's appearance settings); Kettu has no plugin field to auto-open the side panel. The composer row uses the single native `statusbar.item` entry `quota-status` (icon: the Codex provider mark) whose line merges the provider and its quota windows (`ChatGPT · 5h 剩余：xx% · 7d 剩余：xx%`), with the bar drawing the first window's share in the current mode; it is polled at the 15-second minimum, and changing the pin or mode pushes an update at once; Do not show hides it; an unconfigured gateway hides it automatically.
+- The HTML panel is a `custom` view from Kettu 0.1.98, opened from the Plugins group of the session side panel, the plugin page's Status and the Magpie page in the left sidebar (the `sidebar.page` slot fills the main area with the same panel and can be hidden in Kettu's appearance settings); Kettu has no plugin field to auto-open the side panel. The composer row uses two native `statusbar.item` entries `quota-status` and `quota-status-2` (icon: the Codex provider mark): ChatGPT's 5h and 7d each get a progress bar, both lines sharing one provider tone; each entry is polled at the 15-second minimum, and changing the pin or mode pushes an update at once; a provider with one window returns nothing for the second entry; Do not show hides both; an unconfigured gateway hides both automatically.
 - In the native fallback list `dashboard-list` every module except quotas shows 10 rows per page; the HTML panel does not paginate and lists every row the gateway returns.
 - Memory reads at most 50 entries (the gateway's `memory_search` cap), shown 10 per page; the Kettu memory backend has the same cap, so entries past 50 are not listed. Plugin responses cap at 256 KiB; the Kettu memory backend halves the `memory_search` limit when memories are long (50→25→…→1), so a page may hold fewer entries, and a single memory over 256 KiB cannot be read.
 - Project memory tags: through Kettu's memory backend, project-layer writes automatically get `kettu` and `kettu-project-<projectKey>` tags, while global-layer writes get only `kettu`. Agents that write directly with Magpie's `memory_save` tool outside Kettu bypass the plugin and therefore carry no project tag by default; the plugin attaches a hint on a project session's first message (and again on memory-related messages after 30 minutes) naming that session's project tag and telling the agent to pass it when calling Magpie `memory_save`. Existing global memories are not rewritten automatically; when the panel shows a project tag without a known project name, portable keys such as `kettu-project-p-<hash>` show the key instead of only `p`.

@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.21.0");
+  assert.equal(manifest.version, "0.21.2");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -282,11 +282,11 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(registered.length, before + 1);
     assert.equal(registered[registered.length - 1].protocol, "responses");
 
-    // The single status bar line and the macOS island line answer; clicking the bar opens the panel.
+    // The two status bar lines and the macOS island line answer; clicking a bar opens the panel.
     assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean).text, "ChatGPT");
     assert.deepEqual((await emit("slot.run", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN", subject: { kind: "item" } })).find(Boolean), { open: { view: "dashboard" } }, "clicking the composer quota line opens the Magpie panel");
+    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean)?.open?.view, "dashboard");
     assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "other" })).find(Boolean), undefined);
-    assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean), undefined, "no second statusbar line is answered");
     const islandItem = (await emit("slot.item", { slot: "island.item", id: "quota-island", locale: "zh-CN" })).find(Boolean);
     assert.equal(islandItem.text, "ChatGPT");
     assert.equal(islandItem.refreshSeconds, 15, "the macOS island line answers with the same compact quota");
