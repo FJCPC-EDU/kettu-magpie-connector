@@ -33,7 +33,7 @@ const MODELS = { data: [{ id: "group/china", display_name: "国产开发", owned
 const SKILLS = { skills: [{ name: "magpie-api", description: "Read magpie API", repo: "magpie-community/plugins" }, { name: "review", description: "Review code", repo: "acme/tools" }] };
 const SKILL_BODY = "# Skill\nbody";
 const TOOLS = { jsonrpc: "2.0", id: 1, result: { tools: [{ name: "github__get_file_contents", description: "Read a file" }, { name: "magpie-memory__memory_search", description: "Search memory" }] } };
-const MEMORY = "[m_1] fact, everywhere, #kettu, 2026-12-20T10:00+08:00: 用户偏好绿色额度 (why: 用户明确要求)\n[m_2] rule, everywhere, #kettu-project-demo, 2026-12-19T10:00+08:00: 项目规则正文\n";
+const MEMORY = "[m_1] fact, everywhere, #kettu, 2026-12-20T10:00+08:00: 用户偏好绿色额度 (why: 用户明确要求)\n[m_2] rule, everywhere, #kettu-project-demo, 2026-12-19T10:00+08:00: 项目规则正文\n[m_3] episode, everywhere, #kettu-bot-bot1, 2026-12-18T10:00+08:00: 管家记住了偏好\n";
 
 function makeHarness(overrides = {}) {
   const state = { reads: 0, requests: [] };
@@ -107,8 +107,16 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.equal(shown.includes("Bearer"), false);
   assert.equal(shown.includes("token estimate"), false, "a bucket the plugin never counts is not a bar");
   assert.equal(shown.includes("sign-in refused"), false, "the gateway's own error text is not shown");
-  assert.deepEqual(message.status, { text: "ChatGPT · 5h", value: "已用：69%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 69 }, "the first window carries its own percent, color tone and progress with the Codex mark");
-  assert.deepEqual(message.statusSecond, { text: "ChatGPT · 7d", value: "已用：15%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "ChatGPT · 5h 已用 69% · 7d 已用 15%", progress: 15 }, "the second window arrives as its own status line");
+  // The tooltip carries one refresh time and the reset countdown, never the percentages twice.
+  assert.match(message.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/, "the first window's tooltip shows the refresh time and its own reset countdown");
+  assert.match(message.statusSecond.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
+  assert.equal(message.status.detail.includes("69%"), false, "the percentage is not repeated in the tooltip");
+  assert.equal(message.status.detail.includes("ChatGPT"), false, "the provider name is not repeated in the tooltip");
+  assert.equal(message.status.mark, "codex", "the first window carries the Codex mark");
+  assert.equal(message.status.tier, "warn");
+  assert.equal(message.status.progress, 69);
+  assert.equal(message.statusSecond.tier, "warn");
+  assert.equal(message.statusSecond.progress, 15);
 });
 
 test("P-002 every other module is sent its own rows, and a detail route its one item", async () => {
@@ -146,8 +154,14 @@ test("P-002 every other module is sent its own rows, and a detail route its one 
   const memory = await api.panelMessage({ module: "memory" }, {}, "zh-CN");
   assert.deepEqual(memory.entries.map((entry) => [entry.id, entry.title, entry.kind, entry.layer, entry.layerTone, entry.source]), [
     ["m_1", "用户明确要求", "事实", "全局", "success", true],
-    ["m_2", "项目规则正文", "规则", "项目 demo", "danger", false]
+    ["m_2", "项目规则正文", "规则", "项目 demo", "danger", false],
+    ["m_3", "管家记住了偏好", "决定", "Bot bot1", "success", false]
   ]);
+  await api.memoryBackend.list({ layer: "bot", botId: "bot1", botName: "研发管家" }, {});
+  const botNamed = await api.panelMessage({ module: "memory" }, { route: { module: "memory", id: "m_3" } }, "zh-CN");
+  assert.equal(botNamed.entry.layer, "Bot 研发管家", "the panel names the Bot after Kettu's scope reports it");
+  const botSearch = await api.panelMessage({ module: "memory" }, { query: "研发管家" }, "zh-CN");
+  assert.deepEqual(botSearch.entries.map((entry) => entry.id), ["m_3"]);
   const one = await api.panelMessage({ module: "memory" }, { route: { module: "memory", id: "m_2" } }, "zh-CN");
   assert.equal(one.entry.id, "m_2");
   const none = await api.panelMessage({ module: "memory" }, { route: { module: "memory", id: "m_gone" } }, "zh-CN");
@@ -165,6 +179,7 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal(auto.status.tone, "success");
   assert.equal(auto.status.tier, "warn", "69% used is the yellow tier");
   assert.equal(auto.status.mark, "codex", "the ChatGPT provider gets the Codex mark");
+  assert.match(auto.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
   assert.equal(auto.second.text, "ChatGPT · 7d");
   assert.equal(auto.second.value, "剩余：85%");
   assert.equal(auto.second.progress, 85);
@@ -172,19 +187,22 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal(auto.second.tier, "warn");
 
   const used = await api.quotasStatus({ state: { pinned: "provider:codex", mode: "used" }, locale: "en" });
-  assert.deepEqual(used.status, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
-  assert.deepEqual(used.second, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "ChatGPT · 5h used 69% · 7d used 15%", progress: 15 });
+  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
+  assert.match(used.status.detail, /^Refreshed \d{2}:\d{2} · (?:in |due)/);
+  assert.deepEqual({ ...used.second, detail: "" }, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "", progress: 15 });
 
   const wb = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "zh-CN" });
   assert.equal(wb.status.text, "WorkBuddy");
   assert.equal(wb.status.value, "剩余：70.81%");
   assert.equal(wb.status.progress, 71);
-  assert.match(wb.status.detail, /总积分 剩余 70\.81%/);
+  assert.match(wb.status.detail, /^刷新 \d{2}:\d{2}/);
   assert.match(wb.status.detail, /1 个账号异常/);
+  assert.equal(wb.status.detail.includes("70.81%"), false, "the total credits percent is not repeated in the tooltip");
   assert.equal(wb.second, null, "a provider with one window shows no second line");
 
   const wallet = await api.quotasStatus({ state: { pinned: "provider:ac" }, locale: "zh-CN" });
-  assert.deepEqual(wallet.status, { text: "AC", value: "$745.19", tone: "success", tier: "ok", icon: "chart", provider: "ac", detail: "AC · 余额 $745.19" }, "a wallet has no progress bar");
+  assert.deepEqual({ ...wallet.status, detail: "" }, { text: "AC", value: "$745.19", tone: "success", tier: "ok", icon: "chart", provider: "ac", detail: "" }, "a wallet has no progress bar");
+  assert.match(wallet.status.detail, /^刷新 \d{2}:\d{2}$/, "a wallet's tooltip shows only the refresh time");
   assert.equal(wallet.second, null);
 
   const failed = await api.quotasStatus({ state: { pinned: "provider:om" }, locale: "zh-CN" });
@@ -215,7 +233,8 @@ test("P-004 the status item stays compact and carries a tone for every threshold
   assert.equal(one.value.length <= 24, true);
   assert.equal(one.value, "剩余：5%", "each percent carries its used/remaining word");
   assert.equal(one.detail.length <= 200, true);
-  assert.match(one.detail, /5h.*5%.*7d.*60%.*30d.*80%.*90d.*90%/);
+  assert.match(one.detail, /^刷新 \d{2}:\d{2}$/, "a window without a reset time shows only the refresh time");
+  assert.equal(one.detail.includes("5%"), false, "the percentages are not repeated in the tooltip");
   assert.equal(oneResult.second.value, "剩余：60%", "two windows become two progress lines, each with its own tone");
   assert.equal(oneResult.second.progress, 60);
   assert.equal(oneResult.second.tone, "danger", "both lines share the provider's tone so the 5h and 7d text colors match");

@@ -570,6 +570,7 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
     { id: "m_g", text: "全局正文", why: "短原因", kind: "fact", scope: "everywhere", tags: ["tagx", "配色"], updated: "2026-12-20T10:00:00Z" },
     { id: "m_p", text: "项目正文第一行\n项目正文第二行", why: "项目原因", kind: "rule", scope: "everywhere", tags: ["kettu-project-kettu-magpie", "shared", "topic"], updated: "2026-12-20T09:00:00Z" },
     { id: "m_b", text: "Bot 决定", why: "", kind: "episode", scope: "everywhere", tags: ["kettu-bot-bot1"], updated: "2026-12-20T08:00:00Z" },
+    { id: "m_bi", text: "Bot id 回退", why: "", kind: "fact", scope: "everywhere", tags: ["kettu-bot-bot-a1b2c3d4"], updated: "2026-12-20T08:30:00Z" },
     { id: "m_x", text: "跨层", why: "", kind: "mystery", scope: "everywhere", tags: ["kettu-project-a", "kettu-bot-b", "u1", "u2", "u3"], updated: "2026-12-20T07:00:00Z" },
     { id: "m_k", text: "Kettu 写入", why: "source tag", kind: "fact", scope: "everywhere", tags: ["kettu"], updated: "2026-12-20T06:00:00Z" }
   ] };
@@ -597,12 +598,13 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
   assert.deepEqual(row("m_k").badges, [
     { text: "事实", tone: "info" }, { text: "全局", tone: "success" }, { text: "kettu", tone: "warning" }
   ], "the Kettu source tag is visible even for a global memory");
-  assert.deepEqual(row("m_b").badges, [{ text: "决定", tone: "info" }, { text: "Bot", tone: "success" }]);
+  assert.deepEqual(row("m_b").badges, [{ text: "决定", tone: "info" }, { text: "Bot bot1", tone: "success" }]);
   assert.equal(row("m_b").title, "Bot 决定");
   assert.equal(row("m_b").subtitle, undefined);
   assert.match(row("m_b").end, /^\d{2}-\d{2} \d{2}:\d{2}$/, "a row with two tags keeps its time on the right");
+  assert.deepEqual(row("m_bi").badges, [{ text: "事实", tone: "info" }, { text: "Bot a1b2c3d4", tone: "success" }], "a real Bot id drops only its bot- prefix");
   assert.deepEqual(row("m_x").badges, [
-    { text: "记忆", tone: "info" }, { text: "项目 a + Bot", tone: "danger" },
+    { text: "记忆", tone: "info" }, { text: "项目 a + Bot b", tone: "danger" },
     { text: "u1 u2 u3", tone: "neutral" }
   ]);
   const shownTime = (/** @type {any} */ item) => item.end || (item.subtitle || "").split("\n").pop();
@@ -619,6 +621,14 @@ test("V-008c memory rows show Chinese kinds, layer tags and Magpie tags after th
   const filtered = await api.viewData("dashboard-list", { memoryQuery: "喜鹊项目" });
   assert.deepEqual(filtered.rows.map((item) => item.id), ["memory-find", "m_p"]);
   assert.deepEqual(filtered.rows[1].badges[1], { text: "项目 喜鹊项目", tone: "danger" });
+  await api.memoryBackend.list({ layer: "bot", botId: "bot1", botName: "Bot One" }, {});
+  const botDetail = await api.viewData("memory-detail", { id: "m_b" });
+  assert.equal(botDetail.fields.find((field) => field.label === "层").value, "Bot Bot One", "a Bot layer names the Bot Kettu reported");
+  const botFiltered = await api.viewData("dashboard-list", { memoryQuery: "Bot One" });
+  assert.deepEqual(botFiltered.rows.map((item) => item.id), ["memory-find", "m_b"]);
+  assert.deepEqual(botFiltered.rows[1].badges[1], { text: "Bot Bot One", tone: "success" });
+  const mixed = await api.viewData("memory-detail", { id: "m_x" });
+  assert.equal(mixed.fields.find((field) => field.label === "层").value, "项目 a + Bot b");
 });
 
 test("V-008d Kettu remains a separate orange badge among many memory tags", async () => {

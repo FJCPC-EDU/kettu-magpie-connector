@@ -296,15 +296,26 @@ function memoryProjectFallback(tag) {
   // Hashed portable keys such as `p-063b8d90a6e2` would strip down to `p`; keep the key readable.
   return stripped && stripped.length > 2 && stripped !== "project" ? stripped : key;
 }
-/** The Kettu layer, using observed project display names rather than just the generic 项目 label.
- * @param {unknown} tags @param {Map<string, string>} [projectNames] @returns {string} */
-function memoryLayerLabel(tags, projectNames = new Map()) {
+/** A Kettu Bot id is `bot-<id>`; the reserved tag repeats the prefix. A long or sanitized id may end
+ * in a hash that is dropped for display. A known botName always wins.
+ * @param {string} tag @returns {string} */
+function memoryBotFallback(tag) {
+  const key = tag.slice(MEMORY_BOT_PREFIX.length);
+  if (!key) return "未命名";
+  if (/^bot-/i.test(key)) return key.replace(/^bot-/i, "") || key;
+  const stripped = key.replace(/(?:-[a-f0-9]{12}|-[a-f0-9]{8}){1,2}$/i, "");
+  return stripped && stripped.length > 2 && stripped !== "bot" ? stripped : key;
+}
+/** The Kettu layer, using observed project and Bot display names rather than generic labels.
+ * @param {unknown} tags @param {Map<string, string>} [projectNames] @param {Map<string, string>} [botNames] @returns {string} */
+function memoryLayerLabel(tags, projectNames = new Map(), botNames = new Map()) {
   const list = (Array.isArray(tags) ? tags : []).map(str);
   const projects = list.filter((tag) => tag.startsWith(MEMORY_PROJECT_PREFIX));
-  const bot = list.some((tag) => tag.startsWith(MEMORY_BOT_PREFIX));
+  const bots = list.filter((tag) => tag.startsWith(MEMORY_BOT_PREFIX));
   const names = [...new Set(projects.map((tag) => projectNames.get(tag) || memoryProjectFallback(tag)))];
-  if (projects.length) return "项目 " + names.join("、") + (bot ? " + Bot" : "");
-  if (bot) return "Bot";
+  const botLabel = "Bot " + [...new Set(bots.map((tag) => botNames.get(tag) || memoryBotFallback(tag)))].join("、");
+  if (projects.length) return "项目 " + names.join("、") + (bots.length ? " + " + botLabel : "");
+  if (bots.length) return botLabel;
   return "全局";
 }
 /** Project badges use Kettu's native red tone.
@@ -529,6 +540,31 @@ function resetDistance(iso) {
   if (days > 0) return `距 ${days}天${hours ? hours + "小时" : ""}`;
   if (hours > 0) return `距 ${hours}小时${rest ? rest + "分" : ""}`;
   return minutes > 0 ? `距 ${minutes}分` : "已到点";
+}
+/** Local clock as HH:MM. @param {number} ms @returns {string} */
+function clockHM(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (/** @type {number} */ n) => (n < 10 ? "0" : "") + n;
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+/** Time until a reset in a compact h / m phrase for the status tooltip: 距 3h 20m, 距 4d 4h, 距 25m,
+ * or 已到点 / due once it has passed. @param {unknown} iso @param {boolean} zh @param {number} [now] @returns {string} */
+function resetDistanceCompact(iso, zh, now = Date.now()) {
+  if (typeof iso !== "string" || !iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const minutes = Math.max(0, Math.ceil((date.getTime() - now) / 60000));
+  if (minutes <= 0) return zh ? "已到点" : "due";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const rest = minutes % 60;
+  /** @type {string[]} */ const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (rest > 0 || !parts.length) parts.push(`${rest}m`);
+  return `${zh ? "距 " : "in "}${parts.join(" ")}`;
 }
 /** Text shortened to a native badge's comfortable width, with an ellipsis when cut.
  * @param {string} value @param {number} max @returns {string} */
@@ -970,20 +1006,27 @@ function quotaStatusItems(groups, options = {}) {
   const name = cutText(str(group.name || group.id) || (zh ? "额度" : "Quota"), 80);
   const mark = quotaProviderMark(group);
   const bars = (Array.isArray(group.bars) ? group.bars : []).filter((/** @type {Input} */ bar) => quotaBarUsed(bar) !== null);
-  const barDetails = bars.map((/** @type {Input} */ bar) => {
-    const shown = quotaBarShown(bar, mode);
-    return `${bar.total ? (zh ? "总积分" : "Total credits") : shortWindowName(str(bar.name))} ${zh ? (mode === "used" ? "已用" : "剩余") : (mode === "used" ? "used" : "remaining")} ${shown === null ? "—" : quotaPercentText(shown)}`;
-  }).join(" · ");
-  const details = [name];
-  if (barDetails) details.push(barDetails);
-  if (group.balance) details.push((zh ? "余额 " : "Balance ") + group.balance);
-  if (group.errors) details.push(zh ? `${group.errors} 个账号异常` : `${group.errors} failed`);
-  if (group.cached) details.push(zh ? "含缓存读数" : "Cached");
-  const detail = cutText(details.join(" · "), 200);
+  // What the hover tooltip says: one refresh time and the distance to this line's reset, never the
+  // percentages already drawn on the line (Kettu itself adds the plugin title as a second line).
+  const readAt = clockHM(num(options.readAt) || 0);
+  /** @param {unknown} resetsAt @returns {string} */
+  const compactDetail = (resetsAt) => cutText([
+    readAt ? (zh ? `刷新 ${readAt}` : `Refreshed ${readAt}`) : "",
+    resetDistanceCompact(resetsAt, zh)
+  ].filter(Boolean).join(" · "), 200);
+  const problems = [
+    group.errors ? (zh ? `${group.errors} 个账号异常` : `${group.errors} failed`) : "",
+    group.cached ? (zh ? "含缓存读数" : "Cached") : ""
+  ].filter(Boolean);
+  /** @param {unknown} resetsAt @returns {string} */
+  const detailWith = (resetsAt) => {
+    const base = compactDetail(resetsAt);
+    return problems.length ? cutText([base, ...problems].filter(Boolean).join(" · "), 200) : base;
+  };
   if (!bars.length) {
-    if (group.balance) return [{ text: name, value: cutText(str(group.balance), 24), tone: "success", tier: "ok", icon: "chart", provider: cutText(str(group.id) || name, 80), detail }, null];
+    if (group.balance) return [{ text: name, value: cutText(str(group.balance), 24), tone: "success", tier: "ok", icon: "chart", provider: cutText(str(group.id) || name, 80), detail: detailWith("") }, null];
     const unknown = group.kind === "incompatible" ? (zh ? "无法合并" : "Mixed units") : (zh ? "额度未知" : "Unknown");
-    return [{ text: name, value: cutText(unknown, 24), tone: group.errors ? "danger" : "neutral", icon: group.errors ? "alert" : "chart", detail }, null];
+    return [{ text: name, value: cutText(unknown, 24), tone: group.errors ? "danger" : "neutral", icon: group.errors ? "alert" : "chart", detail: detailWith("") }, null];
   }
   const prefix = quotaStatusPrefix(mode, zh);
   // All windows of one provider share one tone, so the 5h and 7d text colors match; the tone follows
@@ -996,7 +1039,6 @@ function quotaStatusItems(groups, options = {}) {
   /** @param {Input} bar @param {boolean} withLabel @returns {Result} */
   const statusLine = (bar, withLabel) => {
     const shown = quotaBarShown(bar, mode);
-    const used = quotaBarUsed(bar);
     const label = bar.total ? (zh ? "总积分" : "Total credits") : shortWindowName(str(bar.name));
     const value = `${prefix}${shown === null ? "—" : quotaPercentText(shown)}`;
     /** @type {Result} */ const item = {
@@ -1005,7 +1047,7 @@ function quotaStatusItems(groups, options = {}) {
       tone: providerTone,
       tier: providerTier,
       provider: cutText(str(group.id) || name, 80),
-      detail
+      detail: detailWith(bar.resetsAt)
     };
     if (!mark) item.icon = "chart";
     else item.mark = mark;
@@ -1027,8 +1069,12 @@ function createPluginApi(options = {}) {
   /** @type {Map<string, number>} */ const modulePages = new Map();
   /** Known Kettu project names keyed by their stable reserved memory tag. */
   /** @type {Map<string, string>} */ const memoryProjectNames = new Map();
+  /** Known Kettu Bot names keyed by their stable reserved memory tag. */
+  /** @type {Map<string, string>} */ const memoryBotNames = new Map();
   let lastSkillSource = "";
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
+  /** When the latest successful quota reading was fetched, for the status tooltip's refresh time. */
+  let quotaReadAt = 0;
   /** @type {"usd"|"cny"} */ let currencyMode = "usd";
   const fxState = { rate: 0, at: 0, tried: 0 };
   /** USD → CNY rate, fetched lazily only when costs are shown in yuan. @returns {Promise<number>} */
@@ -1171,6 +1217,7 @@ function createPluginApi(options = {}) {
         });
       }
       states.quotas = { status: "ok" };
+      quotaReadAt = Date.now();
       return { version: 1, entries };
     });
   }
@@ -1842,7 +1889,7 @@ function createPluginApi(options = {}) {
     const tags = memoryUserTags(entry.tags);
     const fields = [
       { label: "类型", value: memoryKindLabel(entry.kind) },
-      { label: "层", value: memoryLayerLabel(entry.tags, memoryProjectNames) }
+      { label: "层", value: memoryLayerLabel(entry.tags, memoryProjectNames, memoryBotNames) }
     ];
     if (tags.length) fields.push({ label: "标签", value: cutText(tags.join(" "), VIEW_LIMITS.fieldValue) });
     fields.push({ label: "更新时间", value: fmtTime(entry.updated) });
@@ -2130,7 +2177,7 @@ function createPluginApi(options = {}) {
       const result = await recentMemory({ limit: 100 });
       if (result.code) return problemView(result, "memory");
       const allEntries = result.entries;
-      const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags, memoryProjectNames), ...memoryUserTags(entry.tags)));
+      const entries = allEntries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags, memoryProjectNames, memoryBotNames), ...memoryUserTags(entry.tags)));
       const total = entries.length;
       const page = pageInfo("memory", total);
       if (allEntries.length === 0) return { scope: ["没有记忆"], rows: [noteRow("memory", "没有记忆", "Magpie 里还没有有效的记忆。")], actions: dashboardActions("memory") };
@@ -2143,7 +2190,7 @@ function createPluginApi(options = {}) {
         const tags = memoryUserTags(entry.tags);
         const badges = [
           { text: cutText(memoryKindLabel(entry.kind), VIEW_LIMITS.badgeText), tone: "info" },
-          { text: cutText(memoryLayerLabel(entry.tags, memoryProjectNames), VIEW_LIMITS.badgeText), tone: memoryLayerTone(entry.tags) }
+          { text: cutText(memoryLayerLabel(entry.tags, memoryProjectNames, memoryBotNames), VIEW_LIMITS.badgeText), tone: memoryLayerTone(entry.tags) }
         ];
         const hasSource = tags.some((tag) => tag.toLowerCase() === MEMORY_SOURCE_TAG);
         const otherTags = tags.filter((tag) => tag.toLowerCase() !== MEMORY_SOURCE_TAG);
@@ -2283,7 +2330,7 @@ function createPluginApi(options = {}) {
     }
     const result = await recentMemory({ limit: 100 });
     if (result.code) return failed(result);
-    const entries = result.entries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags, memoryProjectNames), ...memoryUserTags(entry.tags)));
+    const entries = result.entries.filter((/** @type {Result} */ entry) => textMatches(query, entry.text, entry.why, entry.kind, memoryKindLabel(entry.kind), memoryLayerLabel(entry.tags, memoryProjectNames, memoryBotNames), ...memoryUserTags(entry.tags)));
     const id = str(route.id).trim();
     if (id) {
       const entry = result.entries.find((/** @type {Result} */ item) => str(item.id) === id);
@@ -2302,7 +2349,7 @@ function createPluginApi(options = {}) {
     return {
       id: str(entry.id), title: cutText(why || firstLine || "记忆", 200),
       text: cutText(text, full ? 20000 : 400), why: cutText(why, 500),
-      kind: memoryKindLabel(entry.kind), layer: memoryLayerLabel(entry.tags, memoryProjectNames), layerTone: memoryLayerTone(entry.tags),
+      kind: memoryKindLabel(entry.kind), layer: memoryLayerLabel(entry.tags, memoryProjectNames, memoryBotNames), layerTone: memoryLayerTone(entry.tags),
       source: tags.some((tag) => tag.toLowerCase() === MEMORY_SOURCE_TAG),
       tags: tags.filter((tag) => tag.toLowerCase() !== MEMORY_SOURCE_TAG).slice(0, 12),
       updated: entry.updated
@@ -2325,7 +2372,7 @@ function createPluginApi(options = {}) {
     const quotas = await readQuotas({ fresh });
     const groups = quotas.code ? [] : quotaPageGroups(quotas.entries, QUOTA_PAGE_ACCOUNTS);
     const resolved = resolvePanelState(raw, groups);
-    const [status, statusSecond] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null });
+    const [status, statusSecond] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: quotaReadAt });
     const data = module === "quotas"
       ? (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups })
       : await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject });
@@ -2350,7 +2397,7 @@ function createPluginApi(options = {}) {
     const groups = quotaPageGroups(result.entries, 0);
     const resolved = resolvePanelState(rawState, groups);
     if (resolved.pinned === "none") return { version: 1, ok: true, status: null, second: null, pinned: resolved.pinned };
-    const [status, second] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale });
+    const [status, second] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale, readAt: quotaReadAt });
     return { version: 1, ok: true, pinned: resolved.pinned, status, second: second || null };
   }
   /** @param {string} view @param {Input} params @returns {Promise<Result>} */
@@ -2514,7 +2561,11 @@ function createPluginApi(options = {}) {
       if (typeof scope.projectName === "string" && scope.projectName.trim()) memoryProjectNames.set(tag, scope.projectName.trim());
       return { layer: "project", tag };
     }
-    if (scope.layer === "bot" && typeof scope.botId === "string" && scope.botId.trim()) return { layer: "bot", tag: reservedMemoryTag(MEMORY_BOT_PREFIX, scope.botId) };
+    if (scope.layer === "bot" && typeof scope.botId === "string" && scope.botId.trim()) {
+      const tag = reservedMemoryTag(MEMORY_BOT_PREFIX, scope.botId);
+      if (typeof scope.botName === "string" && scope.botName.trim()) memoryBotNames.set(tag, scope.botName.trim());
+      return { layer: "bot", tag };
+    }
     return null;
   }
   /** @param {string[]} tags @param {{ layer: string, tag: string|null }} layer */
