@@ -9,6 +9,7 @@ const path = require("node:path");
 const core = require("../sh.kettu/main.js");
 const { createPluginApi, createGatewayAdapters, validateView } = core;
 const model = require("../sh.kettu/ui/panel-model.js");
+const { FakeEvent, mountPanel } = require("./support/mini-dom.js");
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
 const ext = manifest.extensions["sh.kettu"];
@@ -479,14 +480,167 @@ test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page 
   assert.match(page, /addEventListener\("compositionstart"/);
   assert.match(page, /addEventListener\("compositionend"/);
   assert.match(page, /isComposing/);
-  assert.match(page, /window\.setTimeout\(\(\) => go\(\{ module: state\.module \}\), 300\)/);
+  assert.match(page, /window\.setTimeout\(runSearch, 300\)/);
   assert.match(page, /else renderMain\(\);/);
   // Polling stops while hidden, deferred messages render when visible again, countdowns skip hidden pages.
   assert.ok((page.match(/doc\.visibilityState/g) || []).length >= 4, "auto refresh, tick, deferred receive and visibilitychange all check visibility");
   assert.match(page, /addEventListener\("visibilitychange"/);
   assert.match(page, /if \(doc\.visibilityState === "hidden"\) \{ deferred = true; return; \}/);
+  assert.match(page, /if \(doc\.visibilityState === "hidden"\) pendingSearch = true;/);
+  assert.match(page, /if \(queryDirty && SERVER_SEARCH\.includes\(state\.module\) && !detail\) pendingSearch = true;/, "hiding cancels a debounce into a pending search");
+  assert.match(page, /if \(sentRoute\) \{/, "replies from a superseded route are filtered");
+  assert.match(page, /sentRoute\.search && normQuery\(msg\.query\) !== normQuery\(sentRoute\.query\)/);
+  assert.match(page, /function refresh\(\) \{\s*if \(doc\.visibilityState === "hidden"\) return;/);
+  assert.match(page, /if \(doc\.visibilityState !== "hidden"\) bootVisible\(\);/, "a hidden start waits for the first visible frame");
+  assert.match(page, /if \(doc\.visibilityState === "hidden"\) \{ pendingTheme = String\(mode\); return; \}/);
+  assert.match(page, /if \(doc\.visibilityState === "hidden" \|\| !booted\) \{ pendingLocale = true; return; \}/);
+  assert.match(page, /busy = false;\s*refreshBusy = false;[\s\S]*?if \(doc\.visibilityState === "hidden"\) \{ deferred = true; return; \}[\s\S]*?syncRefreshBusy\(\);/, "in-flight data settles before any visible DOM sync");
   assert.match(html, /\.model-list\b|content-visibility: auto/, "long catalogues switch to a dense, paint-light list");
   assert.match(html, /@keyframes spin \{ to \{ transform: rotate\(360deg\); \} \}/, "the only keyframe animation is a transform spin");
+});
+
+const pageSource = fs.readFileSync(path.join(UI, "panel.js"), "utf8");
+/** Mounts panel.js in the mini DOM with a recording host and fake timers. */
+function bootPanel(options = {}) { return mountPanel(Object.assign({ model, source: pageSource }, options)); }
+function panelState(module, query) {
+  return { module, mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: Object.assign({ skill: "", mcp: "", memory: "" }, query ? { [module]: query } : {}) };
+}
+function panelMessage(module, query, extra) {
+  return Object.assign({ type: "panel", ok: true, module, query, state: panelState(module, query), status: null, statusSecond: null, at: "2026-12-25T10:00:00.000Z" }, extra || {});
+}
+
+test("P-017 a page that starts hidden sends no ready and draws nothing until it is shown", () => {
+  const page = bootPanel({ visibility: "hidden", theme: "dark" });
+  assert.equal(page.readies().length, 0, "no ready is sent while hidden");
+  assert.equal(page.doc.stats.mutations, 0, "the hidden page performs no DOM writes");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the initial theme waits for the first visible frame");
+  assert.equal(page.doc.getElementById("tabs").childNodes.length, 0);
+  assert.equal(page.doc.getElementById("main").childNodes.length, 0);
+  page.show();
+  assert.equal(page.readies().length, 1, "ready is sent once on first show");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(page.doc.getElementById("tabs").childNodes.length, 6);
+  assert.equal(page.doc.getElementById("main").childNodes.length, 1);
+  assert.ok(page.doc.stats.mutations > 0);
+  page.doc.resetMutations();
+  page.doc.dispatchEvent(new FakeEvent("visibilitychange", { bubbles: false }));
+  assert.equal(page.readies().length, 1);
+  assert.equal(page.doc.stats.mutations, 0, "a repeated visible signal redraws nothing");
+});
+
+test("P-018 a hidden page sends no debounced search and applies theme, locale, search and busy once on resume", () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("skill", "", { sources: [{ name: "acme", count: 1 }] }));
+  const input = page.type("alpha");
+  assert.equal(page.win.pendingTimeouts(), 1, "the server-side search is debounced");
+  assert.equal(page.routes().length, 0);
+  page.doc.resetMutations();
+  page.hide();
+  assert.equal(page.win.pendingTimeouts(), 0, "hiding turns the debounce into a pending search");
+  page.win.runTimeouts();
+  assert.equal(page.routes().length, 0, "no route leaves a hidden page");
+  assert.equal(page.doc.stats.mutations, 0);
+  page.emitTheme("dark");
+  page.emitLocale("en");
+  page.sendStatus({ type: "status", status: { text: "Status", value: "50%", tone: "success", tier: "ok", progress: 50, detail: "detail" }, statusSecond: null, state: panelState("skill") });
+  assert.equal(page.doc.stats.mutations, 0, "theme, locale and status writes wait while hidden");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(page.doc.documentElement.getAttribute("lang"), "zh-CN");
+  page.doc.resetMutations();
+  page.show();
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "dark", "the last theme applies on resume");
+  assert.equal(page.doc.documentElement.getAttribute("lang"), "en", "the last locale applies on resume");
+  assert.equal(page.routes().length, 1, "the suppressed search is sent exactly once");
+  assert.equal(page.routes()[0].query, "alpha");
+  const liveInput = page.doc.getElementById("search");
+  assert.equal(liveInput.value, "alpha");
+  assert.match(liveInput.getAttribute("placeholder"), /Find by name/, "the rebuilt toolbar uses the new locale");
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true", "the resumed search shows as busy");
+  assert.ok(page.doc.stats.mutations > 0);
+  page.sendPanel(panelMessage("skill", "alpha", { sources: [{ name: "alpha-src", count: 1 }] }));
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "false");
+  assert.equal(page.doc.querySelector("main").textContent.includes("alpha-src"), true);
+  page.doc.resetMutations();
+  page.doc.dispatchEvent(new FakeEvent("visibilitychange", { bubbles: false }));
+  assert.equal(page.doc.stats.mutations, 0, "a second visible signal is a no-op");
+  assert.equal(page.routes().length, 1);
+  // A refresh reply arriving while hidden keeps its busy mark out of the hidden DOM, then clears on resume.
+  const refresh = page.doc.getElementById("refresh");
+  page.fire(refresh, "click", { bubbles: true });
+  assert.equal(page.refreshes().length, 1);
+  assert.equal(refresh.getAttribute("data-busy"), "true");
+  page.hide();
+  page.doc.resetMutations();
+  page.sendPanel(panelMessage("skill", "alpha", { sources: [{ name: "alpha-src", count: 1 }] }));
+  assert.equal(page.doc.stats.mutations, 0, "the in-flight refresh settles without touching the hidden page");
+  assert.equal(refresh.getAttribute("data-busy"), "true");
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true");
+  page.show();
+  assert.equal(refresh.getAttribute("data-busy"), null, "busy clears on resume");
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "false");
+  assert.equal(page.doc.stats.mutations > 0, true);
+});
+
+test("P-019 in-flight search replies settle while hidden and stale ones never replace newer input or the last search", () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("skill", "", { sources: [{ name: "acme", count: 1 }] }));
+  page.type("first");
+  page.win.runTimeouts();
+  assert.equal(page.routes().length, 1);
+  assert.equal(page.routes()[0].query, "first");
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true");
+  page.type("second");
+  page.hide();
+  page.doc.resetMutations();
+  page.sendPanel(panelMessage("skill", "first", { sources: [{ name: "first-src", count: 1 }] }));
+  assert.equal(page.doc.stats.mutations, 0, "the in-flight reply settles logically without redrawing the hidden page");
+  assert.equal(page.doc.getElementById("search").value, "second", "newer input is kept");
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true");
+  page.show();
+  assert.equal(page.routes().length, 2, "the last query is sent once on resume");
+  assert.equal(page.routes()[1].query, "second");
+  assert.equal(page.doc.getElementById("search").value, "second");
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true");
+  // A duplicate reply for the older query after "second" was sent is ignored.
+  page.doc.resetMutations();
+  page.sendPanel(panelMessage("skill", "first", { sources: [{ name: "first-late", count: 1 }] }));
+  assert.equal(page.doc.stats.mutations, 0);
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true");
+  page.sendPanel(panelMessage("skill", "second", { sources: [{ name: "second-src", count: 1 }] }));
+  assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "false");
+  assert.equal(page.doc.querySelector("main").textContent.includes("second-src"), true);
+  assert.equal(page.doc.getElementById("search").value, "second");
+  page.doc.resetMutations();
+  page.sendPanel(panelMessage("skill", "first", { sources: [{ name: "late-first", count: 1 }] }));
+  assert.equal(page.doc.stats.mutations, 0, "a late older reply is ignored");
+  assert.equal(page.doc.querySelector("main").textContent.includes("second-src"), true);
+  // Visible and blurred: the older reply does not overwrite newer typed input or cancel its search.
+  const input = page.doc.getElementById("search");
+  page.type("gamma");
+  page.win.runTimeouts();
+  assert.equal(page.routes().length, 3);
+  assert.equal(page.routes()[2].query, "gamma");
+  page.type("delta");
+  input.blur();
+  assert.equal(page.win.pendingTimeouts(), 1);
+  page.sendPanel(panelMessage("skill", "gamma", { sources: [{ name: "gamma-src", count: 1 }] }));
+  assert.equal(page.doc.getElementById("search").value, "delta", "old reply does not overwrite a newer blurred input");
+  assert.equal(page.win.pendingTimeouts(), 1, "the newer search stays scheduled");
+  page.win.runTimeouts();
+  assert.equal(page.routes().length, 4);
+  assert.equal(page.routes()[3].query, "delta");
+  page.sendPanel(panelMessage("skill", "delta", { sources: [{ name: "delta-src", count: 1 }] }));
+  assert.equal(page.doc.querySelector("main").textContent.includes("delta-src"), true);
+  assert.equal(page.doc.getElementById("search").value, "delta");
+  // Leaving a module before the debounce fires keeps the typed keyword for the next return.
+  page.type("epsilon");
+  page.fire(page.doc.querySelector('.tab[data-module="mcp"]'), "click", { bubbles: true });
+  assert.equal(page.routes()[page.routes().length - 1].route.module, "mcp");
+  page.fire(page.doc.querySelector('.tab[data-module="skill"]'), "click", { bubbles: true });
+  const back = page.routes()[page.routes().length - 1];
+  assert.equal(back.route.module, "skill");
+  assert.equal(back.query, "epsilon", "the last typed search survives a module switch");
+  assert.equal(page.doc.getElementById("search").value, "epsilon");
 });
 
 
