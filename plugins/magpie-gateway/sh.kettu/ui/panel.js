@@ -32,10 +32,23 @@
   // A page inside Kettu has asked for its data and is waiting; one opened elsewhere never gets any.
   let busy = host !== null;
   let dirty = false;
+  /** A panel (or status) reply arrived while hidden and still waits for the visible flush. */
   let deferred = false;
+  let previewDeferred = false;
   let chromeKey = "";
   let previewKey = "";
   let searchTimer = 0;
+  /** A debounced search that was withheld while hidden; flushed once when visible. */
+  let pendingSearch = false;
+  /** The input changed after the last route was sent; a matching reply must not overwrite it. */
+  let queryDirty = false;
+  /** The last route sent, so out-of-order replies from an older module or query are ignored. */
+  /** @type {{ module: string, search: boolean, query: string|null }|null} */ let sentRoute = null;
+  let refreshBusy = false;
+  let booted = false;
+  /** Theme and locale changes that arrived while hidden, applied once on resume. */
+  /** @type {string|null} */ let pendingTheme = null;
+  let pendingLocale = false;
   let composing = false;
   let injectBusy = false;
   /** @type {HTMLElement|null} */ let tipRow = null;
@@ -904,8 +917,12 @@
         const clearNow = $("search-clear");
         if (clearNow) clearNow.hidden = !query;
         if (SERVER_SEARCH.includes(state.module)) {
+          state.query[state.module] = query;
+          queryDirty = true;
           window.clearTimeout(searchTimer);
-          searchTimer = window.setTimeout(() => go({ module: state.module }), 300);
+          searchTimer = 0;
+          if (doc.visibilityState === "hidden") pendingSearch = true;
+          else searchTimer = window.setTimeout(runSearch, 300);
         } else renderMain();
       };
       input.addEventListener("input", (event) => {
@@ -973,6 +990,52 @@
   }
   function renderAll() { renderPreview(); renderMain(); syncChrome(); }
 
+  /** Compare queries the way the plugin's script normalizes them. */
+  function normQuery(value) { return String(value == null ? "" : value).replace(/\s+/g, " ").trim(); }
+  function applyThemeMode(mode) {
+    if (mode && doc.documentElement.getAttribute("data-theme") !== mode) doc.documentElement.setAttribute("data-theme", mode);
+  }
+  /** Theme changes never touch the DOM while hidden; resume applies the last one once. */
+  function setThemeMode(mode) {
+    if (!mode) return;
+    if (doc.visibilityState === "hidden") { pendingTheme = String(mode); return; }
+    applyThemeMode(String(mode));
+  }
+  function applyPendingTheme() {
+    if (pendingTheme === null) return;
+    const mode = pendingTheme;
+    pendingTheme = null;
+    applyThemeMode(mode);
+  }
+  function syncRefreshBusy() {
+    const el = $("refresh");
+    if (!el) return;
+    if (refreshBusy) { if (!el.hasAttribute("data-busy")) el.setAttribute("data-busy", "true"); }
+    else if (el.hasAttribute("data-busy")) el.removeAttribute("data-busy");
+  }
+  /** Write the logical query back to the input without fighting IME composition. */
+  function syncSearchDom() {
+    if (doc.visibilityState === "hidden") return;
+    const input = $("search");
+    const clear = $("search-clear");
+    if (input && !composing && input.value !== query) input.value = query;
+    if (clear && clear.hidden !== !query) clear.hidden = !query;
+  }
+  /** The debounced search; hidden pages never send a route and keep it for the visible resume. */
+  function runSearch() {
+    searchTimer = 0;
+    if (doc.visibilityState === "hidden") { pendingSearch = true; return; }
+    if (!SERVER_SEARCH.includes(state.module) || detail) { pendingSearch = false; return; }
+    pendingSearch = false;
+    go({ module: state.module });
+  }
+  function ensurePendingSearch() {
+    if (!queryDirty || !SERVER_SEARCH.includes(state.module) || detail) return;
+    if (searchTimer || pendingSearch) return;
+    if (doc.visibilityState === "hidden") { pendingSearch = true; return; }
+    searchTimer = window.setTimeout(runSearch, 300);
+  }
+
   /** @param {unknown} message */
   function send(message) { if (host) { try { host.postMessage(message); } catch {} } }
   function save() {
@@ -988,9 +1051,17 @@
   /** Open another module or one of its details. @param {Record<string, any>} next @param {Record<string, any>} [switches] */
   function go(next, switches) {
     const module = moduleOf(next.module);
-    if (module !== state.module) { window.clearTimeout(searchTimer); searchTimer = 0; query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : ""; state.module = module; }
+    window.clearTimeout(searchTimer);
+    searchTimer = 0;
+    pendingSearch = false;
+    queryDirty = false;
+    if (module !== state.module) {
+      query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : "";
+      state.module = module;
+    }
     detail = next.source || next.name || next.id ? { source: String(next.source || ""), name: String(next.name || ""), id: String(next.id || "") } : null;
     busy = true;
+    sentRoute = { module, search: SERVER_SEARCH.includes(module) && !detail, query: SERVER_SEARCH.includes(module) && !detail ? query : null };
     hideTip();
     renderAll();
     chrome();
@@ -998,8 +1069,11 @@
   }
   function back() { go({ module: state.module }); }
   function refresh() {
+    if (doc.visibilityState === "hidden") return;
     busy = true;
-    $("refresh").setAttribute("data-busy", "true");
+    refreshBusy = true;
+    syncRefreshBusy();
+    sentRoute = { module: state.module, search: SERVER_SEARCH.includes(state.module) && !detail, query: SERVER_SEARCH.includes(state.module) && !detail ? query : null };
     renderMain();
     send({ type: "refresh", ...currentRoute() });
   }
@@ -1094,6 +1168,14 @@
     for (const item of live) if (item.card === entry.card) setAttr(item.el, "tabindex", item === entry ? "0" : "-1");
   }
 
+  /** The panel list a search-module reply carries, as opposed to one server/skill/memory detail. */
+  function isListReply(msg) {
+    if (msg.module === "skill") return Array.isArray(msg.sources);
+    if (msg.module === "mcp") return Array.isArray(msg.servers);
+    if (msg.module === "memory") return Array.isArray(msg.entries);
+    return false;
+  }
+
   /** @param {unknown} message */
   function receive(message) {
     if (!message || typeof message !== "object") return;
@@ -1102,11 +1184,17 @@
       status = msg.status && typeof msg.status === "object" ? msg.status : null;
       status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
       if (!dirty && msg.state) applyState(msg.state);
-      if (doc.visibilityState === "hidden") { deferred = true; return; }
+      if (doc.visibilityState === "hidden") { previewDeferred = true; return; }
       renderPreview();
       return;
     }
     if (msg.type !== "panel") return;
+    // A reply for an older route (another module, an older query, or a detail after a list) must not take over.
+    if (sentRoute) {
+      if (msg.module !== sentRoute.module) return;
+      if (sentRoute.search && normQuery(msg.query) !== normQuery(sentRoute.query)) return;
+      if (!sentRoute.search && SERVER_SEARCH.includes(sentRoute.module) && isListReply(msg)) return;
+    }
     const active = doc.activeElement;
     const hadFocus = active && active !== doc.body && active.getAttribute ? active.getAttribute("data-key") : null;
     const pressed = active && active.getAttribute ? active.getAttribute("data-value") : null;
@@ -1115,25 +1203,31 @@
     status = msg.status && typeof msg.status === "object" ? msg.status : null;
     status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
     busy = false;
-    const refreshEl = $("refresh");
-    if (refreshEl.hasAttribute("data-busy")) refreshEl.removeAttribute("data-busy");
+    refreshBusy = false;
     // The stored state only fills a panel the user has not changed yet; afterwards the panel leads.
     if (!dirty && msg.state) applyState(msg.state);
     if (SERVER_SEARCH.includes(msg.module)) {
-      state.query[msg.module] = typeof msg.query === "string" ? msg.query : "";
+      const serverQuery = normQuery(msg.query);
+      state.query[msg.module] = serverQuery;
       if (!detail) {
-        const input = $("search");
-        const typing = input && doc.activeElement === input;
-        if (!typing || !query || msg.query === query) {
-          query = state.query[msg.module];
-          if (input && input.value !== query) input.value = query;
+        if (queryDirty && normQuery(query) !== serverQuery) {
+          // The user typed a newer keyword after this request was sent: keep it and make sure its search runs.
+          state.query[msg.module] = query;
+          ensurePendingSearch();
+        } else {
+          query = serverQuery;
+          queryDirty = false;
+          if (searchTimer) { window.clearTimeout(searchTimer); searchTimer = 0; }
+          pendingSearch = false;
         }
       }
     }
     if (doc.visibilityState === "hidden") { deferred = true; return; }
     deferred = false;
+    syncRefreshBusy();
     renderAll();
     chrome();
+    syncSearchDom();
     // Keyed nodes are reused, so focus usually stays; restore it only when the node was replaced.
     if (hadFocus && doc.activeElement !== active) {
       const again = [...$("main").querySelectorAll("[data-key]")].find((el) => el.getAttribute("data-key") === hadFocus);
@@ -1142,6 +1236,62 @@
       const button = [...doc.querySelectorAll(".seg button")].find((item) => item.getAttribute("data-value") === pressed);
       if (button && button.focus) button.focus();
     }
+  }
+
+  /** First visible draw: a page that starts hidden sends no ready and draws nothing until it is shown. */
+  function bootVisible() {
+    if (booted) return;
+    booted = true;
+    const brand = doc.querySelector(".brand");
+    if (brand) brand.appendChild(createNode(iconV(MAGPIE_MARK.paths, "brand__mark", MAGPIE_MARK.viewBox)));
+    applyPendingTheme();
+    if (pendingLocale) { pendingLocale = false; chromeKey = ""; previewKey = ""; }
+    deferred = false;
+    previewDeferred = false;
+    pendingSearch = false;
+    renderAll();
+    chrome();
+    syncSearchDom();
+    if (host) send({ type: "ready" });
+  }
+  /** One resume pass: theme, locale, busy/search and any data that settled while hidden are applied once. */
+  function resumeVisible() {
+    if (doc.visibilityState === "hidden") return;
+    if (!booted) { bootVisible(); tick(); return; }
+    applyPendingTheme();
+    const localeChanged = pendingLocale;
+    if (localeChanged) { pendingLocale = false; chromeKey = ""; previewKey = ""; }
+    syncRefreshBusy();
+    const wantsSearch = pendingSearch && SERVER_SEARCH.includes(state.module) && !detail;
+    pendingSearch = false;
+    if (wantsSearch) {
+      deferred = false;
+      previewDeferred = false;
+      go({ module: state.module });
+      tick();
+      return;
+    }
+    if (deferred || localeChanged) {
+      deferred = false;
+      previewDeferred = false;
+      renderAll();
+      chrome();
+      syncSearchDom();
+    } else if (previewDeferred) {
+      previewDeferred = false;
+      renderPreview();
+      syncChrome();
+    } else syncSearchDom();
+    tick();
+  }
+  function onVisibilityChange() {
+    if (doc.visibilityState === "hidden") {
+      hideTip();
+      if (searchTimer) { window.clearTimeout(searchTimer); searchTimer = 0; }
+      if (queryDirty && SERVER_SEARCH.includes(state.module) && !detail) pendingSearch = true;
+      return;
+    }
+    resumeVisible();
   }
   /** @param {HTMLElement} target */
   function handleAct(target) {
@@ -1211,23 +1361,27 @@
   // search box up as soon as the user moves on.
   window.addEventListener("blur", () => { const active = doc.activeElement; if (active && active !== doc.body && active.blur) active.blur(); });
 
-  const brand = doc.querySelector(".brand");
-  if (brand) brand.appendChild(createNode(iconV(MAGPIE_MARK.paths, "brand__mark", MAGPIE_MARK.viewBox)));
   if (host) {
-    if (host.onTheme) host.onTheme((/** @type {any} */ theme) => { if (theme && theme.mode && doc.documentElement.getAttribute("data-theme") !== theme.mode) doc.documentElement.setAttribute("data-theme", theme.mode); });
-    if (host.onLocale) host.onLocale((/** @type {unknown} */ next) => { if (next) { locale = String(next); model = M.createModel(locale); chromeKey = ""; previewKey = ""; renderAll(); chrome(); } });
-    if (host.theme && host.theme.mode) doc.documentElement.setAttribute("data-theme", host.theme.mode);
-    else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) doc.documentElement.setAttribute("data-theme", "dark");
+    if (host.onTheme) host.onTheme((/** @type {any} */ theme) => { if (theme && theme.mode) setThemeMode(theme.mode); });
+    if (host.onLocale) host.onLocale((/** @type {unknown} */ next) => {
+      if (!next) return;
+      locale = String(next);
+      model = M.createModel(locale);
+      if (doc.visibilityState === "hidden" || !booted) { pendingLocale = true; return; }
+      chromeKey = "";
+      previewKey = "";
+      renderAll();
+      chrome();
+      syncSearchDom();
+    });
+    if (host.theme && host.theme.mode) setThemeMode(host.theme.mode);
+    else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) setThemeMode("dark");
     if (host.onMessage) host.onMessage(receive);
     // Auto refresh is the panel's own clock: a message wakes the script, which is never kept running.
     window.setInterval(() => { if (state.auto && !busy && doc.visibilityState !== "hidden") refresh(); }, 60000);
     window.setInterval(tick, 30000);
-    if (doc.addEventListener) doc.addEventListener("visibilitychange", () => {
-      if (doc.visibilityState === "hidden") { hideTip(); return; }
-      if (deferred) { deferred = false; renderAll(); chrome(); tick(); }
-    });
-    send({ type: "ready" });
   }
-  renderAll();
-  chrome();
+  if (doc.addEventListener) doc.addEventListener("visibilitychange", onVisibilityChange);
+  if (doc.visibilityState !== "hidden") bootVisible();
+  else if (!host) onVisibilityChange();
 })();
