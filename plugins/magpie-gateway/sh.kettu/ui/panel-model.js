@@ -1,4 +1,4 @@
-// Magpie · 喜鹊与狐狸 — the panel's logic without any DOM: wording, number shapes, the severity
+// Magpie — the panel's logic without any DOM: wording, number shapes, the severity
 // thresholds, what a quota provider shows under a keyword, and the derived rows of the usage module.
 // `panel-view.js` and `panel.js` draw with it in Kettu's closed frame; the Node tests check it directly.
 (function (root, factory) {

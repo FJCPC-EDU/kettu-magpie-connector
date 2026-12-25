@@ -1,6 +1,6 @@
 {
   "language": "zh-CN",
-  "name": "Magpie · 喜鹊与狐狸",
+  "name": "Magpie",
   "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量。",
   "category": "development",
   "tags": ["magpie", "gateway", "quota", "models", "library", "memory", "usage", "kettu"],
@@ -31,11 +31,11 @@
   },
   "locales": {
     "zh-CN": {
-      "name": "Magpie · 喜鹊与狐狸",
+      "name": "Magpie",
       "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量。"
     },
     "en": {
-      "name": "Magpie · 喜鹊与狐狸",
+      "name": "Magpie",
       "description": "Read-only view of Magpie gateway quotas, models, Skill, MCP, memory and today's usage in Kettu's side panel."
     }
   },

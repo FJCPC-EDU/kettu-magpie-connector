@@ -155,10 +155,10 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   const statusSlots = (ext.slots || []).filter((entry) => entry.slot === "statusbar.item");
   assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status", "quota-status-2"], "two compact quota lines under the composer, one per quota window");
   assert.ok(statusSlots.every((entry) => entry.view === undefined), "statusbar lines declare no view so Kettu shows them by default instead of treating them as optional shortcuts");
-  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/codex.svg"), "both statusbar lines use the Codex provider mark");
-  assert.ok(fs.existsSync(path.join(__dirname, "..", statusSlots[0].icon)), "the Codex mark SVG is in the package");
+  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "both statusbar lines use the Magpie logo");
+  assert.ok(fs.existsSync(path.join(__dirname, "..", statusSlots[0].icon)), "the Magpie mark SVG is in the package");
   const islandSlots = (ext.slots || []).filter((entry) => entry.slot === "island.item");
-  assert.deepEqual(islandSlots.map((entry) => [entry.id, entry.view, entry.icon]), [["quota-island", "dashboard", "./sh.kettu/codex.svg"]], "the macOS island line is declared again with the Codex mark");
+  assert.deepEqual(islandSlots.map((entry) => [entry.id, entry.view, entry.icon]), [["quota-island", "dashboard", "./sh.kettu/icon.svg"]], "the macOS island line is declared again with the Magpie logo");
   for (const action of ext.actions || []) assert.match(action.id, /^[A-Za-z0-9_.:-]{1,64}$/);
   assert.ok(manifest.description.length > 120 && manifest.description.length <= 2000, "the manifest description carries the listing about text");
   const flatDescription = manifest.description.replace(/\s+/g, " ").trim();

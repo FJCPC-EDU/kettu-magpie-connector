@@ -969,10 +969,6 @@ function quotaStatusTone(used) { return used >= 90 ? "danger" : used >= 70 ? "wa
 /** The panel's four-step colour tier from a used share: red at 90%, orange at 70%, yellow at 50%,
  * else green; more used is always closer to red, in both remaining and used modes. @param {number} used */
 function quotaStatusTier(used) { return used >= 90 ? "bad" : used >= 70 ? "high" : used >= 50 ? "warn" : "ok"; }
-/** The provider id the Codex mark in the manifest belongs to (codex / openai / ChatGPT). @param {Input} group */
-function quotaProviderMark(group) {
-  return /^(?:codex|openai|chatgpt)$/i.test(str(group && group.id)) ? "codex" : "";
-}
 /** The compact status items under the composer: one per quota window (so ChatGPT's 5h and 7d each
  * get their own progress bar and tone), and one for single-window, wallet or error providers; null
  * hides a line. The pinned provider is used, or the most used one when the pin is automatic.
@@ -1004,7 +1000,6 @@ function quotaStatusItems(groups, options = {}) {
     group = list[best >= 0 ? best : 0];
   }
   const name = cutText(str(group.name || group.id) || (zh ? "额度" : "Quota"), 80);
-  const mark = quotaProviderMark(group);
   const bars = (Array.isArray(group.bars) ? group.bars : []).filter((/** @type {Input} */ bar) => quotaBarUsed(bar) !== null);
   // What the hover tooltip says: one refresh time and the distance to this line's reset, never the
   // percentages already drawn on the line (Kettu itself adds the plugin title as a second line).
@@ -1049,8 +1044,7 @@ function quotaStatusItems(groups, options = {}) {
       provider: cutText(str(group.id) || name, 80),
       detail: detailWith(bar.resetsAt)
     };
-    if (!mark) item.icon = "chart";
-    else item.mark = mark;
+    item.icon = "chart";
     if (shown !== null) item.progress = Math.round(Math.max(0, Math.min(100, shown)));
     return item;
   };
