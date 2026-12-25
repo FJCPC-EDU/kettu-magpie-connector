@@ -1,9 +1,15 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "magpie-gateway",
-  "version": "0.21.4",
+  "version": "0.21.5",
   "description": "在 Kettu 会话侧栏只读查看 Magpie 网关的额度、模型、Skill、MCP、记忆与今日用量. Magpie · 喜鹊与狐狸把局域网里的 Magpie 网关接入 Kettu：在会话右侧的插件面板中，以只读方式查看额度、模型、Skill、MCP、记忆和今日用量，并把 9 个工具交给智能体调用。额度：按供应商汇总总积分或余额，显示剩余/已用百分比和重置倒计时；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。模型：网关当前的模型目录；标签依次是供应商、上下文、输出上限，下面的小字是分组/模型 id 和完整能力（推理最高档位、工具、图片、音频、视频、PDF 等）。Skill 与 MCP：Skill 按来源收纳，“查找 Skill”行可按关键词查找，点进去查看该来源下的全部 Skill、阅读 SKILL.md 原文；MCP 服务可查看工具清单和今日调用次数，“查找 MCP”行按工具名查找；记忆有“查找记忆”行。只要消息里包含 Magpie（不区分大小写）就会查找 Library 里的 Skill；提到技能名（如 ponytail，无需“技能”二字）时通过网关加载 SKILL.md 附加到消息（不下载到本机）。记忆：网关里的有效记忆，以原因作为标题、详细正文作为小字说明，标题后显示中文类型（如“事实”）、层（全局 / 项目 <具体名称> / Bot <具体名称>，项目与 Bot 均显示 Kettu 提供的具体名称，不知道名称时回退保留标签）与 Magpie 标签，不显示 Magpie 的 scope；Kettu 记忆后端新建的记忆自动带 #kettu 来源标签。用量：今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行全部用标签显示（金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比）；点击用量页的汇总行可以切换美元 / 人民币，按汇率换算花费。每个模块列表底部有六个模块按钮，点一下直接切换模块；查找生效时底部有“清除查找”按钮；除额度外，各列表每页 10 条，翻页按钮在底部最末。插件也可作为 Kettu 的记忆后端（设置 → 记忆）：全局层是不带保留标签的记忆，项目层用 kettu-project-<key> 标签，Bot 层用 kettu-bot-<id> 标签。配置：在插件设置里填写 Magpie 网关地址和 Magpie 网关 API 密钥（保存在 Kettu 的系统钥匙串中）。读取 Skill 与 MCP 需要密钥具备「可写资源库」权限，读取记忆需要「任何电脑可用记忆」权限。工具：list_models、invoke_model、call_mcp、list_mcp_tools 等 9 个，通过 Kettu 的 MCP 服务暴露为 magpie_gateway__<工具名>；只有 invoke_model 与 call_mcp 可能消耗额度或调用外部服务。隐私与安全：插件声明 tools、network.custom、network:open.er-api.com、prompt.attach、sessions.summary 与 sessions.content 权限；网关请求只发往你填写的网关地址，不跟随重定向；只有在面板选择人民币显示时才向 open.er-api.com 请求汇率（不带密钥），失败时用 7.2 的默认汇率；密钥只放在 Authorization 请求头里，不出现在界面、日志或工具返回值中；面板视图只发出只读请求；插件在 QuickJS 沙箱中运行，不读取文件、不调用 shell、不使用 Node 模块。 会话右侧面板、插件页与左侧边栏的 Magpie 页都是插件自己的 HTML 面板：顶部切换额度、用量、模型、Skill、MCP 与记忆，额度只用条形图显示百分比，供应商卡片默认收起账号明细、下方仍显示汇总；额度页可固定供应商到输入框下方，最多两条进度条并带已用/剩余前缀；左侧边栏入口由 sidebar.page 槽位提供。 模型注入：在面板的模型模块点「获取模型」读取网关模型，点「一键注入」把 Magpie 自动注册为 Kettu 的模型服务商（需要「添加模型服务商」权限，在设置 → 模型服务商中为智能体开启）；可设置每几分钟自动注入并在后台定时更新，同一 id 重新注入会更新模型并保留已勾选状态。命令映射：把 Magpie Library 的 Skill 映射为同名 /命令、MCP 服务映射为 /mcp-<服务名>（需要「添加扩展」权限），命令只引导智能体经网关工具读取 SKILL.md 或调用 MCP 工具，不在本机安装。",
   "license": "MIT",
+  "repository": "https://github.com/FJCPC-EDU/kettu-magpie-connector",
+  "homepage": "https://github.com/FJCPC-EDU/kettu-magpie-connector",
+  "author": {
+    "name": "FJCPC-EDU",
+    "url": "https://github.com/FJCPC-EDU"
+  },
   "keywords": [
     "magpie",
     "gateway",
