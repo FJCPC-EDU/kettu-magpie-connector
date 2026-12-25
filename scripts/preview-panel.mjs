@@ -29,8 +29,8 @@ const tiers = [
   { provider: "ac", name: "AC", plan: "", kind: "balance", accounts: 1, errors: 0, cached: false, balance: "$745.19", known: 1, account: "", truncated: 0, bars: [], items: [] }
 ];
 
-const STATUS = { text: "ChatGPT · 5h", value: "剩余：84%", tone: "success", tier: "ok", provider: "codex", mark: "codex", progress: 84, detail: "ChatGPT · 5h 剩余 84% · 7d 剩余 43%" };
-const STATUS2 = { text: "ChatGPT · 7d", value: "剩余：43%", tone: "success", tier: "warn", provider: "codex", mark: "codex", progress: 43, detail: "ChatGPT · 5h 剩余 84% · 7d 剩余 43%" };
+const STATUS = { text: "ChatGPT · 5h", value: "剩余：84%", tone: "success", tier: "ok", provider: "codex", progress: 84, detail: "ChatGPT · 5h 剩余 84% · 7d 剩余 43%" };
+const STATUS2 = { text: "ChatGPT · 7d", value: "剩余：43%", tone: "success", tier: "warn", provider: "codex", progress: 43, detail: "ChatGPT · 5h 剩余 84% · 7d 剩余 43%" };
 
 const MODELS = [
   { id: "ar/gemini-4-neon", name: "Gemini 4 Neon", provider: "ar", context: 1048576, output: 65536, maxInput: 0, capabilities: "推理 xhigh · 工具 · 图片 · 音频 · 视频 · PDF" },

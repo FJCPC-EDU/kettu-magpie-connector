@@ -112,7 +112,7 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.match(message.statusSecond.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
   assert.equal(message.status.detail.includes("69%"), false, "the percentage is not repeated in the tooltip");
   assert.equal(message.status.detail.includes("ChatGPT"), false, "the provider name is not repeated in the tooltip");
-  assert.equal(message.status.mark, "codex", "the first window carries the Codex mark");
+  assert.equal(message.status.icon, "chart", "status lines carry the Magpie slot icon rather than a provider mark");
   assert.equal(message.status.tier, "warn");
   assert.equal(message.status.progress, 69);
   assert.equal(message.statusSecond.tier, "warn");
@@ -178,7 +178,7 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal(auto.status.progress, 31, "the bar draws the remaining share in remaining mode");
   assert.equal(auto.status.tone, "success");
   assert.equal(auto.status.tier, "warn", "69% used is the yellow tier");
-  assert.equal(auto.status.mark, "codex", "the ChatGPT provider gets the Codex mark");
+  assert.equal(auto.status.icon, "chart", "status lines carry the Magpie slot icon rather than a provider mark");
   assert.match(auto.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
   assert.equal(auto.second.text, "ChatGPT · 7d");
   assert.equal(auto.second.value, "剩余：85%");
@@ -187,9 +187,9 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal(auto.second.tier, "warn");
 
   const used = await api.quotasStatus({ state: { pinned: "provider:codex", mode: "used" }, locale: "en" });
-  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
+  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
   assert.match(used.status.detail, /^Refreshed \d{2}:\d{2} · (?:in |due)/);
-  assert.deepEqual({ ...used.second, detail: "" }, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", tier: "warn", provider: "codex", mark: "codex", detail: "", progress: 15 });
+  assert.deepEqual({ ...used.second, detail: "" }, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 15 });
 
   const wb = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "zh-CN" });
   assert.equal(wb.status.text, "WorkBuddy");
