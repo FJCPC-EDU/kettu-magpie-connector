@@ -39,6 +39,6 @@
       "description": "Read-only view of Magpie gateway quotas, models, Skill, MCP, memory and today's usage in Kettu's side panel."
     }
   },
-  "homepage": "https://github.com/FJCPC-EDU/kettu-magpie-connector",
+  "homepage": "https://github.com/FJCPC-EDU",
   "license": "MIT"
 }
