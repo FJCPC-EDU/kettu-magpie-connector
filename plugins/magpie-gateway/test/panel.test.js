@@ -453,6 +453,16 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
   assert.doesNotMatch(page, /stateMark|quotaTable|tableRows|t\("state_|t\("table"|t\("bars"/, "the quota page has only bars, without state words or a view toggle");
   assert.match(html, /--ok: #2a9d5c; --warn: #d4a106; --high: #e26a12; --bad: #dc3f3a;/);
   assert.match(html, /:root\[data-theme="dark"\] \{ --ok: #3fbf86; --warn: #d9b463; --high: #f5904c; --bad: #e5605a; \}/);
+  assert.equal(logic.includes("筛选"), false, "the panel says 查找, not 筛选");
+  assert.equal(logic.includes("Filter"), false, "and Search, not Filter, in English");
+  const zhModel = model.createModel("zh-CN");
+  const enModel = model.createModel("en");
+  for (const module of model.MODULES) {
+    assert.match(zhModel.t("search_" + module), /查找/);
+    assert.match(enModel.t("search_" + module), /^Search /);
+  }
+  assert.equal(zhModel.t("search"), "查找");
+  assert.match(zhModel.t("noMatchHint"), /清除查找/);
 });
 
 test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page incrementally", () => {
@@ -554,7 +564,7 @@ test("P-018 a hidden page sends no debounced search and applies theme, locale, s
   assert.equal(page.routes()[0].query, "alpha");
   const liveInput = page.doc.getElementById("search");
   assert.equal(liveInput.value, "alpha");
-  assert.match(liveInput.getAttribute("placeholder"), /Find by name/, "the rebuilt toolbar uses the new locale");
+  assert.match(liveInput.getAttribute("placeholder"), /Search by name/, "the rebuilt toolbar uses the new locale");
   assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true", "the resumed search shows as busy");
   assert.ok(page.doc.stats.mutations > 0);
   page.sendPanel(panelMessage("skill", "alpha", { sources: [{ name: "alpha-src", count: 1 }] }));

@@ -139,6 +139,7 @@ try {
         images: document.querySelectorAll("img").length,
         svgs: document.querySelectorAll("svg").length,
         cards: document.querySelectorAll("#main .card").length,
+        placeholder: (document.getElementById("search") || {}).placeholder || "",
         text: document.body.innerText
       };
     })()`);
@@ -148,6 +149,8 @@ try {
     for (const needle of shot.must) {
       if (!info.text.includes(needle)) throw new Error(`${shot.file}: rendered text is missing ${JSON.stringify(needle)}`);
     }
+    if (!info.placeholder.includes("查找")) throw new Error(`${shot.file}: search box placeholder does not say 查找 (${JSON.stringify(info.placeholder)})`);
+    if (info.text.includes("筛选")) throw new Error(`${shot.file}: rendered text still says 筛选`);
     for (const [label, pattern] of FORBIDDEN) {
       const match = info.text.match(pattern);
       if (match) throw new Error(`${shot.file}: rendered text contains a forbidden ${label}: ${match[0]}`);
