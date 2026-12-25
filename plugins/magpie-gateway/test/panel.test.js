@@ -430,7 +430,7 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
   for (const name of ["panel.html", "panel.js", "panel-model.js"]) assert.ok(fs.existsSync(path.join(UI, name)), `${name} is in the package`);
   const declared = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]));
   const used = [...new Set([...page.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]))];
-  assert.deepEqual(used.filter((id) => !declared.has(id)).sort(), ["auto", "only-bad", "search", "search-clear", "stack"], "every element the page looks up is in the page or is drawn by the page itself");
+  assert.deepEqual(used.filter((id) => !declared.has(id)).sort(), ["auto", "only-bad", "search", "search-clear"], "every element the page looks up is in the page or is drawn by the page itself");
   for (const [name, text] of [["panel.js", page], ["panel-model.js", logic]]) {
     assert.doesNotMatch(text, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|fetch|XMLHttpRequest|WebSocket|EventSource|importScripts)\b/, `${name} neither reaches the network nor writes markup`);
     const addresses = [...text.matchAll(/https?:\/\/[^\s"'`)]+/g)].map((match) => match[0]);
@@ -438,6 +438,11 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
     assert.doesNotMatch(text, /<\/script/i, `${name} cannot close its own script tag when Kettu inlines it`);
   }
   assert.doesNotMatch(html, /<(?:link|img|iframe|object|embed|video|audio)\b/i, "the page loads nothing but its own two scripts");
+  assert.doesNotMatch(html, /<canvas\b|backdrop-filter|\bfilter:\s*blur/i, "charts are plain DOM/SVG and nothing pays for a blur layer");
+  assert.doesNotMatch(html, /\sstyle="/, "static markup carries no inline style attributes");
+  for (const [name, text] of [["panel.html", html], ["panel.js", page], ["panel-model.js", logic]]) assert.doesNotMatch(text, /\son[a-z]+\s*=\s*["']/i, `${name} carries no inline event handler`);
+  assert.doesNotMatch(html, /\b(?:width|height|background|background-color|color|all|left|top)\s+[.\d]+m?s\b[^;}]*\btransition/i, "transitions stay on transform and opacity");
+  assert.doesNotMatch(html, /transition:\s*(?:width|height|background|color|all|box-shadow)\b/, "no layout or paint transitions");
   assert.match(html, /id="tabs"/, "the header carries the module tabs");
   assert.match(html, /id="pin-select"/, "the quota module carries the provider selector for the composer status bar");
   assert.match(html, /id="preview"/, "and the preview of the same compact status bar");
@@ -448,6 +453,42 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
   assert.match(html, /--ok: #2a9d5c; --warn: #d4a106; --high: #e26a12; --bad: #dc3f3a;/);
   assert.match(html, /:root\[data-theme="dark"\] \{ --ok: #3fbf86; --warn: #d9b463; --high: #f5904c; --bad: #e5605a; \}/);
 });
+
+test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page incrementally", () => {
+  const html = fs.readFileSync(path.join(UI, "panel.html"), "utf8");
+  const page = fs.readFileSync(path.join(UI, "panel.js"), "utf8");
+  // Layered dark canvas -> surface -> raised -> hover with hairline borders, clean light layers, blue accent.
+  for (const token of ["--canvas: #0e0f12", "--surface: #15171a", "--raised: #1b1e22", "--hover: #22262b", "--line: #252a30", "--accent: #4c8dff", "--accent: #3b82f6", "--surface: #ffffff", "--canvas: #f2f4f7"]) {
+    assert.ok(html.includes(token), `panel.html defines ${token}`);
+  }
+  assert.match(html, /\.tile__value \{[^}]*font-size: 27px;[^}]*font-variant-numeric: tabular-nums;/);
+  assert.match(html, /--r-lg: 14px; --r-md: 10px; --r-sm: 7px;/);
+  assert.match(html, /\.spark__|\.tile__spark\b/, "KPI tiles carry mini charts");
+  assert.match(html, /\.donut__seg\b/, "the usage module draws its distribution as SVG");
+  // Incremental DOM patching: keyed children are reused, containers are never cleared, rows are delegated.
+  assert.match(page, /function patchChildren\(parent, nextChildren\)/);
+  assert.match(page, /function patchNode\(node, nv\)/);
+  assert.match(page, /function createNode\(vn\)/);
+  assert.match(page, /parent\.__kids = nextChildren/);
+  assert.doesNotMatch(page, /(?:main|mainEl|tileBox|tiles|crumbs|preview)\s*\.\s*(?:textContent|innerHTML)\s*=/, "no container is emptied to redraw the page");
+  assert.doesNotMatch(page, /\.textContent\s*=\s*""\s*;\s*\n\s*(?:tileBox|main)/, "the list is never cleared before rendering");
+  assert.match(page, /main\.addEventListener\("click"/, "row clicks go through one delegated listener");
+  assert.match(page, /actions\.get\(/, "rows are dispatched from the actions map rather than per-row closures");
+  assert.doesNotMatch(page, /\.onclick\s*=/, "views carry no inline handler props");
+  // Search: the input node is kept while typing, IME composition does not filter, local modules patch only the list.
+  assert.match(page, /addEventListener\("compositionstart"/);
+  assert.match(page, /addEventListener\("compositionend"/);
+  assert.match(page, /isComposing/);
+  assert.match(page, /window\.setTimeout\(\(\) => go\(\{ module: state\.module \}\), 300\)/);
+  assert.match(page, /else renderMain\(\);/);
+  // Polling stops while hidden, deferred messages render when visible again, countdowns skip hidden pages.
+  assert.ok((page.match(/doc\.visibilityState/g) || []).length >= 4, "auto refresh, tick, deferred receive and visibilitychange all check visibility");
+  assert.match(page, /addEventListener\("visibilitychange"/);
+  assert.match(page, /if \(doc\.visibilityState === "hidden"\) \{ deferred = true; return; \}/);
+  assert.match(html, /\.model-list\b|content-visibility: auto/, "long catalogues switch to a dense, paint-light list");
+  assert.match(html, /@keyframes spin \{ to \{ transform: rotate\(360deg\); \} \}/, "the only keyframe animation is a transform spin");
+});
+
 
 test("P-015 the Kettu binding answers the panel's messages and keeps its switches", async () => {
   const listeners = new Map();

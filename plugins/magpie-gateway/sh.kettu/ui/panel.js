@@ -1,6 +1,11 @@
 // Magpie — draws the plugin's own panel (sh.kettu/ui/panel.html) in Kettu's closed
 // frame. It has no network and no Kettu calls, only `window.kettu`; every name it prints goes in
-// through `textContent`, never as markup. The logic lives in panel-model.js.
+// through text nodes, never as markup. The logic lives in panel-model.js.
+//
+// Rendering is incremental: every view is a plain vnode tree patched onto the existing DOM
+// (keyed children are reused, attributes and text only written when they differ), the toolbar
+// and search box are built once per module, rows open through delegated events, and timers do
+// no work while the page is hidden. Nothing rebuilds the page or clears a container.
 (() => {
   "use strict";
 
@@ -27,19 +32,23 @@
   // A page inside Kettu has asked for its data and is waiting; one opened elsewhere never gets any.
   let busy = host !== null;
   let dirty = false;
+  let deferred = false;
   let chromeKey = "";
-  let cards = 0;
+  let previewKey = "";
   let searchTimer = 0;
-  /** @type {{ el: HTMLElement, meta: HTMLElement|null, bar: Record<string, any>, card: number }[]} */ let live = [];
-  /** @type {Map<string, HTMLElement>} */ let byKey = new Map();
-  /** @type {HTMLElement|null} */ let tipRow = null;
+  let composing = false;
   let injectBusy = false;
+  /** @type {HTMLElement|null} */ let tipRow = null;
+  /** @type {{ el: HTMLElement, meta: HTMLElement|null, bar: Record<string, any>, card: number }[]} */ let live = [];
+  /** @type {Map<string, { bar: Record<string, any>, card: number }>} */ let meterInfo = new Map();
+  /** @type {Map<string, () => void>} */ let actions = new Map();
+  let cards = 0;
   /** @param {string} key @param {Record<string, unknown>} [vars] */
   const t = (key, vars) => model.t(key, vars);
   const moduleOf = (id) => (MODULES.includes(id) ? id : "quotas");
 
   /** @param {string} tag @param {Record<string, any>|null} [attrs] @param {...(Node|string|null|false|undefined)} kids */
-  function h(tag, attrs, ...kids) {
+  function dom(tag, attrs, ...kids) {
     const el = doc.createElement(tag);
     for (const [key, value] of Object.entries(attrs || {})) {
       if (value === null || value === undefined || value === false) continue;
@@ -51,23 +60,7 @@
     for (const kid of kids) if (kid !== null && kid !== undefined && kid !== false) el.appendChild(typeof kid === "string" ? doc.createTextNode(kid) : kid);
     return el;
   }
-  /** @param {(string|{d: string, f?: string, r?: string})[]} paths @param {string} [cls] @param {string} [viewBox] */
-  function icon(paths, cls, viewBox) {
-    const svg = doc.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", viewBox || "0 0 16 16");
-    if (cls) svg.setAttribute("class", cls);
-    svg.setAttribute("aria-hidden", "true");
-    for (const part of paths) {
-      const path = doc.createElementNS(SVG, "path");
-      path.setAttribute("d", typeof part === "string" ? part : part.d);
-      if (typeof part !== "string") {
-        if (part.f) path.setAttribute("fill", part.f);
-        if (part.r) path.setAttribute("fill-rule", part.r);
-      }
-      svg.appendChild(path);
-    }
-    return svg;
-  }
+
   const STATUS_ICONS = {
     chart: ["M3 13V8", "M8 13V3", "M13 13V6"],
     alert: ["M8 3.8v4.6", "M8 11.4v.2"]
@@ -115,411 +108,769 @@
   }
   /** A generic provider glyph for providers without a brand mark in the panel. */
   const PROVIDER_FALLBACK = { v: "0 0 24 24", p: [{ d: "M12 2l9 5v10l-9 5-9-5V7l9-5zm0 2.3L5.2 8.1 12 11.9l6.8-3.8L12 4.3zM5 9.6v6.2l6 3.3v-6.2L5 9.6zm14 0l-6 3.3v6.2l6-3.3V9.6z", r: "evenodd" }] };
-  /** A provider's SVG mark, or the generic provider glyph when the panel has no brand mark for it.
-   * @param {string} provider @param {string} [cls] */
-  function providerMark(provider, cls) {
+  const EMPTY = {};
+  const SVG_TAGS = { svg: 1, path: 1, circle: 1, rect: 1, g: 1, line: 1 };
+  const PROP_KEYS = { value: 1, checked: 1, disabled: 1, hidden: 1, selected: 1 };
+  const ICONS = {
+    search: ["M7 11.6a4.6 4.6 0 1 0 0-9.2 4.6 4.6 0 0 0 0 9.2z", "M10.4 10.4l3.2 3.2"],
+    x: ["M4 4l8 8M12 4l-8 8"],
+    back: ["M9.5 3.5L5 8l4.5 4.5"],
+    chevron: ["M6 3.5L10.5 8 6 12.5"],
+    chevronDown: ["M4 6l4 4 4-4"],
+    refresh: ["M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"],
+    activity: ["M1.8 8.5h3l2-5 2.6 9 1.8-4h3"],
+    layers: ["M8 2.2l5.8 3.1L8 8.4 2.2 5.3 8 2.2z", "M2.2 8l5.8 3.1L13.8 8", "M2.2 10.7l5.8 3.1 5.8-3.1"],
+    users: ["M6 7.5a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z", "M1.9 13.4c.3-2.1 2-3.4 4.1-3.4s3.8 1.3 4.1 3.4", "M10.4 3.4a2.1 2.1 0 0 1 0 4", "M11.5 9.9c1.4.4 2.4 1.6 2.6 3.5"],
+    gauge: ["M2.6 11.6a5.4 5.4 0 1 1 10.8 0", "M8 11.6l2.4-3.4", "M8 11.6h.01"],
+    alert: ["M8 2.2l6 10.6H2L8 2.2z", "M8 6.4v3.2", "M8 11.4v.2"],
+    xcircle: ["M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12z", "M6 6l4 4M10 6l-4 4"],
+    dollar: ["M8 1.8v12.4", "M11 5.2c-.5-1-1.6-1.6-3-1.6-1.8 0-3 .9-3 2.2 0 3 6 1.4 6 4.4 0 1.3-1.2 2.2-3 2.2-1.5 0-2.7-.6-3.2-1.7"],
+    spark: ["M8 1.8l1.7 4.5 4.5 1.7-4.5 1.7L8 14.2l-1.7-4.5L1.8 8l4.5-1.7L8 1.8z"],
+    database: ["M8 3.2c3 0 5 .7 5 1.6S11 6.4 8 6.4 3 5.7 3 4.8s2-1.6 5-1.6z", "M3 4.8v3.2c0 .9 2 1.6 5 1.6s5-.7 5-1.6V4.8", "M3 8v3.2c0 .9 2 1.6 5 1.6s5-.7 5-1.6V8"],
+    bolt: ["M8.8 1.8L3.6 9h3.8l-.8 5.2L12 6.6H8.2l.6-4.8z"],
+    cpu: ["M4.2 4.2h7.6v7.6H4.2z", "M6.4 2v2.2M9.6 2v2.2M6.4 11.8V14M9.6 11.8V14M2 6.4h2.2M2 9.6h2.2M11.8 6.4H14M11.8 9.6H14"],
+    folder: ["M1.8 4.2c0-.6.5-1 1-1h3.1l1.4 1.6h5.6c.6 0 1 .4 1 1v5.8c0 .6-.4 1-1 1H2.8c-.5 0-1-.4-1-1V4.2z"],
+    file: ["M4 1.8h4.8l3.2 3.2v9.2H4V1.8z", "M8.8 1.8v3.2H12"],
+    plug: ["M6 2v3.2M10 2v3.2", "M4 5.2h8v2.2a4 4 0 0 1-8 0V5.2z", "M8 11.4V14"],
+    book: ["M2.2 3.2c1.9-.6 3.8-.4 5.8.8 2-1.2 3.9-1.4 5.8-.8v9c-1.9-.6-3.8-.4-5.8.8-2-1.2-3.9-1.4-5.8-.8v-9z", "M8 4v9"],
+    bookmark: ["M4 2h8v12l-4-2.6L4 14V2z"],
+    wallet: ["M2.2 4.2c0-.6.5-1 1-1h8.6c.6 0 1 .4 1 1v1.6H3.2v7.2c0 .6.5 1 1 1h9.6V14H3.2c-.6 0-1-.4-1-1V4.2z", "M10.6 7.6h4v3.4h-4a1.7 1.7 0 0 1 0-3.4z"],
+    tool: ["M9.8 2.4a3.4 3.4 0 0 0-3.3 4.4L2.4 10.9a1.4 1.4 0 0 0 2 2l4.1-4.1a3.4 3.4 0 0 0 4.4-3.3L11 6.6 9.4 5l1.1-1.1a3.4 3.4 0 0 0-.7-1.5z"],
+    inbox: ["M2 9.2l1.6-5.4c.1-.5.6-.8 1.1-.8h6.6c.5 0 1 .3 1.1.8L14 9.2v3c0 .6-.5 1-1 1H3c-.5 0-1-.4-1-1v-3z", "M2 9.2h3.6l.8 1.5h3.2l.8-1.5H14"],
+    monitor: ["M2.2 3h11.6v8H2.2z", "M5.5 13.8h5M8 11v2.8"]
+  };
+
+  /** Virtual node for the incremental DOM patcher: no markup strings, no inline handlers. */
+  function v(tag, attrs, ...kids) {
+    const a = {};
+    const p = {};
+    const st = {};
+    let key = null;
+    let styled = false;
+    if (attrs) {
+      for (const k in attrs) {
+        const val = attrs[k];
+        if (val === undefined || val === null) continue;
+        if (k === "key") key = String(val);
+        else if (k === "style") {
+          if (typeof val === "object") for (const sk in val) if (val[sk] !== undefined && val[sk] !== null) { st[sk] = String(val[sk]); styled = true; }
+        } else if (PROP_KEYS[k]) p[k] = val;
+        else if (val !== false) a[k] = val;
+      }
+    }
+    return { tag, key, a, p: Object.keys(p).length ? p : null, st: styled ? st : null, children: normKids(kids) };
+  }
+
+  /** @param {(string|{d: string, f?: string, r?: string})[]} paths @param {string} [cls] @param {string} [viewBox] */
+  function iconDom(paths, cls, viewBox) {
+    const svg = doc.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", viewBox || "0 0 16 16");
+    if (cls) svg.setAttribute("class", cls);
+    svg.setAttribute("aria-hidden", "true");
+    for (const part of paths) {
+      const path = doc.createElementNS(SVG, "path");
+      path.setAttribute("d", typeof part === "string" ? part : part.d);
+      if (typeof part !== "string") {
+        if (part.f) path.setAttribute("fill", part.f);
+        if (part.r) path.setAttribute("fill-rule", part.r);
+      }
+      svg.appendChild(path);
+    }
+    return svg;
+  }
+  /** Icon vnodes are immutable and reused, so a list row only compares references. */
+  const iconCache = new WeakMap();
+  /** @param {(string|{d: string, f?: string, r?: string})[]} paths @param {string} [cls] @param {string} [viewBox] */
+  function iconV(paths, cls, viewBox) {
+    let byClass = iconCache.get(paths);
+    if (!byClass) { byClass = new Map(); iconCache.set(paths, byClass); }
+    const k = (cls || "ico") + "|" + (viewBox || "");
+    let node = byClass.get(k);
+    if (!node) {
+      const kids = paths.map((part) => typeof part === "string"
+        ? v("path", { d: part })
+        : v("path", { d: part.d, fill: part.f, "fill-rule": part.r }));
+      node = v("svg", { viewBox: viewBox || "0 0 16 16", class: cls || "ico", "aria-hidden": "true" }, kids);
+      byClass.set(k, node);
+    }
+    return node;
+  }
+
+  function normKids(kids) {
+    const out = [];
+    const add = (c) => {
+      if (c === null || c === undefined || c === false || c === true) return;
+      if (Array.isArray(c)) { for (let i = 0; i < c.length; i++) add(c[i]); return; }
+      if (typeof c === "string") { if (c !== "") out.push(c); return; }
+      if (typeof c === "number") { out.push(String(c)); return; }
+      out.push(c);
+    };
+    for (let i = 0; i < kids.length; i++) add(kids[i]);
+    return out;
+  }
+  function compatible(ov, nv) {
+    if (typeof ov === "string") return typeof nv === "string";
+    if (typeof nv === "string" || !ov || !nv) return false;
+    return ov.tag === nv.tag;
+  }
+  function childKey(child, index) {
+    if (typeof child === "string") return "t" + index;
+    return child.key !== null && child.key !== undefined ? "k" + child.key : "e" + index + ":" + child.tag;
+  }
+  function applyAttrs(el, ov, nv) {
+    const oldA = ov ? ov.a : EMPTY;
+    const newA = nv.a;
+    for (const k in newA) {
+      const val = newA[k];
+      if (oldA[k] === val) continue;
+      if (k === "class") { el.setAttribute("class", String(val)); continue; }
+      if (val === true) { if (!el.hasAttribute(k)) el.setAttribute(k, ""); continue; }
+      const str = String(val);
+      if (el.getAttribute(k) !== str) el.setAttribute(k, str);
+    }
+    for (const k in oldA) {
+      if (k in newA) continue;
+      if (k === "class") { if (el.hasAttribute("class")) el.removeAttribute("class"); }
+      else if (el.hasAttribute(k)) el.removeAttribute(k);
+    }
+    const oldSt = ov ? ov.st : null;
+    const newSt = nv.st;
+    if (newSt) for (const k in newSt) {
+      if (oldSt && oldSt[k] === newSt[k]) continue;
+      el.style[k] = newSt[k];
+    }
+    if (oldSt) for (const k in oldSt) if (!newSt || !(k in newSt)) el.style[k] = "";
+  }
+  function setProp(el, k, val) {
+    if (k === "value") {
+      const s = val === undefined || val === null ? "" : String(val);
+      if (el.value !== s) el.value = s;
+    } else if (k === "checked" || k === "disabled" || k === "hidden" || k === "selected") {
+      const b = !!val;
+      if (el[k] !== b) el[k] = b;
+    }
+  }
+  function applyProps(el, ov, nv) {
+    const oldP = ov ? ov.p : null;
+    const newP = nv.p;
+    if (newP) for (const k in newP) {
+      const val = newP[k];
+      if (k !== "value" && oldP && oldP[k] === val) continue;
+      setProp(el, k, val);
+    }
+    if (oldP) for (const k in oldP) if (k !== "value" && (!newP || !(k in newP))) setProp(el, k, false);
+  }
+  function createNode(vn) {
+    if (typeof vn === "string") { const tn = doc.createTextNode(vn); tn.__v = vn; return tn; }
+    const el = SVG_TAGS[vn.tag] ? doc.createElementNS(SVG, vn.tag) : doc.createElement(vn.tag);
+    applyAttrs(el, null, vn);
+    const kids = vn.children;
+    if (kids.length) {
+      if (kids.length > 8) {
+        const frag = doc.createDocumentFragment();
+        for (let i = 0; i < kids.length; i++) frag.appendChild(createNode(kids[i]));
+        el.appendChild(frag);
+      } else for (let i = 0; i < kids.length; i++) el.appendChild(createNode(kids[i]));
+    }
+    applyProps(el, null, vn);
+    el.__v = vn;
+    el.__kids = kids;
+    return el;
+  }
+  function patchNode(node, nv) {
+    if (typeof nv === "string") {
+      if (node.nodeType === 3) {
+        if (node.__v !== nv) { node.nodeValue = nv; node.__v = nv; }
+        return node;
+      }
+      return createNode(nv);
+    }
+    if (node.nodeType !== 1 || !node.__v || node.__v.tag !== nv.tag) return createNode(nv);
+    const ov = node.__v;
+    applyAttrs(node, ov, nv);
+    patchChildren(node, nv.children);
+    applyProps(node, ov, nv);
+    node.__v = nv;
+    return node;
+  }
+  function patchChildren(parent, nextChildren) {
+    const oldKids = parent.__kids || [];
+    const n = nextChildren.length;
+    if (oldKids.length === n) {
+      let same = true;
+      for (let i = 0; i < n; i++) {
+        const a = oldKids[i], b = nextChildren[i];
+        if (childKey(a, i) !== childKey(b, i) || !compatible(a, b)) { same = false; break; }
+      }
+      if (same) {
+        const nodes = parent.childNodes;
+        for (let i = 0; i < n; i++) {
+          const node = nodes[i];
+          const out = patchNode(node, nextChildren[i]);
+          if (out !== node) parent.replaceChild(out, node);
+        }
+        parent.__kids = nextChildren;
+        return;
+      }
+    }
+    const cur = Array.from(parent.childNodes);
+    const used = new Array(oldKids.length).fill(false);
+    const byKey = new Map();
+    for (let i = 0; i < oldKids.length; i++) {
+      const k = childKey(oldKids[i], i);
+      if (!byKey.has(k)) byKey.set(k, i);
+    }
+    const result = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const nv = nextChildren[i];
+      const k = childKey(nv, i);
+      let oi = byKey.get(k);
+      if (oi !== undefined && (used[oi] || !compatible(oldKids[oi], nv) || !cur[oi])) oi = undefined;
+      if (oi !== undefined) {
+        used[oi] = true;
+        result[i] = patchNode(cur[oi], nv);
+      } else result[i] = createNode(nv);
+    }
+    for (let i = 0; i < oldKids.length; i++) {
+      if (used[i]) continue;
+      const node = cur[i];
+      if (node && node.parentNode === parent) parent.removeChild(node);
+    }
+    for (let i = 0; i < n; i++) {
+      const node = result[i];
+      const at = parent.childNodes[i] || null;
+      if (node !== at) parent.insertBefore(node, at);
+    }
+    parent.__kids = nextChildren;
+  }
+  /** @param {HTMLElement} parent @param {any[]} kids */
+  function patchChildrenInto(parent, kids) { patchChildren(parent, normKids(kids)); }
+  function setAttr(el, k, val) { if (el.getAttribute(k) !== val) el.setAttribute(k, val); }
+  function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+  const clampPct = (value) => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+
+  /** @param {string} provider @param {string} [cls] */
+  function markV(provider, cls) {
     const key = providerMarkKey(provider);
     const mark = key ? PROVIDER_MARKS[key] : PROVIDER_FALLBACK;
-    return icon(mark.p, cls || "provider-mark", mark.v);
+    return iconV(mark.p, "provider-mark" + (cls ? " " + cls : ""), mark.v);
   }
-  /** A chip with a provider's mark before its name. @param {string} provider @param {string} [tone] */
-  function providerChip(provider, tone) {
-    return h("span", { class: "chip chip--provider", "data-tone": tone || "plain" }, providerMark(provider, "chip__icon"), h("span", { text: String(provider) }));
+  /** @param {string} provider @param {string} [tone] */
+  function providerChipV(provider, tone) {
+    return v("span", { class: "chip chip--provider", "data-tone": tone || "plain" }, markV(provider, "chip__icon"), v("span", null, String(provider)));
   }
   /** @param {string} tone @param {string} text */
-  const chip = (tone, text) => h("span", { class: "chip", "data-tone": tone }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { text }));
-  /** @param {string} label @param {string|number} value @param {string} [note] */
-  const tile = (label, value, note) => h("div", { class: "tile" }, h("div", { class: "tile__label", text: label }), h("div", { class: "tile__value", text: String(value) }), note ? h("div", { class: "tile__note", text: note }) : null);
+  function chipV(tone, text) {
+    return v("span", { class: "chip", "data-tone": tone }, v("span", { class: "dot", "aria-hidden": "true" }), v("span", null, String(text)));
+  }
 
-  /** One meter row: the name, its bar, the figure, the state and the quiet detail line.
-   * @param {Record<string, any>} bar @param {string} key @param {number} card */
-  function meter(bar, key, card) {
+  /** One KPI tile: label, big tabular number, quiet note and a mini chart or meter. */
+  function tileV(item) {
+    const kids = [];
+    const head = [];
+    if (item.icon) head.push(iconV(item.icon, "ico tile__icon"));
+    head.push(v("span", { class: "tile__label" }, item.label));
+    kids.push(v("div", { class: "tile__head" }, head));
+    kids.push(v("div", { class: "tile__value" }, String(item.value)));
+    if (item.note) kids.push(v("div", { class: "tile__note" }, item.note));
+    const spark = item.bars && item.bars.length ? sparkV(item.bars) : null;
+    if (spark) kids.push(spark);
+    if (typeof item.meter === "number") {
+      kids.push(v("div", { class: "tile__meter", "data-tone": item.meterTone || null, "aria-hidden": "true" },
+        v("div", { class: "tile__fill", style: { width: clampPct(item.meter) + "%" } })));
+    }
+    return v("div", { class: "tile", key: item.key || item.label, "data-tone": item.tone || null }, kids);
+  }
+  function sparkV(values) {
+    let max = 0;
+    for (let i = 0; i < values.length; i++) if (values[i] > max) max = values[i];
+    if (!(max > 0)) return null;
+    let peak = 0;
+    for (let i = 1; i < values.length; i++) if (values[i] > values[peak]) peak = i;
+    const bars = values.map((val, i) => v("span", {
+      class: "tile__bar" + (i === peak ? " tile__bar--on" : ""),
+      style: { height: Math.max(10, Math.round((Math.max(0, val) / max) * 100)) + "%" }
+    }));
+    return v("div", { class: "tile__spark", "aria-hidden": "true" }, bars);
+  }
+
+  /** @param {string} title @param {string} text @param {{ icon?: string[], kind?: string, action?: HTMLElement|null }} [opts] */
+  function stateV(title, text, opts) {
+    const o = opts || {};
+    const kids = [
+      v("span", { class: "state__icon" + (o.kind === "error" ? " state__icon--bad" : "") + (o.kind === "loading" ? " state__icon--spin" : "") },
+        iconV(o.icon || ICONS.inbox, "ico")),
+      v("div", { class: "state__title" }, title)
+    ];
+    if (text) kids.push(v("div", { class: "state__text" }, text));
+    if (o.action) kids.push(o.action);
+    return v("div", { class: "state", role: "status", key: "state" }, kids);
+  }
+  const noMatch = () => stateV(t("noMatch"), t("noMatchHint"));
+  /** @param {string} title @param {string} text @param {HTMLElement|null} [action] */
+  function emptyState(title, text, action) { return stateV(title, text, { action }); }
+
+  /** One quota reading: feature bar, side-by-side window tile or compact account row. */
+  function meterVNode(bar, key, card, variant, first) {
+    meterInfo.set(key, { bar, card });
     const used = M.num(bar.used), remaining = M.num(bar.remaining);
     const tone = M.toneOf(used);
     const shown = state.mode === "used" ? used : remaining;
-    const row = h("div", { class: "meter", "data-tone": tone, "data-key": key, tabindex: "-1", role: "meter", "aria-label": model.barTitle(bar), "aria-valuemin": "0", "aria-valuemax": "100" });
+    const title = model.barTitle(bar);
+    const attrs = { class: "meter meter--" + variant, "data-tone": tone, "data-key": key, role: "meter", tabindex: first ? "0" : "-1", "aria-label": title, "aria-valuemin": "0", "aria-valuemax": "100" };
     if (shown !== null) {
-      row.setAttribute("aria-valuenow", String(Math.round(shown * 10) / 10));
-      row.setAttribute("aria-valuetext", t(state.mode === "used" ? "used" : "remaining") + " " + M.percent(shown));
+      attrs["aria-valuenow"] = String(Math.round(shown * 10) / 10);
+      attrs["aria-valuetext"] = t(state.mode === "used" ? "used" : "remaining") + " " + M.percent(shown);
     }
-    const fill = h("div", { class: "meter__fill" });
-    fill.style.width = (shown === null ? 0 : Math.max(0, Math.min(100, shown))) + "%";
-    row.appendChild(h("span", { class: "meter__name", text: model.barTitle(bar), title: model.barTitle(bar) }));
-    row.appendChild(h("div", { class: "meter__track", "aria-hidden": "true" }, fill));
-    row.appendChild(h("span", { class: "meter__value", text: shown === null ? "—" : M.percent(shown) }));
-    const text = model.barMeta(bar, state.mode);
-    const meta = text ? h("span", { class: "meter__meta", text }) : null;
-    if (meta) row.appendChild(meta);
-    live.push({ el: row, meta, bar, card });
-    byKey.set(key, row);
-    return row;
+    const valueText = shown === null ? "—" : M.percent(shown);
+    const metaText = model.barMeta(bar, state.mode);
+    const track = v("div", { class: "meter__track", "aria-hidden": "true" }, v("div", { class: "meter__fill", style: { width: clampPct(shown === null ? 0 : shown) + "%" } }));
+    const meta = metaText ? v("span", { class: "meter__meta" }, metaText) : null;
+    if (variant === "row") {
+      return v("div", attrs, v("span", { class: "meter__name", title }, title), track, v("span", { class: "meter__value" }, valueText), meta);
+    }
+    return v("div", attrs,
+      v("div", { class: "meter__top" }, v("span", { class: "meter__name", title }, title), v("span", { class: "meter__value" }, valueText)),
+      track, meta);
   }
-  /** A share bar with a label and a figure, for usage rows. @param {string} label @param {number} share */
-  function shareBar(label, share) {
-    const fill = h("div", { class: "meter__fill" });
-    fill.style.width = Math.max(0, Math.min(100, share)) + "%";
-    return h("div", { class: "meter", "data-tone": "ok" },
-      h("span", { class: "meter__name", text: label }),
-      h("div", { class: "meter__track", "aria-hidden": "true" }, fill),
-      h("span", { class: "meter__value", text: M.percent(share) }));
-  }
+
   /** @param {Record<string, any>} group @param {{ bars: Record<string, any>[], items: { item: Record<string, any>, bars: Record<string, any>[] }[], named: string, show: boolean }} seen @param {boolean} filterActive */
-  function quotaCard(group, seen, filterActive) {
+  function quotaCardVNode(group, seen, filterActive) {
     const card = cards++;
+    const gid = String(group.id || group.provider || group.name || "");
     const hasAccounts = seen.items.length > 0;
-    const opened = hasAccounts && (filterActive || state.opened.includes(group.id));
-    const el = h("section", { class: "card", "data-accounts": hasAccounts ? "true" : null, "data-open": hasAccounts ? (opened ? "true" : "false") : null, "aria-label": group.name });
-    const headChildren = [];
-    if (hasAccounts) headChildren.push(icon(["M4 6l4 4 4-4"], "card__chev"));
-    headChildren.push(providerMark(group.provider || group.id || group.name, "card__mark"));
-    headChildren.push(h("span", { class: "card__name", text: group.name }));
-    if (group.plan) headChildren.push(chip("plain", group.plan));
-    if (seen.named) headChildren.push(chip("plain", seen.named));
-    else if (group.accounts > 1) headChildren.push(chip("plain", t("accountCount", { n: group.accounts })));
-    if (group.errors) headChildren.push(chip("bad", t("accountErrors", { n: group.errors })));
-    if (group.cached) headChildren.push(chip("warn", t("cached")));
-    if (group.balance) headChildren.push(chip("ok", t("balance", { v: group.balance })));
+    const opened = hasAccounts && (filterActive || state.opened.includes(gid));
+    const headKids = [];
+    if (hasAccounts) headKids.push(iconV(ICONS.chevronDown, "ico card__chev"));
+    headKids.push(v("span", { class: "card__mark-wrap" }, markV(group.provider || gid || group.name, "card__mark")));
+    headKids.push(v("span", { class: "card__name" }, group.name));
+    if (group.plan) headKids.push(chipV("plain", group.plan));
+    if (seen.named) headKids.push(chipV("plain", seen.named));
+    else if (group.accounts > 1) headKids.push(chipV("plain", t("accountCount", { n: group.accounts })));
+    if (group.errors) headKids.push(chipV("bad", t("accountErrors", { n: group.errors })));
+    if (group.cached) headKids.push(chipV("warn", t("cached")));
     const head = hasAccounts
-      ? h("button", { class: "card__head", type: "button", "data-key": group.id + "/head", "aria-expanded": opened ? "true" : "false" }, ...headChildren)
-      : h("div", { class: "card__head" }, ...headChildren);
-    if (hasAccounts) {
-      byKey.set(group.id + "/head", head);
-      head.addEventListener("click", () => {
-        if (filterActive) return;
-        const next = !state.opened.includes(group.id);
-        state.opened = next ? state.opened.concat(group.id) : state.opened.filter((/** @type {string} */ id) => id !== group.id);
-        el.setAttribute("data-open", next ? "true" : "false");
-        head.setAttribute("aria-expanded", next ? "true" : "false");
-        save();
-      });
-    }
-    el.appendChild(head);
-    const body = h("div", { class: "card__body" });
+      ? v("button", { class: "card__head", type: "button", "data-key": gid + "/head", "data-group": gid, "aria-expanded": opened ? "true" : "false" }, headKids)
+      : v("div", { class: "card__head" }, headKids);
+    const bodyKids = [];
     let first = true;
-    /** @param {Record<string, any>} bar @param {string} key @param {HTMLElement} [into] */
-    const add = (bar, key, into = body) => {
-      const row = meter(bar, key, card);
-      // The meters of one card are one tab stop: the arrow keys walk them.
-      if (first) { row.setAttribute("tabindex", "0"); first = false; }
-      into.appendChild(row);
-    };
-    for (const [index, bar] of seen.bars.entries()) add(bar, group.id + "/s" + index);
-    if (group.kind === "incompatible") body.appendChild(h("div", { class: "card__note", text: t("incompatible") }));
-    else if (group.kind === "unknown" && !group.balance && !seen.bars.length) body.appendChild(h("div", { class: "card__note", text: t("unknown") }));
-    if (M.num(group.known) !== null && group.known < group.accounts && !group.errors) body.appendChild(h("div", { class: "card__note", text: t("counted", { known: group.known, total: group.accounts }) }));
+    const add = (bar, key, variant, into) => { into.push(meterVNode(bar, key, card, variant, first)); first = false; };
+    if (seen.bars.length > 1) {
+      const windows = [];
+      seen.bars.forEach((bar, index) => add(bar, gid + "/s" + index, "window", windows));
+      bodyKids.push(v("div", { class: "windows", key: "windows" }, windows));
+    } else if (seen.bars.length === 1) {
+      add(seen.bars[0], gid + "/s0", "feature", bodyKids);
+    }
+    if (group.balance) {
+      bodyKids.push(v("div", { class: "balance", key: "balance" },
+        v("span", { class: "balance__icon" }, iconV(ICONS.wallet, "ico")),
+        v("div", { class: "balance__body" }, v("span", { class: "balance__label" }, t("balanceLabel")), v("span", { class: "balance__value" }, String(group.balance)))));
+    }
+    if (group.kind === "incompatible") bodyKids.push(v("div", { class: "card__note", key: "note/incompatible" }, t("incompatible")));
+    else if (group.kind === "unknown" && !group.balance && !seen.bars.length) bodyKids.push(v("div", { class: "card__note", key: "note/unknown" }, t("unknown")));
+    if (M.num(group.known) !== null && group.known < group.accounts && !group.errors) bodyKids.push(v("div", { class: "card__note", key: "note/counted" }, t("counted", { known: group.known, total: group.accounts })));
     if (seen.items.length) {
-      const accounts = h("div", { class: "sub" });
-      for (const [index, entry] of seen.items.entries()) {
-        const block = h("div", { class: "sub__item" });
-        const name = h("div", { class: "sub__name" }, h("span", { text: entry.item.name, title: entry.item.name }));
-        if (entry.item.plan) name.appendChild(chip("plain", entry.item.plan));
-        if (entry.item.failed) name.appendChild(chip("bad", t("accountFailed")));
-        if (entry.item.cached) name.appendChild(chip("warn", t("cached")));
-        if (entry.item.balance) name.appendChild(chip("ok", t("balance", { v: entry.item.balance })));
-        block.appendChild(name);
-        // An account's bars stand under its own name, not among the provider's.
-        for (const [barIndex, bar] of entry.bars.entries()) add(bar, group.id + "/a" + index + "/" + barIndex, block);
-        accounts.appendChild(block);
-      }
-      body.appendChild(accounts);
+      const accounts = seen.items.map((entry, index) => {
+        const nameKids = [v("span", null, entry.item.name)];
+        if (entry.item.plan) nameKids.push(chipV("plain", entry.item.plan));
+        if (entry.item.failed) nameKids.push(chipV("bad", t("accountFailed")));
+        if (entry.item.cached) nameKids.push(chipV("warn", t("cached")));
+        if (entry.item.balance) nameKids.push(chipV("ok", t("balance", { v: entry.item.balance })));
+        const blockKids = [v("div", { class: "sub__name" }, nameKids)];
+        entry.bars.forEach((bar, barIndex) => { const row = meterVNode(bar, gid + "/a" + index + "/" + barIndex, card, "row", first); first = false; blockKids.push(row); });
+        return v("div", { class: "sub__item", key: "acc/" + index + "/" + entry.item.name }, blockKids);
+      });
+      bodyKids.push(v("div", { class: "sub", key: "sub" }, accounts));
     }
-    if (group.truncated) body.appendChild(h("div", { class: "card__note", text: t("truncated", { n: group.truncated }) }));
-    el.appendChild(body);
-    return el;
+    if (group.truncated) bodyKids.push(v("div", { class: "card__note", key: "note/truncated" }, t("truncated", { n: group.truncated })));
+    return v("section", { class: "card", key: "card/" + gid, "data-accounts": hasAccounts ? "true" : null, "data-open": hasAccounts ? (opened ? "true" : "false") : null, "aria-label": group.name },
+      head, v("div", { class: "card__body", key: "body" }, bodyKids));
   }
 
-  /** @param {string} title @param {string} text @param {HTMLElement|null} [action] */
-  function emptyState(title, text, action) {
-    return h("div", { class: "state", role: "status" }, h("div", { class: "state__title", text: title }), text ? h("div", { text }) : null, action || null);
-  }
-  const noMatch = () => emptyState(t("noMatch"), t("noMatchHint"));
-  /** A card of rows, each a button that opens something.
-   * @param {Record<string, any>[]} rows @param {(row: Record<string, any>, index: number) => HTMLElement[]} build @param {(row: Record<string, any>) => void} open */
-  function rowCard(rows, build, open) {
-    const card = h("section", { class: "card" });
-    rows.forEach((row, index) => {
-      const el = h("button", { class: "row", type: "button", "data-key": "row/" + index }, ...build(row, index));
-      el.addEventListener("click", () => open(row));
-      byKey.set("row/" + index, el);
-      card.appendChild(el);
-    });
-    return card;
-  }
-  /** @param {Record<string, any>[]} entries @param {string} title @param {(entry: Record<string, any>, index: number) => (HTMLElement|null)[]} badges @param {(entry: Record<string, any>) => void} open */
-  function memoryCard(entries, title, badges, open) {
-    const card = h("section", { class: "card", "aria-label": title });
-    entries.forEach((entry, index) => {
-      const rowBadges = h("div", { class: "row__badges" });
-      for (const item of badges(entry, index)) if (item) rowBadges.appendChild(item);
-      const el = h("button", { class: "row", type: "button", "data-key": "memory/" + entry.id },
-        h("div", { class: "row__title" }, h("span", { text: entry.title, title: entry.title }), h("span", { class: "card__end", text: M.clock(entry.updated) })),
-        rowBadges,
-        entry.text && entry.text !== entry.title ? h("div", { class: "row__meta", text: entry.text }) : null);
-      el.addEventListener("click", () => open(entry));
-      byKey.set("memory/" + entry.id, el);
-      card.appendChild(el);
-    });
-    return card;
-  }
-
-  /** One line of the composer status preview, mirroring the native statusbar item. @param {Record<string, any>} item */
-  function previewLine(item) {
-    const line = h("div", { class: "preview__line", "data-tone": String(item.tone || "neutral"), "data-tier": String(item.tier || "none") });
-    const glyph = item.provider
-      ? icon(MAGPIE_MARK.paths, "preview__icon preview__icon--mark", MAGPIE_MARK.viewBox)
-      : icon(STATUS_ICONS[item.icon] || STATUS_ICONS.chart, "preview__icon");
-    line.appendChild(glyph);
-    line.appendChild(h("span", { class: "preview__text", text: String(item.text || "") }));
-    if (item.value) line.appendChild(h("span", { class: "preview__value", text: String(item.value) }));
-    if (typeof item.progress === "number" && Number.isFinite(item.progress)) {
-      const fill = h("span", { class: "preview__fill" });
-      fill.style.width = Math.max(0, Math.min(100, item.progress)) + "%";
-      line.appendChild(h("span", { class: "preview__bar", "aria-hidden": "true" }, fill));
-    }
-    return line;
-  }
-  /** The compact lines under the composer, exactly as the statusbar items show them. */
-  function renderPreview() {
-    const box = $("preview");
-    box.textContent = "";
-    if (!status) {
-      box.removeAttribute("title");
-      box.appendChild(h("span", { class: "preview__empty", text: t("pinPreviewEmpty") }));
-      return;
-    }
-    const detail = [status.detail, status2 && status2 !== status ? status2.detail : ""].filter(Boolean).join(" · ");
-    if (detail) box.setAttribute("title", detail); else box.removeAttribute("title");
-    box.appendChild(previewLine(status));
-    if (status2 && status2.progress !== undefined) box.appendChild(previewLine(status2));
-  }
-
-  /** One injection control action; the script answers with a fresh models panel. @param {Record<string, any>} action */
-  function injectOp(action) {
-    if (injectBusy) return;
-    injectBusy = true;
-    hideTip();
-    render();
-    send({ type: "inject", ...action });
-  }
-  /** The model injection card: read the gateway's models, inject them as a Kettu provider, auto inject. */
-  function injectCard() {
-    const info = data && data.inject && typeof data.inject === "object" ? data.inject : { protocol: "anthropic", autoMinutes: 0, last: null, fetched: null };
-    const card = h("section", { class: "inject", "aria-label": t("injectTitle") });
-    card.appendChild(h("div", { class: "inject__head" }, h("span", { class: "inject__title", text: t("injectTitle") }), h("span", { class: "inject__intro", text: t("injectIntro") })));
-    const row = h("div", { class: "inject__row" });
-    const select = h("select", { class: "inject__select", "aria-label": t("protocolLabel"), title: t("protocolLabel"), disabled: injectBusy });
-    for (const protocol of ["anthropic", "chat", "responses", "gemini"]) select.appendChild(h("option", { value: protocol, text: protocol }));
-    select.value = info.protocol || "anthropic";
-    select.addEventListener("change", () => injectOp({ op: "protocol", protocol: select.value }));
-    row.appendChild(select);
-    row.appendChild(h("button", { class: "btn", type: "button", disabled: injectBusy, text: t("fetchModels"), onclick: () => injectOp({ op: "read" }) }));
-    row.appendChild(h("button", { class: "btn", type: "button", disabled: injectBusy, text: t("injectNow"), onclick: () => injectOp({ op: "inject" }) }));
-    card.appendChild(row);
-    const auto = h("div", { class: "inject__row" });
-    if (info.autoMinutes > 0) {
-      auto.appendChild(h("span", { class: "inject__status", "data-tone": "ok", text: t("autoOn", { m: info.autoMinutes }) }));
-      auto.appendChild(h("button", { class: "btn", type: "button", disabled: injectBusy, text: t("autoOff"), onclick: () => injectOp({ op: "auto", minutes: 0 }) }));
-    } else {
-      const num = /** @type {HTMLInputElement} */ (h("input", { class: "inject__num", type: "number", min: "1", max: "1440", step: "1", inputmode: "numeric", placeholder: t("autoPlaceholder"), "aria-label": t("autoInject") }));
-      const run = () => {
-        const value = Math.floor(Number(num.value));
-        if (!Number.isInteger(value) || value < 1 || value > 1440) { num.setCustomValidity(t("autoInvalid")); num.reportValidity(); if (num.focus) num.focus(); return; }
-        num.setCustomValidity("");
-        injectOp({ op: "auto", minutes: value });
-      };
-      num.addEventListener("keydown", (event) => { if (event.key === "Enter") run(); });
-      num.addEventListener("input", () => num.setCustomValidity(""));
-      auto.appendChild(h("span", { class: "inject__intro", text: t("autoInject") }));
-      auto.appendChild(num);
-      auto.appendChild(h("button", { class: "btn", type: "button", disabled: injectBusy, text: t("autoInject"), onclick: run }));
-    }
-    card.appendChild(auto);
-    if (info.last) {
-      const last = info.last;
-      const line = last.ok ? t("injected", { n: last.count, time: M.clock(last.at) }) : t("injectFailed", { error: last.error || "INJECT_FAILED" });
-      card.appendChild(h("div", { class: "inject__status", "data-tone": last.ok ? "ok" : "bad", role: "status", text: line }));
-    } else card.appendChild(h("div", { class: "inject__status", role: "status", text: t("notInjected") }));
-    if (info.fetched) {
-      const fetched = info.fetched;
-      card.appendChild(h("div", { class: "inject__status", "data-tone": fetched.ok ? "ok" : "bad", text: fetched.ok ? t("fetched", { n: fetched.count, time: M.clock(fetched.at) }) : t("fetchFailed", { error: fetched.error || "ERROR" }) }));
-    }
-    card.appendChild(h("div", { class: "inject__note", text: t("injectNote") }));
-    return card;
-  }
-
-  /** @returns {HTMLElement[]} */
   function quotaView() {
     const groups = (data && data.groups) || [];
     const opts = { query, onlyWarn: state.onlyWarn };
     const counts = model.tiles(groups);
-    /** @type {HTMLElement[]} */ const tiles = [tile(t("providers"), counts.providers), tile(t("accounts"), counts.accounts), tile(t("windows"), counts.windows), tile(t("tight"), counts.attention)];
-    if (counts.failed) tiles.push(tile(t("failed"), counts.failed));
-    if (!groups.length) return { tiles, body: [emptyState(t("emptyQuotas"), t("emptyQuotasText"))], pin: true };
-    const hidden = groups.reduce((/** @type {number} */ sum, /** @type {Record<string, any>} */ group) => sum + (Number(group.truncated) || 0), 0);
-    const note = hidden ? h("div", { class: "note", text: t("truncated", { n: hidden }) }) : null;
-    const shown = groups.map((/** @type {Record<string, any>} */ group) => ({ group, seen: model.visible(group, opts) })).filter((/** @type {any} */ entry) => entry.seen.show);
-    if (!shown.length) return { tiles, body: [noMatch()], pin: true };
+    const tiles = [
+      tileV({ key: "providers", label: t("providers"), value: counts.providers, icon: ICONS.layers }),
+      tileV({ key: "accounts", label: t("accounts"), value: counts.accounts, icon: ICONS.users }),
+      tileV({ key: "windows", label: t("windows"), value: counts.windows, icon: ICONS.gauge }),
+      tileV({ key: "tight", label: t("tight"), value: counts.attention, icon: ICONS.alert, tone: counts.attention ? "high" : null, meter: counts.windows ? counts.attention / counts.windows * 100 : null, meterTone: counts.attention ? "high" : "ok" })
+    ];
+    if (counts.failed) tiles.push(tileV({ key: "failed", label: t("failed"), value: counts.failed, icon: ICONS.xcircle, tone: "bad" }));
+    if (!groups.length) return { tiles, body: [emptyState(t("emptyQuotas"), t("emptyQuotasText"))] };
+    const hidden = groups.reduce((sum, group) => sum + (Number(group.truncated) || 0), 0);
+    const note = hidden ? v("div", { class: "note", key: "note" }, t("truncated", { n: hidden })) : null;
+    const shown = groups.map((group) => ({ group, seen: model.visible(group, opts) })).filter((entry) => entry.seen.show);
+    if (!shown.length) return { tiles, body: [noMatch()] };
     const filterActive = Boolean(query.trim()) || state.onlyWarn;
-    return { tiles, body: shown.map((/** @type {any} */ entry) => quotaCard(entry.group, entry.seen, filterActive)).concat(note ? [note] : []), pin: true };
+    return { tiles, body: [v("div", { class: "cards", key: "cards" }, shown.map((entry) => quotaCardVNode(entry.group, entry.seen, filterActive))), note] };
   }
-  /** @returns {HTMLElement[]} */
-  function usageView() {
-    const rows = model.usageRows(data || {}, state.currency, query);
-    const all = (data && data.models) || [];
-    const tiles = model.usageTiles(data || {}, state.currency).map((item) => tile(item.label, item.value, item.note));
-    if (!rows.length) return { tiles, body: [all.length ? noMatch() : emptyState(t("emptyUsage"), t("emptyUsageText"))] };
-    const card = h("section", { class: "card", "aria-label": t("byModel") });
-    rows.forEach((row, index) => {
-      const el = h("div", { class: "row", "data-key": "usage/" + index },
-        h("div", { class: "row__title" }, h("span", { text: row.name, title: row.name }), row.provider ? providerChip(row.provider, "plain") : null, row.credits > 0 ? chip("warn", t("credits") + " " + M.count(row.credits)) : chip("ok", row.cost)),
-        shareBar(t("callsShare"), row.callsShare),
-        h("div", { class: "row__meta", text: [M.count(row.calls) + " " + t("calls"), t("tokens") + " " + M.tokens(row.tokens) + " · " + M.percent(row.tokenShare), row.flow, row.cacheRate === null ? "" : t("cacheRate") + " " + row.cacheRate + "%"].filter(Boolean).join(" · ") }));
-      byKey.set("usage/" + index, el);
-      card.appendChild(el);
+
+  const USAGE_KPI = [
+    { key: "calls", icon: ICONS.activity, field: (/** @type {Record<string, any>} */ m) => M.num(m.calls) || 0 },
+    { key: "cost", icon: ICONS.dollar, field: (/** @type {Record<string, any>} */ m) => M.num(m.cost) || 0 },
+    { key: "credits", icon: ICONS.spark, field: (/** @type {Record<string, any>} */ m) => M.num(m.credits) || 0 },
+    { key: "tokens", icon: ICONS.database, field: (/** @type {Record<string, any>} */ m) => (M.num(m.input) || 0) + (M.num(m.output) || 0) + (M.num(m.cacheRead) || 0) + (M.num(m.cacheWrite) || 0) },
+    { key: "cacheRate", icon: ICONS.bolt }
+  ];
+  function usageTilesV() {
+    const base = model.usageTiles(data || {}, state.currency);
+    const all = data && Array.isArray(data.models) ? data.models : [];
+    const s = (data && data.summary) || {};
+    return base.map((item, index) => {
+      const meta = USAGE_KPI[index] || {};
+      const entry = { key: meta.key || String(index), label: item.label, value: item.value, note: item.note, icon: meta.icon, meter: undefined, meterTone: null, bars: undefined };
+      if (meta.key === "cacheRate") {
+        if (M.num(s.cacheRate) !== null) entry.meter = M.num(s.cacheRate);
+      } else if (all.length > 1 && meta.field) entry.bars = all.slice(0, 10).map(meta.field);
+      return tileV(entry);
     });
-    return { tiles, body: [card] };
   }
-  /** @returns {HTMLElement[]} */
+  function usageView() {
+    const all = (data && data.models) || [];
+    const rows = model.usageRows(data || {}, state.currency, query);
+    const tiles = usageTilesV();
+    if (!rows.length) return { tiles, body: [all.length ? noMatch() : emptyState(t("emptyUsage"), t("emptyUsageText"))] };
+    const shownCalls = rows.reduce((sum, row) => sum + (M.num(row.calls) || 0), 0);
+    const totalShare = rows.reduce((sum, row) => sum + (M.num(row.callsShare) || 0), 0);
+    const top = rows.slice(0, 5);
+    const rest = rows.slice(5);
+    const restShare = rest.reduce((sum, row) => sum + (M.num(row.callsShare) || 0), 0);
+    const segs = top.map((row, i) => ({ name: row.name, pct: totalShare > 0 ? row.callsShare / totalShare * 100 : 0, cat: String(i + 1) }));
+    if (restShare > 0) segs.push({ name: t("others", { n: rest.length }), pct: totalShare > 0 ? restShare / totalShare * 100 : 0, cat: "o" });
+    const circles = [v("circle", { class: "donut__track", cx: "70", cy: "70", r: "52", pathLength: "100" })];
+    let offset = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const len = Math.max(0, Math.min(100, seg.pct));
+      if (len <= 0) continue;
+      circles.push(v("circle", { class: "donut__seg", "data-cat": seg.cat, cx: "70", cy: "70", r: "52", pathLength: "100", "stroke-dasharray": len.toFixed(2) + " " + (100 - len).toFixed(2), "stroke-dashoffset": (-offset).toFixed(2), key: "seg/" + seg.cat }));
+      offset += len;
+    }
+    const donut = v("div", { class: "donut-wrap", key: "donut" },
+      v("svg", { class: "donut", viewBox: "0 0 140 140", "aria-hidden": "true" }, circles),
+      v("div", { class: "donut__center" }, v("span", { class: "donut__value" }, M.count(shownCalls)), v("span", { class: "donut__label" }, t("calls"))));
+    const legend = v("ul", { class: "legend", key: "legend" }, segs.map((seg) => v("li", { class: "legend__item", key: "lg/" + seg.cat },
+      v("span", { class: "legend__dot", "data-cat": seg.cat, "aria-hidden": "true" }),
+      v("span", { class: "legend__name", title: seg.name }, seg.name),
+      v("span", { class: "legend__value" }, M.percent(seg.pct)))));
+    const list = rows.map((row, index) => {
+      const meta = [M.count(row.calls) + " " + t("calls"), t("tokens") + " " + M.tokens(row.tokens) + " · " + M.percent(row.tokenShare), row.flow, row.cacheRate === null ? "" : t("cacheRate") + " " + row.cacheRate + "%"].filter(Boolean).join(" · ");
+      return v("div", { class: "usage-row", key: "usage/" + index + "/" + row.name, "data-key": "usage/" + index },
+        v("div", { class: "usage-row__top" },
+          v("div", { class: "usage-row__title" }, v("span", { class: "usage-row__name", title: row.name }, row.name), row.provider ? providerChipV(row.provider, "plain") : null),
+          v("div", { class: "usage-row__tags" }, row.credits > 0 ? chipV("warn", t("credits") + " " + M.count(row.credits)) : chipV("ok", row.cost))),
+        v("div", { class: "usage-row__share" },
+          v("span", { class: "usage-row__share-label" }, t("callsShare")),
+          v("div", { class: "usage-row__track", "aria-hidden": "true" }, v("div", { class: "usage-row__fill", "data-cat": String((index % 6) + 1), style: { width: clampPct(row.callsShare) + "%" } })),
+          v("span", { class: "usage-row__pct" }, M.percent(row.callsShare))),
+        v("div", { class: "usage-row__meta" }, meta));
+    });
+    return { tiles, body: [v("section", { class: "card", "aria-label": t("byModel"), key: "usage-card" },
+      v("div", { class: "card__head" }, v("span", { class: "card__mark-wrap" }, iconV(ICONS.activity, "ico card__mark")), v("span", { class: "card__name" }, t("byModel")), v("span", { class: "card__end" }, t("modelCount", { n: rows.length }))),
+      v("div", { class: "card__body" }, v("div", { class: "dist", key: "dist" }, donut, legend), v("div", { class: "usage-list", key: "list" }, list)))] };
+  }
+
+  function capCategory(text) {
+    if (/推理|reason/i.test(text)) return 2;
+    if (/工具|tool/i.test(text)) return 1;
+    if (/图片|image/i.test(text)) return 3;
+    if (/音频|audio/i.test(text)) return 4;
+    if (/视频|video/i.test(text)) return 5;
+    if (/pdf/i.test(text)) return 6;
+    return 1;
+  }
+  function injectCardV() {
+    const info = data && data.inject && typeof data.inject === "object" ? data.inject : { protocol: "anthropic", autoMinutes: 0, last: null, fetched: null };
+    const protocol = info.protocol || "anthropic";
+    const kids = [v("div", { class: "inject__head" }, v("span", { class: "inject__title" }, t("injectTitle")), v("span", { class: "inject__intro" }, t("injectIntro")))];
+    kids.push(v("div", { class: "inject__row", key: "row/main" },
+      v("select", { class: "inject__select", "aria-label": t("protocolLabel"), title: t("protocolLabel"), disabled: injectBusy, "data-act": "inject-protocol", value: protocol },
+        ["anthropic", "chat", "responses", "gemini"].map((p) => v("option", { value: p, key: p }, p))),
+      v("button", { class: "btn", type: "button", disabled: injectBusy, "data-act": "inject", "data-op": "read" }, t("fetchModels")),
+      v("button", { class: "btn btn--primary", type: "button", disabled: injectBusy, "data-act": "inject", "data-op": "inject" }, t("injectNow"))));
+    kids.push(info.autoMinutes > 0
+      ? v("div", { class: "inject__row", key: "row/auto" },
+          v("span", { class: "inject__status", "data-tone": "ok" }, t("autoOn", { m: info.autoMinutes })),
+          v("button", { class: "btn", type: "button", disabled: injectBusy, "data-act": "inject-auto-off" }, t("autoOff")))
+      : v("div", { class: "inject__row", key: "row/auto" },
+          v("span", { class: "inject__intro" }, t("autoInject")),
+          v("input", { class: "inject__num", type: "number", min: "1", max: "1440", step: "1", inputmode: "numeric", placeholder: t("autoPlaceholder"), "aria-label": t("autoInject"), disabled: injectBusy, "data-act": "inject-auto-num" }),
+          v("button", { class: "btn", type: "button", disabled: injectBusy, "data-act": "inject-auto-on" }, t("autoInject"))));
+    if (info.last) {
+      const last = info.last;
+      kids.push(v("div", { class: "inject__status", "data-tone": last.ok ? "ok" : "bad", role: "status", key: "status/last" }, last.ok ? t("injected", { n: last.count, time: M.clock(last.at) }) : t("injectFailed", { error: last.error || "INJECT_FAILED" })));
+    } else kids.push(v("div", { class: "inject__status", role: "status", key: "status/last" }, t("notInjected")));
+    if (info.fetched) {
+      const fetched = info.fetched;
+      kids.push(v("div", { class: "inject__status", "data-tone": fetched.ok ? "ok" : "bad", key: "status/fetched" }, fetched.ok ? t("fetched", { n: fetched.count, time: M.clock(fetched.at) }) : t("fetchFailed", { error: fetched.error || "ERROR" })));
+    }
+    kids.push(v("div", { class: "inject__note", key: "note" }, t("injectNote")));
+    return v("section", { class: "inject", "aria-label": t("injectTitle"), key: "inject" }, kids);
+  }
+  function modelCardVNode(m, index) {
+    const caps = String(m.capabilities || "").split(" · ").map((part) => part.trim()).filter(Boolean);
+    const chips = [];
+    if (m.provider) chips.push(providerChipV(m.provider, "plain"));
+    if (m.context) chips.push(v("span", { class: "chip chip--spec" }, t("context") + " " + M.tokens(m.context)));
+    if (m.output) chips.push(v("span", { class: "chip chip--spec" }, t("maxOutput") + " " + M.tokens(m.output)));
+    if (m.maxInput) chips.push(v("span", { class: "chip chip--spec" }, t("maxInput") + " " + M.tokens(m.maxInput)));
+    for (let i = 0; i < caps.length; i++) chips.push(v("span", { class: "chip chip--cat", "data-cat": String(capCategory(caps[i])), title: caps[i] }, caps[i]));
+    return v("section", { class: "card model-card", key: "model/" + (m.id || index), "data-key": "model/" + index },
+      v("div", { class: "model-card__head" },
+        v("span", { class: "icon-tile" }, markV(m.provider || m.name || m.id, "provider-mark")),
+        v("div", { class: "model-card__title" }, v("span", { class: "model-card__name", title: m.name }, m.name), v("span", { class: "model-card__id mono", title: m.id }, m.id))),
+      chips.length ? v("div", { class: "caps" }, chips) : null);
+  }
+  /** A dense row for a long catalogue, so 500 models stay light on nodes and layout. */
+  function modelRowVNode(m, index) {
+    const caps = String(m.capabilities || "").split(" · ").map((part) => part.trim()).filter(Boolean);
+    const chips = [];
+    if (m.provider) chips.push(v("span", { class: "chip chip--spec" }, m.provider));
+    const spec = [
+      m.context ? t("context") + " " + M.tokens(m.context) : "",
+      m.output ? t("maxOutput") + " " + M.tokens(m.output) : "",
+      m.maxInput ? t("maxInput") + " " + M.tokens(m.maxInput) : ""
+    ].filter(Boolean).join(" · ");
+    if (spec) chips.push(v("span", { class: "chip chip--spec" }, spec));
+    for (let i = 0; i < caps.length; i++) chips.push(v("span", { class: "chip chip--cat", "data-cat": String(capCategory(caps[i])), title: caps[i] }, caps[i]));
+    return v("div", { class: "model-row", key: "model/" + (m.id || index), "data-key": "model/" + index },
+      markV(m.provider || m.name || m.id, "provider-mark model-row__mark"),
+      v("div", { class: "model-row__body" },
+        v("div", { class: "model-row__title" }, v("span", { class: "model-row__name", title: m.name }, m.name), v("span", { class: "model-row__id mono", title: m.id }, m.id)),
+        chips.length ? v("div", { class: "caps" }, chips) : null));
+  }
   function modelsView() {
     const all = (data && data.models) || [];
     const models = model.filterModels(all, query);
-    const providers = new Set(all.map((/** @type {Record<string, any>} */ m) => m.provider).filter(Boolean));
-    const tiles = [tile(t("tab_models"), all.length), tile(t("provider"), providers.size)];
-    if (!all.length) return { tiles, body: [injectCard(), emptyState(t("emptyModels"), t("emptyModelsText"))] };
-    if (!models.length) return { tiles, body: [injectCard(), noMatch()] };
-    const card = h("section", { class: "card", "aria-label": t("tab_models") });
-    models.forEach((/** @type {Record<string, any>} */ m, index) => {
-      const badges = h("div", { class: "row__badges" });
-      if (m.provider) badges.appendChild(providerChip(m.provider, "ok"));
-      if (m.context) badges.appendChild(chip("info", t("context") + " " + M.tokens(m.context)));
-      if (m.output) badges.appendChild(chip("info", t("maxOutput") + " " + M.tokens(m.output)));
-      const meta = [m.id, m.capabilities || "", m.maxInput ? t("maxInput") + " " + M.tokens(m.maxInput) : ""].filter(Boolean).join(" · ");
-      const el = h("div", { class: "row", "data-key": "model/" + index }, h("div", { class: "row__title" }, h("span", { class: "mono", text: m.name, title: m.name })), badges, h("div", { class: "row__meta mono", text: meta }));
-      byKey.set("model/" + index, el);
-      card.appendChild(el);
-    });
-    return { tiles, body: [injectCard(), card] };
+    const providers = new Set(all.map((m) => m.provider).filter(Boolean));
+    const tiles = [
+      tileV({ key: "models", label: t("tab_models"), value: all.length, icon: ICONS.cpu }),
+      tileV({ key: "providers", label: t("provider"), value: providers.size, icon: ICONS.layers })
+    ];
+    const inject = injectCardV();
+    if (!all.length) return { tiles, body: [inject, emptyState(t("emptyModels"), t("emptyModelsText"))] };
+    if (!models.length) return { tiles, body: [inject, noMatch()] };
+    const list = models.length > 80
+      ? v("section", { class: "card model-list", "aria-label": t("tab_models"), key: "models" }, models.map(modelRowVNode))
+      : v("div", { class: "model-grid", key: "models" }, models.map(modelCardVNode));
+    return { tiles, body: [inject, list] };
   }
-  /** @returns {HTMLElement[]} */
+
+  /** A list row that opens one entity; clicks are delegated to the `actions` map. */
+  function rowButtonV(key, iconPath, titleNodes, badgesNodes, metaText, open) {
+    actions.set(key, open);
+    const bodyKids = [v("div", { class: "row__title" }, titleNodes)];
+    if (badgesNodes && badgesNodes.length) bodyKids.push(v("div", { class: "row__badges" }, badgesNodes));
+    if (metaText) bodyKids.push(v("div", { class: "row__meta" }, metaText));
+    return v("button", { class: "row", type: "button", "data-key": key, key },
+      v("span", { class: "icon-tile" }, iconV(iconPath, "ico")),
+      v("span", { class: "row__body" }, bodyKids),
+      v("span", { class: "row__go", "aria-hidden": "true" }, iconV(ICONS.chevron, "ico")));
+  }
   function skillView() {
     if (data && typeof data.content === "string") {
-      const body = [h("pre", { class: "doc", text: data.content }), h("div", { class: "card__note", text: data.cut ? t("contentCut", { n: data.content.length }) : t("skillReadOnly") })];
-      return { tiles: [], body, crumb: data.name };
+      const body = [
+        v("div", { class: "card__note", key: "note" }, data.cut ? t("contentCut", { n: data.content.length }) : t("skillReadOnly")),
+        v("pre", { class: "doc", key: "doc" }, data.content)
+      ];
+      return { tiles: [], body: [v("section", { class: "card", key: "doc-card" },
+        v("div", { class: "card__head" }, v("span", { class: "icon-tile" }, iconV(ICONS.file, "ico")), v("span", { class: "card__name", title: data.name || "" }, data.name || t("tab_skill")), v("span", { class: "card__end" }, t("tab_skill"))),
+        v("div", { class: "card__body" }, body))], crumb: data.name };
     }
     if (data && data.source && Array.isArray(data.skills)) {
       const skills = data.skills;
-      const tiles = [tile(t("tab_skill"), skills.length)];
+      const source = data.source;
+      const tiles = [tileV({ key: "skills", label: t("tab_skill"), value: skills.length, icon: ICONS.book })];
       const body = skills.length
-        ? [rowCard(skills, (skill) => [h("div", { class: "row__title" }, h("span", { text: skill.name, title: skill.name }), skill.version ? chip("plain", skill.version) : null), skill.description ? h("div", { class: "row__meta", text: skill.description }) : null], (skill) => go({ module: "skill", source: data.source, name: skill.name }))]
+        ? [v("section", { class: "card", key: "list" }, skills.map((skill) => rowButtonV("skill/" + source + "/" + (skill.name || ""), ICONS.file,
+            [v("span", { class: "row__name", title: skill.name }, skill.name), skill.version ? chipV("plain", skill.version) : null], null, skill.description || "",
+            () => go({ module: "skill", source, name: skill.name }))))]
         : [noMatch()];
-      return { tiles, body, crumb: data.source };
+      return { tiles, body, crumb: source };
     }
     const sources = (data && data.sources) || [];
-    const total = sources.reduce((/** @type {number} */ sum, /** @type {Record<string, any>} */ item) => sum + (Number(item.count) || 0), 0);
-    const tiles = [tile(t("sources"), sources.length), tile(t("tab_skill"), total)];
+    const total = sources.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+    const tiles = [
+      tileV({ key: "sources", label: t("sources"), value: sources.length, icon: ICONS.folder }),
+      tileV({ key: "skills", label: t("tab_skill"), value: total, icon: ICONS.book })
+    ];
     if (!sources.length) return { tiles, body: [data && data.query ? noMatch() : emptyState(t("emptySkills"), t("emptySkillsText"))] };
-    return { tiles, body: [rowCard(sources, (source) => [h("div", { class: "row__title" }, h("span", { text: source.name, title: source.name }), chip("plain", t("skillCount", { n: source.count })))], (source) => go({ module: "skill", source: source.name }))] };
+    return { tiles, body: [v("section", { class: "card", key: "list" }, sources.map((source) => rowButtonV("source/" + source.name, ICONS.folder,
+      [v("span", { class: "row__name", title: source.name }, source.name), chipV("plain", t("skillCount", { n: source.count }))], null, "",
+      () => go({ module: "skill", source: source.name }))))] };
   }
-  /** @returns {HTMLElement[]} */
   function mcpView() {
     if (data && data.server) {
       const server = data.server;
-      const fields = h("dl", { class: "fields" });
-      /** @param {string} label @param {string} value */
-      const field = (label, value) => { fields.appendChild(h("dt", { text: label })); fields.appendChild(h("dd", { text: value })); };
-      field(t("description"), server.description || t("noDescription"));
+      const fieldNodes = [];
+      const field = (label, value) => { fieldNodes.push(v("dt", null, label), v("dd", null, value)); };
       if (server.transport) field(t("transport"), server.transport.toUpperCase());
       if (server.address) field(t("address"), server.address);
       if (server.version) field(t("version"), server.version);
       field(t("calls"), data.calls === null || data.calls === undefined ? t("callsUnknown") : t("todayCalls", { n: M.count(data.calls) }));
       field(t("tools"), data.tools.length ? t("toolCount", { n: data.tools.length }) : t("noTools"));
-      const body = [h("section", { class: "card" }, h("div", { class: "card__body" }, fields))];
+      const body = [v("section", { class: "card", key: "overview" },
+        v("div", { class: "card__head" },
+          v("span", { class: "icon-tile" }, iconV(ICONS.plug, "ico")),
+          v("span", { class: "card__name", title: server.name }, server.name)),
+        v("div", { class: "card__body" },
+          v("div", { class: "field-block" }, v("div", { class: "card__note" }, t("description")), v("p", { class: "card__text" }, server.description || t("noDescription"))),
+          v("dl", { class: "fields" }, fieldNodes)))];
       if (data.tools.length) {
-        const list = h("ul", { class: "tools-list" });
-        for (const tool of data.tools) list.appendChild(h("li", null, h("span", { class: "mono", text: tool.name }), tool.description ? h("span", { class: "row__meta", text: tool.description }) : null));
-        body.push(h("section", { class: "card" }, h("div", { class: "card__body" }, list)));
+        const list = v("ul", { class: "tools-list" }, data.tools.map((tool, i) => v("li", { class: "tool-item", key: "tool/" + i + "/" + tool.name },
+          v("span", { class: "tool-item__name mono" }, tool.name),
+          tool.description ? v("span", { class: "tool-item__desc" }, tool.description) : null)));
+        body.push(v("section", { class: "card", key: "tools" },
+          v("div", { class: "card__head" }, v("span", { class: "icon-tile" }, iconV(ICONS.tool, "ico")), v("span", { class: "card__name" }, t("tools")), chipV("info", t("toolCount", { n: data.tools.length }))),
+          v("div", { class: "card__body" }, list)));
       }
       return { tiles: [], body, crumb: server.name };
     }
     const servers = (data && data.servers) || [];
-    const tools = servers.reduce((/** @type {number} */ sum, /** @type {Record<string, any>} */ item) => sum + (Number(item.toolCount) || 0), 0);
-    const calls = servers.reduce((/** @type {number} */ sum, /** @type {Record<string, any>} */ item) => sum + (Number(item.calls) || 0), 0);
-    const tiles = [tile(t("servers"), servers.length), tile(t("tools"), tools), tile(t("calls"), M.count(calls))];
+    const tools = servers.reduce((sum, item) => sum + (Number(item.toolCount) || 0), 0);
+    const calls = servers.reduce((sum, item) => sum + (Number(item.calls) || 0), 0);
+    const tiles = [
+      tileV({ key: "servers", label: t("servers"), value: servers.length, icon: ICONS.plug }),
+      tileV({ key: "tools", label: t("tools"), value: tools, icon: ICONS.tool }),
+      tileV({ key: "calls", label: t("calls"), value: M.count(calls), icon: ICONS.activity })
+    ];
     if (!servers.length) return { tiles, body: [data && data.query ? noMatch() : emptyState(t("emptyServers"), t("emptyServersText"))] };
-    return { tiles, body: [rowCard(servers, (server) => {
-      const badges = h("div", { class: "row__badges" });
-      badges.appendChild(chip("info", t("toolCount", { n: server.toolCount })));
-      badges.appendChild(chip(server.calls === null ? "plain" : "ok", server.calls === null ? t("callsUnknown") : t("todayCalls", { n: M.count(server.calls) })));
-      if (server.transport) badges.appendChild(chip("plain", server.transport.toUpperCase()));
+    const list = servers.map((server) => {
+      const badges = [
+        chipV("info", t("toolCount", { n: server.toolCount })),
+        chipV(server.calls === null ? "plain" : "ok", server.calls === null ? t("callsUnknown") : t("todayCalls", { n: M.count(server.calls) }))
+      ];
+      if (server.transport) badges.push(chipV("plain", server.transport.toUpperCase()));
       const meta = server.matched && server.matched.length ? t("matchedTools", { names: server.matched.join("、") }) : server.description || t("noDescription");
-      return [h("div", { class: "row__title" }, h("span", { text: server.name, title: server.name })), badges, h("div", { class: "row__meta", text: meta })];
-    }, (server) => go({ module: "mcp", name: server.name }))] };
+      return rowButtonV("server/" + server.name, ICONS.plug, [v("span", { class: "row__name", title: server.name }, server.name)], badges, meta, () => go({ module: "mcp", name: server.name }));
+    });
+    return { tiles, body: [v("section", { class: "card", key: "list" }, list)] };
   }
-  /** @returns {HTMLElement[]} */
+  function memoryBadgesV(entry) {
+    return model.memoryBadges(entry).map((item) => chipV(item.tone, item.text));
+  }
   function memoryView() {
     if (data && data.entry) {
       const entry = data.entry;
-      const badges = h("div", { class: "row__badges" });
-      for (const item of model.memoryBadges(entry)) badges.appendChild(chip(item.tone, item.text));
-      const fields = h("dl", { class: "fields" });
-      fields.appendChild(h("dt", { text: t("kind") }));
-      fields.appendChild(h("dd", { text: entry.kind + " · " + entry.layer }));
-      fields.appendChild(h("dt", { text: t("updatedLabel") }));
-      fields.appendChild(h("dd", { text: M.clock(entry.updated) }));
-      if (entry.why) { fields.appendChild(h("dt", { text: t("reason") })); fields.appendChild(h("dd", { text: entry.why })); }
-      return { tiles: [], body: [h("section", { class: "card" }, h("div", { class: "card__body" }, h("div", { class: "row__title" }, h("span", { text: entry.title, title: entry.title })), badges, h("p", { class: "card__text", text: entry.text }), fields))], crumb: entry.title };
+      const fieldNodes = [];
+      const field = (label, value) => { fieldNodes.push(v("dt", null, label), v("dd", null, value)); };
+      field(t("kind"), entry.kind + " · " + entry.layer);
+      field(t("updatedLabel"), M.clock(entry.updated));
+      if (entry.why) field(t("reason"), entry.why);
+      return { tiles: [], body: [v("section", { class: "card", key: "memory" },
+        v("div", { class: "card__head" }, v("span", { class: "icon-tile" }, iconV(ICONS.bookmark, "ico")), v("span", { class: "card__name", title: entry.title }, entry.title), v("span", { class: "card__end" }, M.clock(entry.updated))),
+        v("div", { class: "card__body" }, v("div", { class: "row__badges" }, memoryBadgesV(entry)), v("p", { class: "card__text memory-text" }, entry.text), v("dl", { class: "fields" }, fieldNodes)))], crumb: entry.title };
     }
     const entries = (data && data.entries) || [];
-    const sourced = entries.filter((/** @type {Record<string, any>} */ entry) => entry.source).length;
-    const tiles = [tile(t("tab_memory"), entries.length), tile(t("fromKettu"), sourced)];
+    const sourced = entries.filter((entry) => entry.source).length;
+    const tiles = [
+      tileV({ key: "memory", label: t("tab_memory"), value: entries.length, icon: ICONS.bookmark }),
+      tileV({ key: "kettu", label: t("fromKettu"), value: sourced, icon: ICONS.spark })
+    ];
     if (!entries.length) return { tiles, body: [data && data.query ? noMatch() : emptyState(t("emptyMemory"), t("emptyMemoryText"))] };
-    return { tiles, body: [memoryCard(entries, t("tab_memory"), (entry) => model.memoryBadges(entry).map((item) => chip(item.tone, item.text)), (entry) => go({ module: "memory", id: entry.id }))] };
+    const rows = entries.map((entry) => rowButtonV("memory/" + entry.id, ICONS.bookmark,
+      [v("span", { class: "row__name", title: entry.title }, entry.title), v("span", { class: "row__end" }, M.clock(entry.updated))],
+      memoryBadgesV(entry),
+      entry.text && entry.text !== entry.title ? entry.text : "",
+      () => go({ module: "memory", id: entry.id })));
+    return { tiles, body: [v("section", { class: "card", "aria-label": t("tab_memory"), key: "list" }, rows)] };
   }
 
-  function render() {
-    live = [];
-    byKey = new Map();
-    cards = 0;
-    hideTip();
-    renderPreview();
-    const main = $("main");
-    const tileBox = $("tiles");
-    const crumbs = $("crumbs");
-    main.textContent = "";
-    tileBox.textContent = "";
-    crumbs.textContent = "";
-    crumbs.hidden = true;
-    $("pin").hidden = !(data && data.ok && data.module === "quotas" && !detail);
+  function buildView() {
     if (!data) {
-      main.appendChild(emptyState(busy ? t("loading") : t("noHost"), busy ? "" : t("noHost")));
-      return;
+      return { tiles: [], body: [stateV(busy ? t("loading") : t("noHost"), busy ? "" : t("noHost"), { kind: busy ? "loading" : "empty", icon: busy ? ICONS.refresh : ICONS.monitor })], crumb: "" };
     }
     if (!data.ok) {
       const said = model.errorText(data.code);
-      main.appendChild(emptyState(said.title, [said.text || data.hint || "", said.code].filter(Boolean).join(" · "), h("button", { class: "btn", type: "button", text: t("retry"), onclick: () => refresh() })));
-      return;
+      const text = [said.text || data.hint || "", said.code].filter(Boolean).join(" · ");
+      return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) })], crumb: "" };
     }
-    const view = data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
-    for (const el of view.tiles) tileBox.appendChild(el);
-    // Every module's content sits in one padded column; empty states bring their own margins.
-    const stack = h("div", { class: "stack", id: "stack", "data-busy": busy ? "true" : "false" });
-    for (const el of view.body) {
-      if (!el) continue;
-      if (typeof el.className === "string" && /\b(?:stack|state)\b/.test(el.className)) main.appendChild(el);
-      else stack.appendChild(el);
+    return data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
+  }
+
+  function collectLive() {
+    live = [];
+    const nodes = $("main").querySelectorAll(".meter[role=meter]");
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      const info = meterInfo.get(el.getAttribute("data-key") || "");
+      if (!info) continue;
+      live.push({ el, meta: el.querySelector(".meter__meta"), bar: info.bar, card: info.card });
     }
-    if (stack.childElementCount) main.appendChild(stack);
-    if (view.crumb) {
-      crumbs.hidden = false;
-      crumbs.appendChild(h("button", { class: "back", type: "button", onclick: () => back() }, icon(["M9.5 3.5L5 8l4.5 4.5"]), h("span", { text: t("back") })));
-      crumbs.appendChild(h("span", { class: "crumbs__text", text: view.crumb, title: view.crumb }));
+  }
+
+  /** Patch the tiles, list and crumbs in place; unchanged subtrees are not touched. */
+  function renderMain() {
+    cards = 0;
+    actions = new Map();
+    meterInfo = new Map();
+    hideTip();
+    const view = buildView();
+    const tileBox = $("tiles");
+    const tiles = view.tiles || [];
+    patchChildrenInto(tileBox, tiles);
+    setAttr(tileBox, "data-n", String(tiles.length));
+    setAttr(tileBox, "data-module", data && data.ok ? data.module : state.module);
+    setAttr(tileBox, "aria-label", t("overview"));
+    const direct = [];
+    const stackKids = [];
+    for (let i = 0; i < view.body.length; i++) {
+      const node = view.body[i];
+      if (!node) continue;
+      if (node.a && typeof node.a.class === "string" && /\bstate\b/.test(node.a.class)) direct.push(node);
+      else stackKids.push(node);
     }
+    const mainKids = direct.slice();
+    if (stackKids.length) mainKids.push(v("div", { class: "stack", id: "stack", key: "stack", "data-busy": busy ? "true" : "false", "data-module": data && data.ok ? data.module : state.module }, stackKids));
+    patchChildrenInto($("main"), mainKids);
+    const crumbs = $("crumbs");
+    const crumb = view.crumb || "";
+    patchChildrenInto(crumbs, crumb ? [
+      v("button", { class: "back", type: "button", key: "back" }, iconV(ICONS.back, "ico"), v("span", null, t("back"))),
+      v("span", { class: "crumbs__text", title: crumb, key: "text" }, crumb)
+    ] : []);
+    if (crumbs.hidden !== !crumb) crumbs.hidden = !crumb;
+    const pinHidden = !(data && data.ok && data.module === "quotas" && !detail);
+    const pin = $("pin");
+    if (pin.hidden !== pinHidden) pin.hidden = pinHidden;
+    collectLive();
+  }
+
+  function previewLineV(item) {
+    const tone = String(item.tone || "neutral");
+    const tier = String(item.tier || "none");
+    const glyph = item.provider ? iconV(MAGPIE_MARK.paths, "preview__icon preview__icon--mark", MAGPIE_MARK.viewBox) : iconV(STATUS_ICONS[item.icon] || STATUS_ICONS.chart, "preview__icon");
+    const kids = [glyph, v("span", { class: "preview__text", title: String(item.text || "") }, String(item.text || ""))];
+    if (item.value) kids.push(v("span", { class: "preview__value" }, String(item.value)));
+    if (typeof item.progress === "number" && Number.isFinite(item.progress)) {
+      kids.push(v("span", { class: "preview__bar", "aria-hidden": "true" }, v("span", { class: "preview__fill", style: { width: clampPct(item.progress) + "%" } })));
+    }
+    return v("div", { class: "preview__line", "data-tone": tone, "data-tier": tier }, kids);
+  }
+  function renderPreview() {
+    const box = $("preview");
+    const detailText = status ? [status.detail, status2 && status2 !== status ? status2.detail : ""].filter(Boolean).join(" · ") : "";
+    const key = JSON.stringify([locale, status, status2]);
+    if (key === previewKey) return;
+    previewKey = key;
+    if (detailText) { if (box.getAttribute("title") !== detailText) box.setAttribute("title", detailText); }
+    else if (box.hasAttribute("title")) box.removeAttribute("title");
+    const kids = [];
+    if (!status) kids.push(v("span", { class: "preview__empty" }, t("pinPreviewEmpty")));
+    else {
+      kids.push(previewLineV(status));
+      if (status2 && status2.progress !== undefined) kids.push(previewLineV(status2));
+    }
+    patchChildrenInto(box, kids);
   }
 
   /** @returns {[string, string][]} */
   function pinOptions() {
     const groups = data && data.ok && Array.isArray(data.groups) ? data.groups : [];
-    return [["auto", t("pinAuto")], ["none", t("pinNone")]].concat(groups.map((/** @type {Record<string, any>} */ group) => ["provider:" + group.id, String(group.name || group.id)]));
+    return [["auto", t("pinAuto")], ["none", t("pinNone")]].concat(groups.map((group) => ["provider:" + group.id, String(group.name || group.id)]));
   }
   /** The header, tabs, toolbar and pin selector; rebuilt only when what they show changes. */
   function chrome() {
@@ -532,76 +883,95 @@
       tabs.textContent = "";
       tabs.setAttribute("aria-label", t("modules"));
       for (const id of MODULES) {
-        tabs.appendChild(h("button", { class: "tab", type: "button", role: "tab", "data-module": id, text: t("tab_" + id), onclick: () => go({ module: id }) }));
+        tabs.appendChild(dom("button", { class: "tab", type: "button", role: "tab", "data-module": id, text: t("tab_" + id), onclick: () => go({ module: id }) }));
       }
       const tools = $("tools");
       tools.textContent = "";
       /** @param {string} label @param {[string, string][]} choices @param {string} current @param {(value: string) => void} pick */
       const segment = (label, choices, current, pick) => {
-        const box = h("div", { class: "seg", role: "group", "aria-label": label });
-        for (const [value, text] of choices) box.appendChild(h("button", { type: "button", text, "data-value": value, "aria-pressed": value === current ? "true" : "false", onclick: () => pick(value) }));
+        const box = dom("div", { class: "seg", role: "group", "aria-label": label });
+        for (const [value, text] of choices) box.appendChild(dom("button", { type: "button", text, "data-value": value, "aria-pressed": value === current ? "true" : "false", onclick: () => pick(value) }));
         tools.appendChild(box);
       };
-      if (state.module === "quotas") {
-        segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { state.mode = value; save(); render(); syncChrome(); });
-      }
+      if (state.module === "quotas") segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { if (state.mode === value) return; state.mode = value; save(); renderMain(); syncChrome(); });
       if (state.module === "usage") segment(t("currency"), [["usd", t("usd")], ["cny", t("cny")]], state.currency, (value) => { if (state.currency === value) return; state.currency = value; go({ module: "usage" }, { currency: value }); });
-      const box = h("div", { class: "search" });
-      const input = h("input", { type: "search", id: "search", maxlength: "60", autocomplete: "off", placeholder: t("search_" + state.module), "aria-label": t("search_" + state.module), value: query });
-      input.addEventListener("input", () => {
+      const box = dom("div", { class: "search" });
+      box.appendChild(dom("span", { class: "search__icon", "aria-hidden": "true" }, iconDom(ICONS.search, "ico")));
+      const input = dom("input", { type: "search", id: "search", maxlength: "60", autocomplete: "off", placeholder: t("search_" + state.module), "aria-label": t("search_" + state.module), value: query });
+      /** Keep the input node and its focus while typing; local modules filter the list in place. */
+      const filter = () => {
         query = String(input.value || "");
-        $("search-clear").hidden = !query;
-        if (SERVER_SEARCH.includes(state.module)) { window.clearTimeout(searchTimer); searchTimer = window.setTimeout(() => go({ module: state.module }), 300); }
-        else render();
+        const clearNow = $("search-clear");
+        if (clearNow) clearNow.hidden = !query;
+        if (SERVER_SEARCH.includes(state.module)) {
+          window.clearTimeout(searchTimer);
+          searchTimer = window.setTimeout(() => go({ module: state.module }), 300);
+        } else renderMain();
+      };
+      input.addEventListener("input", (event) => {
+        if (composing || (event && event.isComposing)) {
+          query = String(input.value || "");
+          const clearNow = $("search-clear");
+          if (clearNow) clearNow.hidden = !query;
+          return;
+        }
+        filter();
       });
-      const clear = h("button", { class: "icon search__clear", type: "button", id: "search-clear", "aria-label": t("clear"), title: t("clear"), onclick: () => { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); } }, icon(["M4 4l8 8M12 4l-8 8"]));
+      input.addEventListener("compositionstart", () => { composing = true; });
+      input.addEventListener("compositionend", () => { composing = false; filter(); });
+      const clear = dom("button", { class: "icon search__clear", type: "button", id: "search-clear", "aria-label": t("clear"), title: t("clear") }, iconDom(ICONS.x, "ico"));
+      clear.addEventListener("click", () => { input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); });
       clear.hidden = !query;
       box.appendChild(input);
       box.appendChild(clear);
       tools.appendChild(box);
       if (state.module === "quotas") {
-        const check = h("label", { class: "check" }, h("input", { type: "checkbox", id: "only-bad" }), h("span", { text: t("onlyWarn") }));
-        check.querySelector("input").addEventListener("change", (event) => { state.onlyWarn = event.target.checked === true; save(); render(); });
+        const check = dom("label", { class: "check" }, dom("input", { type: "checkbox", id: "only-bad" }), dom("span", { text: t("onlyWarn") }));
+        check.querySelector("input").addEventListener("change", (event) => { state.onlyWarn = event.target.checked === true; save(); renderMain(); syncChrome(); });
         tools.appendChild(check);
       }
-      const auto = h("label", { class: "check" }, h("input", { type: "checkbox", id: "auto" }), h("span", { text: t("auto") }));
+      const auto = dom("label", { class: "check" }, dom("input", { type: "checkbox", id: "auto" }), dom("span", { text: t("auto") }));
       auto.querySelector("input").addEventListener("change", (event) => { state.auto = event.target.checked === true; save(); });
       tools.appendChild(auto);
       $("pin-label").textContent = t("pinLabel");
       select.textContent = "";
       select.setAttribute("aria-label", t("pinLabel"));
-      for (const [value, text] of options) select.appendChild(h("option", { value, text }));
+      for (const [value, text] of options) select.appendChild(dom("option", { value, text }));
     }
     select.value = options.some(([value]) => value === state.pinned) ? state.pinned : "auto";
     syncChrome();
   }
-  /** Everything that changes with state or data but not with the list itself. */
+  /** Everything that changes with state or data but not with the list itself; writes only diffs. */
   function syncChrome() {
-    $("title").textContent = t("title");
-    doc.title = t("title");
-    doc.documentElement.setAttribute("lang", model.lang === "zh" ? "zh-CN" : "en");
-    $("updated").textContent = data && data.ok && data.at ? t("updated", { time: M.clock(data.at).slice(6) }) : "";
-    $("tiles").setAttribute("aria-label", t("overview"));
+    setText($("title"), t("title"));
+    if (doc.title !== t("title")) doc.title = t("title");
+    const lang = model.lang === "zh" ? "zh-CN" : "en";
+    if (doc.documentElement.getAttribute("lang") !== lang) doc.documentElement.setAttribute("lang", lang);
+    setText($("updated"), data && data.ok && data.at ? t("updated", { time: M.clock(data.at).slice(6) }) : "");
+    setAttr($("tiles"), "aria-label", t("overview"));
     for (const tab of doc.querySelectorAll(".tab")) {
       const on = tab.getAttribute("data-module") === state.module;
-      tab.setAttribute("aria-selected", on ? "true" : "false");
-      tab.setAttribute("tabindex", on ? "0" : "-1");
+      setAttr(tab, "aria-selected", on ? "true" : "false");
+      setAttr(tab, "tabindex", on ? "0" : "-1");
     }
     const segValue = state.module === "usage" ? state.currency : state.module === "quotas" ? state.mode : "";
     for (const button of doc.querySelectorAll(".seg button")) {
-      const value = button.getAttribute("data-value");
-      const on = value === segValue;
-      button.setAttribute("aria-pressed", on ? "true" : "false");
+      setAttr(button, "aria-pressed", button.getAttribute("data-value") === segValue ? "true" : "false");
     }
     const only = $("only-bad");
-    if (only) only.checked = state.onlyWarn;
+    if (only && only.checked !== state.onlyWarn) only.checked = state.onlyWarn;
     const auto = $("auto");
-    if (auto) auto.checked = state.auto;
+    if (auto && auto.checked !== state.auto) auto.checked = state.auto;
     const tools = $("tools");
-    tools.hidden = Boolean(detail);
-    $("refresh").setAttribute("aria-label", t("refresh"));
-    $("refresh").setAttribute("title", t("refresh"));
+    if (tools.hidden !== Boolean(detail)) tools.hidden = Boolean(detail);
+    setAttr($("refresh"), "aria-label", t("refresh"));
+    setAttr($("refresh"), "title", t("refresh"));
+    const select = $("pin-select");
+    const options = pinOptions();
+    const want = options.some(([value]) => value === state.pinned) ? state.pinned : "auto";
+    if (select.value !== want) select.value = want;
   }
+  function renderAll() { renderPreview(); renderMain(); syncChrome(); }
 
   /** @param {unknown} message */
   function send(message) { if (host) { try { host.postMessage(message); } catch {} } }
@@ -618,11 +988,11 @@
   /** Open another module or one of its details. @param {Record<string, any>} next @param {Record<string, any>} [switches] */
   function go(next, switches) {
     const module = moduleOf(next.module);
-    if (module !== state.module) { query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : ""; state.module = module; }
+    if (module !== state.module) { window.clearTimeout(searchTimer); searchTimer = 0; query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : ""; state.module = module; }
     detail = next.source || next.name || next.id ? { source: String(next.source || ""), name: String(next.name || ""), id: String(next.id || "") } : null;
     busy = true;
     hideTip();
-    render();
+    renderAll();
     chrome();
     send({ type: "route", ...currentRoute(), state: switches || null });
   }
@@ -630,8 +1000,7 @@
   function refresh() {
     busy = true;
     $("refresh").setAttribute("data-busy", "true");
-    const stack = $("stack");
-    if (stack) stack.setAttribute("data-busy", "true");
+    renderMain();
     send({ type: "refresh", ...currentRoute() });
   }
   /** @param {unknown} next */
@@ -644,14 +1013,54 @@
     if (typeof value.auto === "boolean") state.auto = value.auto;
     if (typeof value.onlyWarn === "boolean") state.onlyWarn = value.onlyWarn;
     if (typeof value.pinned === "string") state.pinned = value.pinned;
-    if (Array.isArray(value.opened)) state.opened = value.opened.filter((/** @type {unknown} */ id) => typeof id === "string");
+    if (Array.isArray(value.opened)) state.opened = value.opened.filter((id) => typeof id === "string");
     if (value.query && typeof value.query === "object") for (const key of SERVER_SEARCH) if (typeof value.query[key] === "string") state.query[key] = value.query[key];
   }
+  /** @param {string} id */
+  function toggleGroup(id) {
+    const filterActive = Boolean(query.trim()) || state.onlyWarn;
+    if (filterActive) return;
+    const next = !state.opened.includes(id);
+    state.opened = next ? state.opened.concat(id) : state.opened.filter((item) => item !== id);
+    save();
+    renderMain();
+  }
+  /** @param {Record<string, any>} action */
+  function injectOp(action) {
+    if (injectBusy) return;
+    injectBusy = true;
+    hideTip();
+    renderMain();
+    send({ type: "inject", ...action });
+  }
+  function submitAuto(input) {
+    const value = Math.floor(Number(input.value));
+    if (!Number.isInteger(value) || value < 1 || value > 1440) {
+      input.setCustomValidity(t("autoInvalid"));
+      if (input.reportValidity) input.reportValidity();
+      if (input.focus) input.focus();
+      return;
+    }
+    input.setCustomValidity("");
+    injectOp({ op: "auto", minutes: value });
+  }
 
-  /** Countdowns and reset times move while the panel is open. */
+  function setMetaText(el, text) {
+    const node = el.firstChild;
+    if (node && node.nodeType === 3 && el.childNodes.length === 1) {
+      if (node.__v !== text) { node.nodeValue = text; node.__v = text; }
+    } else if (el.textContent !== text) el.textContent = text;
+  }
+  /** Countdowns and reset times move while the panel is open; hidden pages do nothing. */
   function tick() {
-    for (const entry of live) if (entry.meta) entry.meta.textContent = model.barMeta(entry.bar, state.mode);
-    if (tipRow) { const again = byKey.get(tipRow.getAttribute("data-key") || ""); if (again) showTip(again); else hideTip(); }
+    if (doc.visibilityState === "hidden") return;
+    for (let i = 0; i < live.length; i++) {
+      const entry = live[i];
+      if (!entry.meta || entry.meta.isConnected === false) continue;
+      const text = model.barMeta(entry.bar, state.mode);
+      if (text) setMetaText(entry.meta, text);
+    }
+    if (tipRow) { if (tipRow.isConnected === false) hideTip(); else showTip(tipRow); }
   }
   /** @param {HTMLElement} row */
   function showTip(row) {
@@ -660,28 +1069,29 @@
     const bar = entry.bar, used = M.num(bar.used), remaining = M.num(bar.remaining), tone = M.toneOf(used);
     const limit = M.num(bar.limit), usedAmount = M.num(bar.amount);
     const tip = $("tip");
-    tip.textContent = "";
-    tip.appendChild(h("div", { class: "tip__label", text: model.barTitle(bar) }));
     /** @param {string} label @param {string} value */
-    const line = (label, value) => h("div", { class: "tip__row", "data-tone": tone }, h("span", { class: "tip__key", "aria-hidden": "true" }), h("span", { class: "tip__value", text: value }), h("span", { text: label }));
-    if (used !== null) tip.appendChild(line(t("used"), M.percent(used)));
-    if (remaining !== null) tip.appendChild(line(t("remaining"), M.percent(remaining)));
-    if (limit !== null && usedAmount !== null) tip.appendChild(line(t("tooltipAmount"), M.amount(usedAmount) + " / " + M.amount(limit)));
-    if (bar.resetsAt && M.clock(bar.resetsAt)) tip.appendChild(line(t("tooltipReset"), M.clock(bar.resetsAt) + " · " + model.barMeta({ resetsAt: bar.resetsAt }, state.mode)));
+    const line = (label, value) => v("div", { class: "tip__row", "data-tone": tone }, v("span", { class: "tip__key", "aria-hidden": "true" }), v("span", { class: "tip__value" }, value), v("span", null, label));
+    const kids = [v("div", { class: "tip__label" }, model.barTitle(bar))];
+    if (used !== null) kids.push(line(t("used"), M.percent(used)));
+    if (remaining !== null) kids.push(line(t("remaining"), M.percent(remaining)));
+    if (limit !== null && usedAmount !== null) kids.push(line(t("tooltipAmount"), M.amount(usedAmount) + " / " + M.amount(limit)));
+    if (bar.resetsAt && M.clock(bar.resetsAt)) kids.push(line(t("tooltipReset"), M.clock(bar.resetsAt) + " · " + model.barMeta({ resetsAt: bar.resetsAt }, state.mode)));
+    patchChildrenInto(tip, kids);
     tip.hidden = false;
     tipRow = row;
     const box = row.getBoundingClientRect();
     const width = tip.offsetWidth, height = tip.offsetHeight;
     const below = box.bottom + 6;
+    const top = below + height > window.innerHeight - 8 ? Math.max(8, box.top - height - 6) : below;
     tip.style.left = Math.max(8, Math.min(window.innerWidth - width - 8, box.left)) + "px";
-    tip.style.top = (below + height > window.innerHeight - 8 ? Math.max(8, box.top - height - 6) : below) + "px";
+    tip.style.top = top + "px";
   }
-  function hideTip() { const tip = $("tip"); tip.hidden = true; tipRow = null; }
+  function hideTip() { const tip = $("tip"); if (!tip.hidden) tip.hidden = true; tipRow = null; }
   /** @param {HTMLElement} row */
   function rove(row) {
     const entry = live.find((item) => item.el === row);
     if (!entry) return;
-    for (const item of live) if (item.card === entry.card) item.el.setAttribute("tabindex", item === entry ? "0" : "-1");
+    for (const item of live) if (item.card === entry.card) setAttr(item.el, "tabindex", item === entry ? "0" : "-1");
   }
 
   /** @param {unknown} message */
@@ -692,42 +1102,63 @@
       status = msg.status && typeof msg.status === "object" ? msg.status : null;
       status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
       if (!dirty && msg.state) applyState(msg.state);
+      if (doc.visibilityState === "hidden") { deferred = true; return; }
       renderPreview();
       return;
     }
     if (msg.type !== "panel") return;
     const active = doc.activeElement;
-    const focus = active && active.getAttribute ? active.getAttribute("data-key") : null;
+    const hadFocus = active && active !== doc.body && active.getAttribute ? active.getAttribute("data-key") : null;
     const pressed = active && active.getAttribute ? active.getAttribute("data-value") : null;
     data = msg;
     injectBusy = false;
     status = msg.status && typeof msg.status === "object" ? msg.status : null;
     status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
     busy = false;
-    $("refresh").removeAttribute("data-busy");
+    const refreshEl = $("refresh");
+    if (refreshEl.hasAttribute("data-busy")) refreshEl.removeAttribute("data-busy");
     // The stored state only fills a panel the user has not changed yet; afterwards the panel leads.
     if (!dirty && msg.state) applyState(msg.state);
     if (SERVER_SEARCH.includes(msg.module)) {
       state.query[msg.module] = typeof msg.query === "string" ? msg.query : "";
-      if (!detail) query = state.query[msg.module];
-      const input = $("search");
-      if (input && input.value !== query) input.value = query;
-      const clear = $("search-clear");
-      if (clear) clear.hidden = !query;
+      if (!detail) {
+        const input = $("search");
+        const typing = input && doc.activeElement === input;
+        if (!typing || !query || msg.query === query) {
+          query = state.query[msg.module];
+          if (input && input.value !== query) input.value = query;
+        }
+      }
     }
-    render();
+    if (doc.visibilityState === "hidden") { deferred = true; return; }
+    deferred = false;
+    renderAll();
     chrome();
-    // A refresh redraws everything, so what had the keyboard gets it back.
-    const again = focus ? byKey.get(focus) : null;
-    if (again && again.focus) again.focus();
-    else if (pressed) {
+    // Keyed nodes are reused, so focus usually stays; restore it only when the node was replaced.
+    if (hadFocus && doc.activeElement !== active) {
+      const again = [...$("main").querySelectorAll("[data-key]")].find((el) => el.getAttribute("data-key") === hadFocus);
+      if (again && again.focus) again.focus();
+    } else if (pressed && doc.activeElement === doc.body) {
       const button = [...doc.querySelectorAll(".seg button")].find((item) => item.getAttribute("data-value") === pressed);
       if (button && button.focus) button.focus();
+    }
+  }
+  /** @param {HTMLElement} target */
+  function handleAct(target) {
+    const act = target.getAttribute("data-act");
+    if (act === "retry") { refresh(); return; }
+    if (act === "inject") { injectOp({ op: target.getAttribute("data-op") || "inject" }); return; }
+    if (act === "inject-auto-off") { injectOp({ op: "auto", minutes: 0 }); return; }
+    if (act === "inject-auto-on") {
+      const row = target.parentNode;
+      const input = row && row.querySelector ? row.querySelector(".inject__num") : null;
+      if (input) submitAuto(input);
     }
   }
 
   $("refresh").addEventListener("click", () => refresh());
   $("pin-select").addEventListener("change", (event) => { state.pinned = String(event.target.value || "auto"); save(); });
+  $("crumbs").addEventListener("click", (event) => { const btn = event.target.closest ? event.target.closest("button.back") : null; if (btn) back(); });
   $("tabs").addEventListener("keydown", (event) => {
     const at = MODULES.indexOf(state.module);
     const next = event.key === "ArrowRight" ? (at + 1) % MODULES.length : event.key === "ArrowLeft" ? (at + MODULES.length - 1) % MODULES.length : event.key === "Home" ? 0 : event.key === "End" ? MODULES.length - 1 : -1;
@@ -738,13 +1169,28 @@
     if (tab && tab.focus) tab.focus();
   });
   const main = $("main");
-  main.addEventListener("pointerover", (event) => { const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null; if (row) showTip(row); });
-  main.addEventListener("pointerout", (event) => { const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null; if (row && !(event.relatedTarget && row.contains(event.relatedTarget))) hideTip(); });
-  main.addEventListener("focusin", (event) => { const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null; if (row) { rove(row); showTip(row); } });
-  main.addEventListener("focusout", () => hideTip());
-  main.addEventListener("scroll", () => hideTip(), true);
+  main.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const actEl = target.closest("[data-act]");
+    if (actEl) { handleAct(actEl); return; }
+    const groupHead = target.closest("button.card__head[data-group]");
+    if (groupHead) { toggleGroup(groupHead.getAttribute("data-group") || ""); return; }
+    const row = target.closest("button.row[data-key]");
+    if (row) { const fn = actions.get(row.getAttribute("data-key") || ""); if (fn) fn(); }
+  });
+  main.addEventListener("change", (event) => {
+    const target = event.target;
+    if (target && target.getAttribute && target.getAttribute("data-act") === "inject-protocol") injectOp({ op: "protocol", protocol: target.value });
+  });
+  main.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target && target.getAttribute && target.getAttribute("data-act") === "inject-auto-num" && target.setCustomValidity) target.setCustomValidity("");
+  });
   main.addEventListener("keydown", (event) => {
-    const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null;
+    const target = event.target;
+    if (event.key === "Enter" && target && target.getAttribute && target.getAttribute("data-act") === "inject-auto-num") { event.preventDefault(); submitAuto(target); return; }
+    const row = target && target.closest ? target.closest(".meter[role=meter]") : null;
     const entry = row ? live.find((item) => item.el === row) : null;
     if (!entry) return;
     // The arrow keys walk the meters of the row's own card.
@@ -756,20 +1202,32 @@
     rove(order[next]);
     order[next].focus();
   });
+  main.addEventListener("pointerover", (event) => { const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null; if (row) showTip(row); });
+  main.addEventListener("pointerout", (event) => { const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null; if (row && !(event.relatedTarget && row.contains(event.relatedTarget))) hideTip(); });
+  main.addEventListener("focusin", (event) => { const row = event.target.closest ? event.target.closest(".meter[role=meter]") : null; if (row) { rove(row); showTip(row); } });
+  main.addEventListener("focusout", () => hideTip());
+  main.addEventListener("scroll", () => hideTip(), true);
   // Kettu closes a page that keeps the keyboard while the user types elsewhere, so give the
   // search box up as soon as the user moves on.
   window.addEventListener("blur", () => { const active = doc.activeElement; if (active && active !== doc.body && active.blur) active.blur(); });
 
+  const brand = doc.querySelector(".brand");
+  if (brand) brand.appendChild(createNode(iconV(MAGPIE_MARK.paths, "brand__mark", MAGPIE_MARK.viewBox)));
   if (host) {
-    if (host.onTheme) host.onTheme((/** @type {any} */ theme) => { if (theme && theme.mode) doc.documentElement.setAttribute("data-theme", theme.mode); });
-    if (host.onLocale) host.onLocale((/** @type {unknown} */ next) => { if (next) { locale = String(next); model = M.createModel(locale); chromeKey = ""; render(); chrome(); } });
+    if (host.onTheme) host.onTheme((/** @type {any} */ theme) => { if (theme && theme.mode && doc.documentElement.getAttribute("data-theme") !== theme.mode) doc.documentElement.setAttribute("data-theme", theme.mode); });
+    if (host.onLocale) host.onLocale((/** @type {unknown} */ next) => { if (next) { locale = String(next); model = M.createModel(locale); chromeKey = ""; previewKey = ""; renderAll(); chrome(); } });
     if (host.theme && host.theme.mode) doc.documentElement.setAttribute("data-theme", host.theme.mode);
+    else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) doc.documentElement.setAttribute("data-theme", "dark");
     if (host.onMessage) host.onMessage(receive);
     // Auto refresh is the panel's own clock: a message wakes the script, which is never kept running.
     window.setInterval(() => { if (state.auto && !busy && doc.visibilityState !== "hidden") refresh(); }, 60000);
     window.setInterval(tick, 30000);
+    if (doc.addEventListener) doc.addEventListener("visibilitychange", () => {
+      if (doc.visibilityState === "hidden") { hideTip(); return; }
+      if (deferred) { deferred = false; renderAll(); chrome(); tick(); }
+    });
     send({ type: "ready" });
   }
-  render();
+  renderAll();
   chrome();
 })();
