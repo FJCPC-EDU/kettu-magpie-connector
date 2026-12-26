@@ -672,7 +672,19 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
       if (name === "network.fetch") {
         fetches.push(args[0]);
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
-        const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] } : p.startsWith("/v1/magpie/usage") ? USAGE : p === "/v1/models" ? MODELS : {};
+        let rpc = null;
+        if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse((args[1] && args[1].body) || "{}"); } catch {} }
+        const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS
+          : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] }
+          : p.startsWith("/v1/magpie/usage") ? USAGE
+          : p === "/v1/models" ? MODELS
+          : p === "/v1/magpie/admin/library/skills" ? SKILLS
+          : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
+          : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call"
+            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: SKILL_BODY }] } }
+            : TOOLS)
+          : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: MEMORY }] } }
+          : {};
         return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       }
       throw new Error(`unexpected call ${name}`);
@@ -749,9 +761,8 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" }), undefined, "a null item from the only listener means no line under the composer");
     assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
 
-    // The plugin page is the same panel, and so is the fixed page in the sidebar.
-    assert.deepEqual(await answer("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true });
-    assert.equal(posted[posted.length - 1][0].type, "panel");
+    // The plugin page is a native detail view now; only the HTML panel talks by messages (and the sidebar page opens it).
+    assert.equal(await answer("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" }), undefined, "the plugin page no longer draws the HTML panel");
     const sidebarView = ext.slots.find((entry) => entry.slot === "sidebar.page").view;
     assert.deepEqual(await answer("ui.message", { view: sidebarView, frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true }, "the sidebar page opens the same panel as the session side panel");
 
@@ -781,7 +792,15 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     const list = await answer("view.data", { view: "dashboard-list", params: {} });
     assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
     assert.equal(await answer("view.data", { view: "dashboard", params: {} }), undefined, "Kettu draws the custom panel itself");
-    assert.equal(await answer("view.data", { view: "status", params: {} }), undefined);
+    const status = await answer("view.data", { view: "status", params: {}, locale: "zh-CN" });
+    assert.equal(validateView("detail", status, IDS), null, "the plugin page is answered as a native detail view");
+    assert.equal(status.title, "Magpie");
+    assert.deepEqual(status.badges[0], { text: "已连接", tone: "success" });
+    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
+    assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
+    assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.9");
+    assert.deepEqual(status.actions[0], { id: "open-panel", label: "打开 Magpie 面板", icon: "sparkles", primary: true, open: { view: "dashboard" } });
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];

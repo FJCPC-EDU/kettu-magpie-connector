@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.8-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.8"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.9-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.9"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -71,14 +71,14 @@
 | **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 <具体名称> / Bot <具体名称>，项目与 Bot 均显示 Kettu 提供的具体名称，不知道名称时回退保留标签）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行都用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），供应商标签带图标；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
-| **界面** | 会话右侧面板、插件页与左侧边栏的 Magpie 页都是插件自己的 HTML 面板（`custom` 视图）：顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
+| **界面** | 会话右侧面板与左侧边栏的 Magpie 页是插件自己的 HTML 面板（`custom` 视图）；插件页（设置 → 状态）是 Kettu 原生状态视图（`detail` 视图，类似 Kettu 网关）：显示连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入、插件版本以及「打开 Magpie 面板」「刷新状态」按钮，未配置或连接失败时给出修复提示。HTML 面板顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
 | **/命令** | 把 Magpie Library 的 Skill 映射为同名 `/命令`（如 `/ponytail`），MCP 服务映射为 `/mcp-<服务名>`；命令只提示智能体调用 `magpie_gateway__read_skill`、`magpie_gateway__list_mcp_tools`、`magpie_gateway__call_mcp` 等工具经网关读取或调用，不在本机安装 Skill 或 MCP，插件停用后命令随之移除。 |
 
 面板顶部用六个标签切换模块（额度、用量、模型、Skill、MCP、记忆），当前模块高亮；每个模块各有自己的查找框，Skill、MCP 与记忆的关键词由插件按名称、工具名、正文、原因、类型或标签查找。不声明支持自定义页面的端显示原生列表 `dashboard-list`：六个模块用底部按钮切换，除额度外每页 10 条，查找行固定在列表第一行。
 
 ### 插件自己的 HTML 面板与输入框状态条
 
-会话右侧面板的 `dashboard`、插件页的 `status` 与左侧边栏的 Magpie 页是同一个 `custom` HTML 面板（源文件在 `sh.kettu/ui/`），入口是会话右侧面板的插件分组、插件详情页的「状态」，以及左侧边栏的 **Magpie** 页（`sidebar.page` 槽位，id `magpie`，与总览、产物、定时任务、市场、用量并列；可在 Kettu 外观设置里隐藏）。页面在 Kettu 的封闭 frame 里运行，没有网络，也没有 Kettu 调用，只通过 `kettu.postMessage` / `kettu.onMessage` 与插件脚本交换数据，网关密钥不出脚本。额度页供应商卡片默认只显示标题和汇总条形图（账号明细收起，点击标题展开或收起；筛选时自动展开匹配的账号）；页面右上角只有刷新按钮，没有展开/折叠按钮；额度页只保留条形图，没有表格视图切换。额度页里可以选择把**某一个供应商**固定到输入框下方：选项有“自动（最需关注）”“不显示状态条”和各供应商，选择保存在插件自己的 storage 里，并在面板内预览状态条。输入框下方使用两个 Kettu 原生 `statusbar.item` 槽位（`quota-status`、`quota-status-2`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 这类多窗口供应商各占一条迷你进度条（5h 一条、7d 一条），标题分别为 `ChatGPT · 5h` / `ChatGPT · 7d`，每条数值为带前缀的百分比（中文 `已用：xx%` / `剩余：xx%`，随剩余/已用切换）；两条进度条使用同一个供应商颜色，不会出现 5h 和 7d 颜色不一致；鼠标移到额度条上时，悬停提示只显示刷新时间和该窗口的重置倒计时（如 `刷新 22:42 · 距 3h 20m`，超过一天为 `距 4d 4h`，到点显示 `已到点`），不再重复百分比、供应商名和余额，也不列出其它窗口；只有一个窗口的供应商只显示主条，第二条目清空；钱包余额有数值、无进度条。面板需要 Kettu 0.1.98 及以上，不声明支持自定义页面的端显示原生列表 `dashboard-list`。
+会话右侧面板的 `dashboard` 与左侧边栏的 Magpie 页是同一个 `custom` HTML 面板（源文件在 `sh.kettu/ui/`），入口是会话右侧面板的插件分组，以及左侧边栏的 **Magpie** 页（`sidebar.page` 槽位，id `magpie`，与总览、产物、定时任务、市场、用量并列；可在 Kettu 外观设置里隐藏）。插件详情页（设置 → 状态）的 `status` 是 Kettu 原生详情视图，见下文「原生状态页」。页面在 Kettu 的封闭 frame 里运行，没有网络，也没有 Kettu 调用，只通过 `kettu.postMessage` / `kettu.onMessage` 与插件脚本交换数据，网关密钥不出脚本。额度页供应商卡片默认只显示标题和汇总条形图（账号明细收起，点击标题展开或收起；筛选时自动展开匹配的账号）；页面右上角只有刷新按钮，没有展开/折叠按钮；额度页只保留条形图，没有表格视图切换。额度页里可以选择把**某一个供应商**固定到输入框下方：选项有“自动（最需关注）”“不显示状态条”和各供应商，选择保存在插件自己的 storage 里，并在面板内预览状态条。输入框下方使用两个 Kettu 原生 `statusbar.item` 槽位（`quota-status`、`quota-status-2`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 这类多窗口供应商各占一条迷你进度条（5h 一条、7d 一条），标题分别为 `ChatGPT · 5h` / `ChatGPT · 7d`，每条数值为带前缀的百分比（中文 `已用：xx%` / `剩余：xx%`，随剩余/已用切换）；两条进度条使用同一个供应商颜色，不会出现 5h 和 7d 颜色不一致；鼠标移到额度条上时，悬停提示只显示刷新时间和该窗口的重置倒计时（如 `刷新 22:42 · 距 3h 20m`，超过一天为 `距 4d 4h`，到点显示 `已到点`），不再重复百分比、供应商名和余额，也不列出其它窗口；只有一个窗口的供应商只显示主条，第二条目清空；钱包余额有数值、无进度条。面板需要 Kettu 0.1.98 及以上，不声明支持自定义页面的端显示原生列表 `dashboard-list`。
 
 ### 通过网关使用 Magpie 技能
 
@@ -102,7 +102,9 @@
   <img src="./assets/screenshots/dark.png" width="300" alt="深色主题下的额度面板">
 </p>
 
-插件详情页的「状态」直接显示同一个 HTML 面板（默认额度模块），顶部标签切换模块；没有单独的打开按钮。刷新：点击右上角刷新会重新读取网关；打开“自动刷新”后页面每分钟请求一次新读数。
+### 原生状态页（设置 → 状态）
+
+插件详情页的「状态」是 Kettu 原生 `detail` 视图（不再是 HTML 面板）：标题 `Magpie`，图标 `info`；副标题与徽章显示已连接 / 未配置 / 连接失败（成功 / 警告 / 危险色）以及模型注入状态（已注入 N 个模型 / 注入失败）。卡片字段依次是运行状态、网关地址（等宽）、额度读数（N 个供应商 · N 个账号）、模型数、Skill（来源与数量）、MCP 服务数、记忆（最近读取条数）、模型注入（已注入 N 个模型 · 协议 xxx，可带自动注入间隔）与插件版本；未配置或连接失败时追加「修复提示」字段，说明要填写的设置或检查项。卡片按钮为「打开 Magpie 面板」（主按钮，跳转左侧栏 `dashboard`）与「刷新状态」（清除缓存后重读）；插件页下方还有顶部快捷动作「打开 Magpie 面板」「刷新 Magpie 状态」。视图数据只使用带缓存的只读读取（`/v1/models`、额度、资源库与记忆），每次读取最长 5 秒、总预算 8 秒，超时回退到上一次统计，绝不强刷网关；`refreshSeconds` 为 60。左侧栏与会话侧栏仍使用下面的 HTML 面板。
 
 <a id="连接方式"></a>
 
@@ -149,7 +151,7 @@
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
 | `dashboard` | custom | 会话右侧面板 / 左侧边栏 Magpie 页 | 插件自己的 HTML 面板（`pane: true`，`sidebar.page` 槽位引用，`sh.kettu/ui/panel.html`）：顶部切换六个模块，额度只用条形图显示百分比（供应商卡片默认收起账号明细、下方显示汇总），含固定供应商选择器与输入框状态条预览、模型注入控件 |
-| `status` | custom | 插件页 | 与 `dashboard` 相同的 HTML 面板（`page: true`） |
+| `status` | detail | 插件页（设置 → 状态） | Kettu 原生状态视图（`page: true`，图标 `info`）：连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本，含「打开 Magpie 面板」「刷新状态」按钮 |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill-search` | form | 二级 | 输入关键词查找 Skill（文本输入框 + 查找提交），可查找全部来源或单个来源 |
 | `mcp-search` | form | 二级 | 输入 MCP 工具名查找包含该工具的 MCP 服务（文本输入框 + 查找提交） |
@@ -163,7 +165,7 @@
 ## 已知限制
 
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；原生回退列表只使用 Kettu 支持的文字和原生圆角标签（HTML 面板是插件自己的页面，不受此限制）。
-- HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组、插件详情页的「状态」和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（两个槽位 `quota-status`、`quota-status-2`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 各自一条进度条，同一供应商的两条使用同一颜色；每条刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；只有一个窗口时第二条目为空、不占位置；状态条选择“不显示”时两条都隐藏；未配置网关时自动隐藏。
+- HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；插件详情页的「状态」是 Kettu 原生 `detail` 视图；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（两个槽位 `quota-status`、`quota-status-2`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 各自一条进度条，同一供应商的两条使用同一颜色；每条刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；只有一个窗口时第二条目为空、不占位置；状态条选择“不显示”时两条都隐藏；未配置网关时自动隐藏。
 - 原生回退列表 `dashboard-list` 里，除额度外模型、用量、Skill、MCP 与记忆每页显示 10 条；HTML 面板不分页，一次列出网关返回的全部行。
 - 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条；Kettu 记忆后端同样受此限制，列表看不到第 50 条以后。插件响应上限 256 KiB；Kettu 记忆后端在记忆很长时会把 `memory_search` 的条数减半重试（50→25→…→1），单页条数可能变少，单条超过 256 KiB 时无法读取。
 - 项目记忆标签：通过 Kettu 记忆后端写入项目层时，插件自动加 `kettu` 与 `kettu-project-<projectKey>` 标签；全局层只加 `kettu`。智能体若直接使用 Kettu 外的 Magpie `memory_save` 工具写作，不会经过插件，因而默认没有项目标签；插件会在项目会话的首条消息附加一条提示（之后仅在记忆相关消息且间隔 30 分钟以上再次提示），告诉智能体该会话的项目标签，要求它在调用 Magpie `memory_save` 时传入同一标签。已有的历史全局记忆不会自动改写；面板显示项目标签时，`kettu-project-p-<哈希>` 这类可移植键在不知道项目名时直接显示键名而不是只显示 `p`。

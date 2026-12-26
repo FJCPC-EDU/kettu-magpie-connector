@@ -93,13 +93,20 @@ const ACTION_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 /** How long a gateway reading is reused before the plugin asks again. */
 const CACHE_MS = 60000;
 const PAGE_SIZE = 10;
-/** The plugin's own HTML panel: the `custom` views Kettu draws itself (the session side panel and
- * the plugin page), the plain list that stands in where it cannot, the slot whose compact line sits
- * under the composer, and where the panel keeps its own switches between openings. */
+/** The plugin's own HTML panel: the `custom` view Kettu draws itself (the session side panel and
+ * the left sidebar page), the plain list that stands in where it cannot, the slot whose compact
+ * line sits under the composer, and where the panel keeps its own switches between openings.
+ * The plugin page (`status`) is a native detail view of its own. */
 const PANEL_VIEW = "dashboard";
-const PANEL_PAGE_VIEW = "status";
-const PANEL_VIEWS = [PANEL_VIEW, PANEL_PAGE_VIEW];
 const PANEL_LIST = "dashboard-list";
+const STATUS_VIEW = "status";
+const PLUGIN_VERSION = "0.21.9";
+/** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
+const STATUS_READ_TIMEOUT_MS = 5000;
+const STATUS_BUDGET_MS = 8000;
+const STATUS_REFRESH_SECONDS = 60;
+/** How long the plugin page reuses the summaries it just read when Kettu asks again at once. */
+const STATUS_SNAPSHOT_MS = 10000;
 const QUOTA_STATUS_SLOT = "quota-status";
 const QUOTA_STATUS_SLOT_2 = "quota-status-2";
 const ISLAND_SLOT = "quota-island";
@@ -1069,6 +1076,8 @@ function createPluginApi(options = {}) {
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
   /** When the latest successful quota reading was fetched, for the status tooltip's refresh time. */
   let quotaReadAt = 0;
+  /** The last summaries the plugin page read, reused for a moment and if a later read does not finish in time. */
+  /** @type {{ at: number, sections: Result }|null} */ let statusLast = null;
   /** @type {"usd"|"cny"} */ let currencyMode = "usd";
   const fxState = { rate: 0, at: 0, tried: 0 };
   /** USD → CNY rate, fetched lazily only when costs are shown in yuan. @returns {Promise<number>} */
@@ -1264,7 +1273,7 @@ function createPluginApi(options = {}) {
     const off = disabled(); if (off) return off;
     const limit = input.limit === undefined ? 10 : input.limit;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) return fail("INPUT_INVALID", "Invalid memory limit");
-    const result = await adapter("memory", "query", { query: "", limit, recent: true });
+    const result = await adapter("memory", "query", input.timeoutMs ? { query: "", limit, recent: true, timeoutMs: input.timeoutMs } : { query: "", limit, recent: true });
     if (result.code) return result;
     if (!Array.isArray(result.entries)) return fail("RESPONSE_INVALID", "Memory entries must be an array");
     states.memory = { status: "ok" };
@@ -1346,11 +1355,11 @@ function createPluginApi(options = {}) {
   }
   /** The tools the gateway's MCP hub offers, grouped by the server that provides them.
    * Only the read-only JSON-RPC `tools/list` is sent; no tool is ever called.
-   * @returns {Promise<Result>} */
-  async function mcpTools() {
+   * @param {number} [timeoutMs] @returns {Promise<Result>} */
+  async function mcpTools(timeoutMs) {
     const off = disabled(); if (off) return off;
     return cached("mcp-tools", CACHE_MS, async () => {
-      const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: 15000 });
+      const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000 });
       if (result.code) return result;
       const list = object(result.result) && Array.isArray(result.result.tools) ? result.result.tools : null;
       if (!list) return fail("RESPONSE_INVALID", "MCP hub did not answer a tool list");
@@ -1424,7 +1433,7 @@ function createPluginApi(options = {}) {
   async function listResources(input = {}) {
     const off = disabled(); if (off) return off;
     if (input.fresh) { cache.delete("mcp-tools"); callCounts.clear(); }
-    const result = input.resources ? { resources: input.resources } : await adapter("library", "list", {});
+    const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs } : {});
     if (result.code) { states.resources = { status: result.code === "UNSUPPORTED" ? "unavailable" : "error", code: result.code }; return result; }
     if (!Array.isArray(result.resources)) return fail("RESPONSE_INVALID", "Expected resource list");
     const rejected = result.resources.filter(unsafeResource);
@@ -2394,8 +2403,157 @@ function createPluginApi(options = {}) {
     const [status, second] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale, readAt: quotaReadAt });
     return { version: 1, ok: true, pinned: resolved.pinned, status, second: second || null };
   }
-  /** @param {string} view @param {Input} params @returns {Promise<Result>} */
-  async function viewData(view, params = {}) {
+  /** The plugin page: a native detail view telling whether the gateway is reachable, its address,
+   * the counts read so far and the injection switches. Reads are bounded cached reads only and
+   * never force a refresh; a failed or slow read becomes a hint instead of an error page.
+   * @param {Input} [options] @returns {Promise<Result>} */
+  async function statusView(options = {}) {
+    const locale = str(options.locale) || "zh-CN";
+    const zh = !/^en/i.test(locale);
+    const t = (/** @type {string} */ cn, /** @type {string} */ en) => zh ? cn : en;
+    /** @param {number} count @param {string} one @param {string} many @returns {string} */
+    const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    const inject = injectState(options.inject);
+    const version = cutText(str(options.version) || PLUGIN_VERSION, 40) || PLUGIN_VERSION;
+    const origin = originOf(defaultOrigin);
+    /** What a reader can do about a failed read, by its code and the read it came from. */
+    const hintFor = (/** @type {unknown} */ value, /** @type {string} */ kind = "") => {
+      const key = str(value);
+      if (kind === "resources" && (key === "UNSUPPORTED" || key === "AUTH_UNAUTHORIZED")) return t("网关密钥需要「可写资源库」权限", "The gateway key needs the write-library permission");
+      if (kind === "memory" && (key === "MEMORY_UNAVAILABLE" || key === "UNSUPPORTED" || key === "AUTH_UNAUTHORIZED")) return t("网关密钥需要「任何电脑可用记忆」权限", "The gateway key needs the memory-on-any-computer permission");
+      if (key === "CONFIG_INVALID") return t("在插件设置中填写 Magpie 网关地址（例如 http://192.168.1.10:3425）", "Add the Magpie gateway address in the plugin settings (for example http://192.168.1.10:3425)");
+      if (key === "CREDENTIALS_MISSING" || key === "CREDENTIALS_INVALID") return t("在插件设置中填写 Magpie 网关 API 密钥", "Add the Magpie gateway API key in the plugin settings");
+      if (key === "CREDENTIALS_BRIDGE_UNAVAILABLE") return t("读取不到插件设置中的网关 API 密钥", "The gateway API key in the plugin settings cannot be read");
+      if (key === "UNSUPPORTED") return t("网关不支持此读取（检查网关版本与密钥权限）", "The gateway does not support this read (check its version and key permissions)");
+      if (key === "AUTH_UNAUTHORIZED") return t("检查插件设置中的 Magpie 网关 API 密钥与权限", "Check the gateway API key and its permissions in the plugin settings");
+      if (key === "GATEWAY_UNAVAILABLE") return t("无法连接网关，检查地址、端口与网络，或网关是否在运行", "Cannot reach the gateway; check the address, port, network and that it is running");
+      return failureHint(key, locale);
+    };
+    /** @param {string} label @param {unknown} value @param {boolean} [mono] @returns {Result} */
+    const field = (label, value, mono) => ({ label: cutText(label, VIEW_LIMITS.fieldLabel), value: cutText(str(value) || "—", VIEW_LIMITS.fieldValue), ...(mono ? { mono: true } : {}) });
+    const interval = inject.autoMinutes > 0 ? injectIntervalText(inject.autoMinutes) : null;
+    /** @type {Result|null} */ let injectBadge = null;
+    let injectionText;
+    if (inject.last && inject.last.ok) {
+      injectionText = t(`已注入 ${inject.last.count} 个模型 · 协议 ${inject.protocol}${interval ? ` · 每 ${interval} 自动注入` : ""}`, `Injected ${plural(inject.last.count, "model", "models")} · ${inject.protocol}${interval ? ` · auto every ${interval}` : ""}`);
+      injectBadge = { text: cutText(t(`已注入 ${inject.last.count} 个模型`, `Injected ${plural(inject.last.count, "model", "models")}`), VIEW_LIMITS.badgeText), tone: "success" };
+    } else if (inject.last && !inject.last.ok) {
+      injectionText = t(`上次注入失败 · ${inject.last.error || "INJECT_FAILED"}`, `Last injection failed · ${inject.last.error || "INJECT_FAILED"}`);
+      injectBadge = { text: t("注入失败", "Injection failed"), tone: "danger" };
+    } else {
+      injectionText = t("未注入（在 Magpie 面板的模型模块注入）", "Not injected (use Models in the Magpie panel)");
+    }
+    const actions = [
+      { id: "open-panel", label: t("打开 Magpie 面板", "Open Magpie Panel"), icon: "sparkles", primary: true, open: { view: PANEL_VIEW } },
+      { id: "refresh", label: t("刷新状态", "Refresh Status"), icon: "reload" }
+    ];
+    /** @type {string} */ let problem = "";
+    if (!origin) problem = "CONFIG_INVALID";
+    else {
+      const request = buildRequest({});
+      if (request.code) problem = str(request.code);
+      else {
+        const value = await credential();
+        if (value.code) problem = str(value.code);
+      }
+    }
+    const unconfigured = problem === "CONFIG_INVALID" || problem === "CREDENTIALS_MISSING" || problem === "CREDENTIALS_INVALID";
+    if (problem) {
+      const label = unconfigured ? t("未配置", "Not configured") : t("连接失败", "Connection failed");
+      const hint = hintFor(problem);
+      /** @type {Result[]} */ const badges = [{ text: label, tone: unconfigured ? "warning" : "danger" }];
+      if (injectBadge) badges.push(injectBadge);
+      return {
+        refreshSeconds: STATUS_REFRESH_SECONDS,
+        title: "Magpie",
+        subtitle: cutText(unconfigured ? t("尚未配置网关地址或 API 密钥，请在插件设置中填写。", "Gateway address or API key is not configured yet; fill them in the plugin settings.") : t(`无法连接 Magpie 网关（${problem}）：${hint}`, `Could not reach the Magpie gateway (${problem}): ${hint}`), VIEW_LIMITS.subtitle),
+        icon: "info",
+        badges: badges.slice(0, VIEW_LIMITS.badges),
+        fields: [
+          field(t("运行状态", "Status"), unconfigured ? label : t(`连接失败（${problem}）`, `Connection failed (${problem})`)),
+          field(t("网关地址", "Gateway address"), origin || t("未配置", "Not configured"), !!origin),
+          field(t("修复提示", "Hint"), hint),
+          field(t("模型注入", "Model injection"), injectionText),
+          field(t("插件版本", "Plugin version"), version, true)
+        ],
+        actions
+      };
+    }
+    /** @param {Promise<Result>} read @returns {Promise<Result>} */
+    const bounded = (read) => Promise.resolve(read).catch(() => fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later"));
+    /** @param {Result[]} answers @returns {Result} */
+    const sectionsOf = ([modelsResult, quotasResult, resourcesResult, memoryResult]) => {
+      /** @type {Result} */ const sections = {};
+      sections.models = modelsResult.code ? { ok: false, code: str(modelsResult.code) }
+        : { ok: true, count: Array.isArray(modelsResult.models) ? modelsResult.models.length : models.size };
+      sections.quotas = quotasResult.code ? { ok: false, code: str(quotasResult.code) }
+        : { ok: true, providers: new Set(quotasResult.entries.map((/** @type {Input} */ entry) => str(entry.provider) || str(entry.name))).size, accounts: quotasResult.entries.length };
+      if (resourcesResult.code) sections.resources = { ok: false, code: str(resourcesResult.code) };
+      else {
+        const list = Array.isArray(resourcesResult.resources) ? resourcesResult.resources : [];
+        const skills = list.filter((/** @type {Input} */ item) => item.type === "skill");
+        sections.resources = { ok: true, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size, mcp: list.filter((/** @type {Input} */ item) => item.type === "mcp").length };
+      }
+      sections.memory = memoryResult.code ? { ok: false, code: str(memoryResult.code) }
+        : { ok: true, count: Array.isArray(memoryResult.entries) ? memoryResult.entries.length : 0 };
+      return sections;
+    };
+    /** @type {Result} */ let sections;
+    if (statusLast && Date.now() - statusLast.at < STATUS_SNAPSHOT_MS) sections = statusLast.sections;
+    else {
+      const reads = Promise.all([
+        bounded(listModels({ timeoutMs: STATUS_READ_TIMEOUT_MS })),
+        bounded(readQuotas({ timeoutMs: STATUS_READ_TIMEOUT_MS })),
+        bounded(listResources({ timeoutMs: STATUS_READ_TIMEOUT_MS })),
+        bounded(recentMemory({ limit: 100, timeoutMs: STATUS_READ_TIMEOUT_MS }))
+      ]);
+      let timer;
+      const answers = await Promise.race([
+        reads,
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), STATUS_BUDGET_MS); })
+      ]);
+      if (timer) clearTimeout(timer);
+      if (answers) {
+        sections = sectionsOf(answers);
+        statusLast = { at: Date.now(), sections };
+      } else {
+        sections = statusLast ? statusLast.sections : {
+          models: { ok: false, code: "GATEWAY_UNAVAILABLE" }, quotas: { ok: false, code: "GATEWAY_UNAVAILABLE" },
+          resources: { ok: false, code: "GATEWAY_UNAVAILABLE" }, memory: { ok: false, code: "GATEWAY_UNAVAILABLE" }
+        };
+      }
+    }
+    const connected = [sections.models, sections.quotas, sections.resources, sections.memory].some((item) => item.ok === true);
+    const code = str(sections.models.code || sections.quotas.code || sections.resources.code || sections.memory.code || "GATEWAY_UNAVAILABLE");
+    /** @param {string} kind @param {Result} section @returns {string} */
+    const failedText = (kind, section) => t(`读取失败：${section.code}（${hintFor(section.code, kind)}）`, `Unavailable: ${section.code} (${hintFor(section.code, kind)})`);
+    /** @type {Result[]} */ const badges = [connected ? { text: t("已连接", "Connected"), tone: "success" } : { text: t("连接失败", "Connection failed"), tone: "danger" }];
+    if (injectBadge) badges.push(injectBadge);
+    const fields = [
+      field(t("运行状态", "Status"), connected ? t("已连接", "Connected") : t(`连接失败（${code}）`, `Connection failed (${code})`)),
+      field(t("网关地址", "Gateway address"), origin, true),
+      field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) : failedText("quotas", sections.quotas)),
+      field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) : failedText("models", sections.models)),
+      field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) : failedText("resources", sections.resources)),
+      field(t("MCP 服务", "MCP servers"), sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) : failedText("resources", sections.resources)),
+      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) : failedText("memory", sections.memory)),
+      field(t("模型注入", "Model injection"), injectionText),
+      field(t("插件版本", "Plugin version"), version, true)
+    ];
+    if (!connected) fields.push(field(t("修复提示", "Hint"), hintFor(code)));
+    return {
+      refreshSeconds: STATUS_REFRESH_SECONDS,
+      title: "Magpie",
+      subtitle: cutText(connected ? t("已连接到 Magpie 网关。", "Connected to the Magpie gateway.") : t(`无法连接 Magpie 网关（${code}）：${hintFor(code)}`, `Could not reach the Magpie gateway (${code}): ${hintFor(code)}`), VIEW_LIMITS.subtitle),
+      icon: "info",
+      badges: badges.slice(0, VIEW_LIMITS.badges),
+      fields: fields.slice(0, VIEW_LIMITS.fields),
+      actions
+    };
+  }
+  /** @param {string} view @param {Input} params @param {Input} [options] @returns {Promise<Result>} */
+  async function viewData(view, params = {}, options = {}) {
+    if (view === STATUS_VIEW) return statusView(options);
     if (view === PANEL_LIST) return dashboardView(params);
     if (view === "quota") return quotaDetail(params);
     if (view === "skill-group") return skillGroupView(params);
@@ -2418,6 +2576,18 @@ function createPluginApi(options = {}) {
   /** @param {string} view @param {string} action @param {Input} [request] @returns {Promise<Result>} */
   async function viewAction(view, action, request = {}) {
     const panel = view === PANEL_LIST;
+    if (view === STATUS_VIEW) {
+      const zh = !/^en/i.test(str(request.locale) || "zh-CN");
+      if (action === "open-panel") return { open: { view: PANEL_VIEW } };
+      if (action === "refresh") {
+        // Kettu then asks view.data again; drop the caches so this reading is fresh, without waiting here.
+        cache.delete("quotas");
+        cache.delete("mcp-tools");
+        statusLast = null;
+        return { notice: zh ? "状态已刷新" : "Status refreshed" };
+      }
+      return { notice: zh ? "已完成" : "Done" };
+    }
     // The same host sends a form's submit without its values: there is nothing to find with.
     if (action.endsWith("-filter-apply") && !object(request.values)) return { notice: "这里不能输入关键词，请在会话的 Magpie 面板里点查找那一行" };
     if (view === "skill-search") {
@@ -2809,12 +2979,13 @@ function createGatewayAdapters(api) {
     library: {
       confirmed: true,
       documentation: "Magpie gateway key APIs: GET /v1/magpie/admin/library/skills, GET /v1/magpie/admin/library/instructions, POST /mcp/magpie/hub (tools/list, get_skill)",
-      /** @returns {Promise<Result>} */
-      list: async () => {
+      /** @param {Input} [input] @returns {Promise<Result>} */
+      list: async (input = {}) => {
+        const timeoutMs = Math.min(Math.max(Number(input && input.timeoutMs) || 10000, 1000), 30000);
         const [skills, instructions, tools] = await Promise.all([
-          api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs: 10000 }),
-          api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs: 10000 }),
-          api.mcpTools()
+          api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs }),
+          api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs }),
+          api.mcpTools(timeoutMs)
         ]);
         if (skills.code) return skills;
         if (instructions.code) return instructions;
@@ -2844,7 +3015,7 @@ function createGatewayAdapters(api) {
       /** @param {Input} input @returns {Promise<Result>} */
       query: async (input) => {
         const wanted = Math.max(1, Number(input && input.limit) || 10);
-        const result = await api.mcpToolCall("/mcp/magpie/memory", "memory_search", { query: String(input && input.query || ""), limit: Math.min(50, wanted) });
+        const result = await api.mcpToolCall("/mcp/magpie/memory", "memory_search", { query: String(input && input.query || ""), limit: Math.min(50, wanted) }, Number(input && input.timeoutMs) || undefined);
         if (result.code) return result;
         const entries = parseMemorySearch(result.text);
         if (input && input.recent === true) entries.sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")));
@@ -2860,6 +3031,7 @@ exports.originOf = originOf;
 exports.statusError = statusError;
 exports.VIEW_LIMITS = VIEW_LIMITS;
 exports.VIEW_ICONS = VIEW_ICONS;
+exports.PLUGIN_VERSION = PLUGIN_VERSION;
 exports.VIEW_ID_PATTERN = VIEW_ID_PATTERN;
 exports.ACTION_ID_PATTERN = ACTION_ID_PATTERN;
 /** Checks what a plugin answers with, against the kind of view Kettu declared for it.
@@ -3011,8 +3183,8 @@ exports.validateActionResult = validateActionResult;
 // The following is the only Kettu binding. No Node/browser-only globals run here.
 if (typeof kettu !== "undefined") {
   /** @type {ReturnType<typeof createPluginApi>|undefined} */ let api;
-  const allViews = ["quota", "skill-search", "skill-group", "mcp-search", "memory-search", "skill", "resource-detail", "memory-detail", PANEL_LIST];
-  /** @type {Record<string, string>} */ const viewKinds = { [PANEL_LIST]: "list", quota: "list", "skill-search": "form", "skill-group": "list", "mcp-search": "form", "memory-search": "form", skill: "detail", "resource-detail": "detail", "memory-detail": "detail" };
+  const allViews = ["status", "quota", "skill-search", "skill-group", "mcp-search", "memory-search", "skill", "resource-detail", "memory-detail", PANEL_LIST];
+  /** @type {Record<string, string>} */ const viewKinds = { status: "detail", [PANEL_LIST]: "list", quota: "list", "skill-search": "form", "skill-group": "list", "mcp-search": "form", "memory-search": "form", skill: "detail", "resource-detail": "detail", "memory-detail": "detail" };
   /** An answer of the right shape that says why a view could not be read.
    * @param {string} kind @param {string} message @returns {Result} */
   function failedView(kind, message) {
@@ -3179,7 +3351,9 @@ async function panelStored() {
   kettu.on("view.data", async (/** @type {Input} */ request) => {
     const view = request && typeof request.view === "string" ? request.view : "";
     if (!allViews.includes(view)) return undefined;
-    try { return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}); }
+    /** @type {Input} */ const options = { locale: str(request && request.locale) || "zh-CN" };
+    if (view === STATUS_VIEW) options.inject = await injectStored();
+    try { return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}, options); }
     catch (error) { return failedView(viewKinds[view] || "list", String(error)); }
   });
   kettu.on("view.action", async (/** @type {Input} */ request) => {
@@ -3190,7 +3364,8 @@ async function panelStored() {
     catch (error) { return { error: cutText(String(error), VIEW_LIMITS.error) }; }
   });
   kettu.on("ui.message", async (/** @type {Input} */ request) => {
-    if (!object(request) || !PANEL_VIEWS.includes(request.view) || typeof request.frame !== "string" || !/^[0-9a-f]{32}$/.test(request.frame)) return undefined;
+    // Only the plugin's own HTML panel (`dashboard`) talks by messages; the plugin page is a native view.
+    if (!object(request) || request.view !== PANEL_VIEW || typeof request.frame !== "string" || !/^[0-9a-f]{32}$/.test(request.frame)) return undefined;
     const message = object(request.message) ? request.message : {};
     const locale = str(request.locale) || "zh-CN";
     try {
@@ -3262,6 +3437,20 @@ async function panelStored() {
     return { open: { view: PANEL_VIEW } };
   }
   kettu.on("slot.run", async (/** @type {Input} */ request) => statusSlotRun(request));
+  /** Actions in Search (shown as buttons on the plugin page too): open the panel or refresh the
+   * native status view. @param {Input} request @returns {Promise<Result|undefined>} */
+  async function actionRun(request) {
+    if (!object(request)) return undefined;
+    const action = str(request.action);
+    const locale = str(request.locale) || "zh-CN";
+    if (action === "open-magpie-panel") return { open: { view: PANEL_VIEW } };
+    if (action === "refresh-magpie-status") {
+      try { return await (await runtime()).viewAction(STATUS_VIEW, "refresh", { locale }); }
+      catch (error) { return { error: cutText(String(error), VIEW_LIMITS.error) }; }
+    }
+    return undefined;
+  }
+  kettu.on("action.run", async (/** @type {Input} */ request) => actionRun(request));
   kettu.on("slot.item", async (/** @type {Input} */ request) => {
     if (!object(request)) return undefined;
     const second = request.slot === "statusbar.item" && request.id === QUOTA_STATUS_SLOT_2;

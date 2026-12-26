@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const core = require("../sh.kettu/main.js");
-const { createPluginApi, createGatewayAdapters, providerRegistration, providerModelsFromGateway, injectState, injectIntervalText, injectIntervalMinutes, buildCommandPlan, skillCommandText, mcpCommandText, injectProviderBase } = core;
+const { createPluginApi, createGatewayAdapters, providerRegistration, providerModelsFromGateway, injectState, injectIntervalText, injectIntervalMinutes, buildCommandPlan, skillCommandText, mcpCommandText, injectProviderBase, validateView, validateActionResult } = core;
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
 const ext = manifest.extensions["sh.kettu"];
@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.21.8");
+  assert.equal(manifest.version, "0.21.9");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -221,12 +221,13 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
         networkCalls += 1;
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
         let rpc = null;
-        if (p === "/mcp/magpie/hub") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
+        if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }] }
           : p === "/v1/models" ? MODELS
-          : p === "/v1/magpie/admin/library/skills" ? { skills: [{ name: "ponytail", description: "Keep it small" }] }
+          : p === "/v1/magpie/admin/library/skills" ? { skills: [{ name: "ponytail", description: "Keep it small", repo: "acme/skills" }] }
           : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
           : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call" ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ok" }] } } : HUB_TOOLS)
+          : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: rpc && rpc.id, result: { content: [{ type: "text", text: "[m_1] fact, everywhere, 2026-12-20T10:00+08:00: 记忆正文\n" }] } }
           : {};
         return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       }
@@ -298,6 +299,38 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.deepEqual(addedCommands.map((command) => command.name).sort(), ["mcp-github", "mcp-magpie-memory", "ponytail"]);
     assert.equal(storage.get("commands").count, 3);
     assert.equal(removedCommands.length, 0);
+
+    // The plugin page is a native detail view carrying the stored injection state, while the HTML panel no longer answers it.
+    const ids = ext.views.map((view) => view.id);
+    assert.equal((await emit("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" })).find(Boolean), undefined, "the plugin page is not the HTML panel");
+    const status = (await emit("view.data", { view: "status", params: {}, locale: "zh-CN" })).find(Boolean);
+    assert.equal(validateView("detail", status, ids), null, "the status view answers a native detail view");
+    assert.equal(status.title, "Magpie");
+    assert.deepEqual(status.badges, [
+      { text: "已连接", tone: "success" },
+      { text: "已注入 2 个模型", tone: "success" }
+    ]);
+    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "1 个供应商 · 1 个账号");
+    assert.equal(status.fields.find((field) => field.label === "Skill").value, "1 个来源 · 1 个 Skill");
+    assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
+    assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
+    assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.9");
+    assert.deepEqual(status.actions, [
+      { id: "open-panel", label: "打开 Magpie 面板", icon: "sparkles", primary: true, open: { view: "dashboard" } },
+      { id: "refresh", label: "刷新状态", icon: "reload" }
+    ]);
+
+    // The Search actions open the side panel or refresh the status view's caches.
+    assert.deepEqual((await emit("action.run", { action: "open-magpie-panel", locale: "zh-CN" })).find(Boolean), { open: { view: "dashboard" } });
+    const refreshed = (await emit("action.run", { action: "refresh-magpie-status", locale: "zh-CN" })).find(Boolean);
+    assert.equal(validateActionResult(refreshed, ids), null);
+    assert.equal(refreshed.notice, "状态已刷新");
+    assert.equal((await emit("action.run", { action: "unknown", locale: "zh-CN" })).find(Boolean), undefined);
+    const beforeRefreshRead = networkCalls;
+    const reread = (await emit("view.data", { view: "status", params: {}, locale: "zh-CN" })).find(Boolean);
+    assert.equal(validateView("detail", reread, ids), null);
+    assert.ok(networkCalls > beforeRefreshRead, "a refresh drops the status snapshot so the view reads again");
 
     // The exported tool answers through the same gateway API.
     const listed = await loaded.list_mcp_tools({ server: "github" });
