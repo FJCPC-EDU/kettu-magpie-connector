@@ -35,7 +35,9 @@ Kettu 记忆：
 - 插件声明 tools、network.custom、network:open.er-api.com、prompt.attach、sessions.summary、sessions.content、providers.read、providers.register、background 和 extensions.register 权限：网关请求只会访问你填写的那个网关地址，不跟随重定向；只有在面板选择人民币显示时，才会向 open.er-api.com 请求美元兑人民币汇率（不带任何密钥），失败时使用 7.2 的默认汇率。prompt.attach、sessions.summary 与 sessions.content 只用于 session.beforeSend 钩子：查找消息里的 Magpie 与技能名并附加技能内容，以及在项目会话附加项目记忆标签提示；消息原文不会保存或外发。providers.read / providers.register 只用于把网关模型注册为 Kettu 本地模型服务商（密钥仍来自插件设置）；background 用于定时自动注入；extensions.register 只向 Kettu 注册 /命令，不安装本地 MCP 或 Skill。
 - 网关密钥只放在发往该网关的 Authorization 请求头里，不会出现在界面、日志或工具返回值中；list_quotas 不包含账号名称。
 - 面板视图只发出只读请求；invoke_model 与 call_mcp 可能消耗额度或调用外部服务。选择 Magpie 记忆后，Kettu 自己的记忆操作（remember / update_memory / forget_memory）会写入 Magpie 共享记忆。
-- 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。
+- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带 Tier 3 小型原生伴随程序（Go，源码在仓库 `native/magpie-companion/`，MIT；程序在 `sh.kettu/bin/magpie-companion-win32-x64.exe`，按需 `native.start` 启动）。原生程序不持有账号密钥、不调用 shell、不安装其它程序、无定时器，只在以下场景工作：面板「本机」卡显示本机局域网地址/主机名、本机代理状态与网关健康探测（仅本机与局域网连接，不带密钥）；你点击「导出」时把当前模块写成 Markdown/JSON 到设置中选定的文件夹（默认「下载」，单个文件 ≤ 约 200 KB）；你点击「导入」时读取设置中选中的本地 UTF-8 文本文件（≤ 200 KB，仅预览，不安装到本机）；你点击「复制」时把摘要写入系统剪贴板（仅 Windows）。缺失、启动失败或被停用时自动退回纯沙箱逻辑，原有功能不变。
+- 原生程序协议：每行一个 JSON。程序启动后写 hello；脚本发送带 `id` 的请求（`lan`、`proxy`、`gatewayProbe`、`probe`、`portIsFree`、`writeFile`、`readFile`、`copy`），程序以同一 `id` 回复 `{type:"reply",id,ok,data|error}`；未知类型不回包，非 JSON 行只进 stderr（插件日志）。脚本对每个请求设 4 秒超时，`native.exited` 后按 1 秒、2 秒退避最多重启 2 次，`down`/`stopped` 不自动重启，下次用户操作时重试。
+- 新增设置：`exportDir`（可选，导出文件夹）与 `importFile`（可选，导入文本文件）；都只影响你在面板中明确点击的导出/导入操作。
 - 「模型注入」只在 Kettu 本地注册模型服务商（`providers.register`，id `magpie`，密钥设置 `credential`，默认 bearer），不修改网关；Kettu 没有向插件通知模型页手动刷新的事件，模型页刷新由 Kettu 自己从网关 `/v1/models` 合并模型。
 
 已知限制：
@@ -49,6 +51,8 @@ Kettu 记忆：
 - 面板刷新：点击右上角刷新会重新读取；HTML 面板的“自动刷新”开关打开后每分钟由页面自己请求一次新读数。
 - Kettu 的系统灵动岛与托盘面板仅 macOS 提供；本插件用 `island.item` 槽位（id `quota-island`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）在 macOS 的 Kettu 灵动岛显示同一条额度，Windows 不显示该槽位；面板内不再显示灵动岛。Kettu 没有向插件通知模型页手动刷新的事件：模型页刷新由 Kettu 自己从网关 `/v1/models` 合并新模型，插件通过一键注入、后台自动注入与面板刷新时的重新注册更新服务商配置元数据。
 - 命令映射只引导智能体调用插件的网关工具，不安装本地 Skill/MCP 服务器；若要直接在 Kettu 使用 Magpie MCP，请在 Kettu MCP 库手动添加 http://<网关地址>/mcp/magpie/hub，请求头 Authorization: Bearer <网关密钥>。
+- 原生程序目前只随包提供 Windows x64 版本（受 10 MB 发布包体积限制没有附带 Linux 构建；源码在 `native/magpie-companion/`，可用 `node scripts/build-native.mjs --all` 构建并加入清单）；在其它系统或原生程序缺失时，插件自动退回沙箱逻辑。原生程序以 `path` 指向插件内文件，仅适用于本地/文件夹安装；发布 Marketplace 需要改为 GitHub Release 的 `url/sha256/size`（本次未发布）。
+- 原生程序的「本机」卡与导出/导入/复制只在原生程序回应时显示；没有它时面板与之前完全一致。
 
 图标与许可：图标为 Magpie 官方喜鹊标志（`https://usemagpie.ai/img/magpie.svg`），放在橙色渐变圆角主题底色上（`#ff8a3d` → `#e2440a`，参考 WorkBuddy 的 Kettu 主题色风格）；矢量源文件为 `plugins/magpie-gateway/assets/icon.svg`，`assets/icon.png` 是 512×512 渲染结果，侧边栏、输入框状态条与灵动岛槽位使用单色版 `sh.kettu/icon.svg`。喜鹊标志归 Magpie 项目所有，本插件不是 Magpie 的官方产品。
 

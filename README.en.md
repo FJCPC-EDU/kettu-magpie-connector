@@ -23,9 +23,9 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.14-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.14"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.0"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/gateway-Magpie-fa5615?style=flat-square&labelColor=27272a" alt="Magpie gateway"></a>
 </p>
@@ -129,7 +129,7 @@ The plugin only sends these requests to the gateway origin you entered:
 - The plugin declares `tools`, `network.custom`, `network:open.er-api.com`, `prompt.attach`, `sessions.summary`, `sessions.content`, `providers.read`, `providers.register`, `background` and `extensions.register`: gateway requests only go to the exact gateway origin you enter (redirects are rejected and text bodies are capped at 256 KiB); only when CNY display is chosen does it fetch the USD→CNY rate from `open.er-api.com` without any key, falling back to 7.2. `prompt.attach`, `sessions.summary` and `sessions.content` are used only by the `session.beforeSend` hook: to find Magpie and skill names and attach the matching `SKILL.md`, and to add a short Magpie project-tag hint on a project session's first message (and again on memory-related messages after a while) telling the agent which tag its project memories should carry. Message text is never stored or sent elsewhere, and only matching skill names go to the configured gateway. `providers.read` and `providers.register` only register gateway models as a local Kettu model provider (the key still comes from the plugin's secret setting); `background` runs auto injection; `extensions.register` only registers `/commands` with Kettu and installs no local MCP server or Skill.
 - The gateway key is sent only in the `Authorization` header of requests to that gateway and never appears in views, logs or tool results; `list_quotas` carries no account names.
 - Every panel view is read-only; `invoke_model` and `call_mcp` may spend quota or call external services. The plugin never changes gateway settings. Once Magpie Memory is chosen as Kettu's memory backend, Kettu's own memory tools (`remember`, `update_memory`, `forget_memory`, ...) read and write Magpie shared memory through the plugin.
-- The plugin runs in Kettu's QuickJS sandbox: no file access, no shell, no Node modules.
+- The plugin runs in Kettu's QuickJS sandbox (Tier 2) and ships a small Tier 3 native companion (Go, source in `native/magpie-companion/`, MIT; binary in `sh.kettu/bin/`, started on demand with `native.start`). The companion holds no account key, runs no shell, installs nothing, and only works when you act: the panel's **This computer** card shows LAN IPv4/host name, proxy state and a keyless gateway health probe (local/LAN connections only); **Export** writes the current module as Markdown/JSON to the folder chosen in settings (default Downloads, ≤~200 KB); **Import** reads a local UTF-8 text file named in settings (≤200 KB, preview only, nothing installed); **Copy** writes the clipboard. No timers; it exits with the script. Without it (or on failure) the plugin falls back to the sandbox logic unchanged.
 
 ## Tools
 
@@ -165,6 +165,7 @@ In Kettu the tools are exposed through its own MCP service as `magpie_gateway__<
 
 ## Known limitations
 
+- The companion binary shipped is Windows x64 only (`sh.kettu/bin/magpie-companion-win32-x64.exe`); on Linux/macOS no matching program is declared, so Kettu never starts it and the plugin uses the sandbox logic. `path` programs suit local/folder installs; Marketplace publishing would need a GitHub Release url/sha256/size (not published here). Linux builds can be built from source (`node scripts/build-native.mjs --all`) and added to the manifest, but the published-package size limit (10 MB) kept them out of this package.
 - Kettu Tier 2 list rows allow at most 4 native badges of 40 characters each, no custom images and no native progress bar; the native fallback list only uses Kettu's text and native rounded badges (the HTML panel is the plugin's own page and is not bound by this).
 - The HTML panel is a `custom` view from Kettu 0.1.98, opened from the Plugins group of the session side panel and the Magpie page in the left sidebar (the `sidebar.page` slot fills the main area with the same panel and can be hidden in Kettu's appearance settings); the plugin page's Status is a native `detail` view; Kettu has no plugin field to auto-open the side panel. The composer row uses one native `statusbar.item` entry `quota-status` (no item `icon`, so the slot's Magpie monochrome magpie mark `sh.kettu/icon.svg` is used): ChatGPT's 5h and 7d merge into one line whose progress and tone follow the most used window; the entry is polled at the 15-second minimum, and changing the pin or mode pushes an update at once; Do not show hides it; an unconfigured gateway hides it automatically.
 - In the native fallback list `dashboard-list` every module except quotas shows 10 rows per page; the HTML panel does not paginate and lists every row the gateway returns.
@@ -207,9 +208,11 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`: local mock contract and view tests (`plugins/magpie-gateway/test/`, 99 cases) with no network access.
+- `npm test`: local mock contract, view, panel, injection and Tier 3 native tests (`plugins/magpie-gateway/test/`, 144 cases) with no network access; on Windows `test/native.test.js` runs the packaged exe for protocol/export checks.
 - `npm run typecheck`: TypeScript checking of the plugin entry and sources through JSDoc.
-- `npm run validate`: scans `plugins/magpie-gateway` and checks the manifest, permissions, file paths, sizes, suspected secrets and icon format.
+- `npm run validate`: scans `plugins/magpie-gateway` and checks the manifest, permissions, native programs, file paths, sizes, suspected secrets and icon format.
+- `npm run build:native` (`node scripts/build-native.mjs --all`): rebuilds `native/magpie-companion` into `plugins/magpie-gateway/sh.kettu/bin/`; Go unit tests: `cd native/magpie-companion && go test ./...`.
+- Companion protocol: one JSON line each way. On start the program writes `{"type":"hello","program":"magpie-companion","version":"0.22.0",...}`; the script sends `{"id":"n1","type":"lan"|"probe"|"gatewayProbe"|"proxy"|"portIsFree"|"writeFile"|"readFile"|"copy",...}` and gets `{"type":"reply","id":"n1","ok":true,"data":{...}}` or `{"type":"reply","id":"n1","ok":false,"error":{"code":"...","message":"..."}}`. Unknown types get no reply; non-JSON lines go to stderr (plugin log). The script allow-lists request types, times out at 4 s, and after `native.exited` restarts at most twice with 1 s / 2 s backoff (`down`/`stopped` do not restart; the next user action retries).
 
 `plugins/magpie-gateway/sh.kettu/main.js` is the entry Kettu's sandbox actually runs; `plugins/magpie-gateway/src/` is a Node development adapter and is not loaded by the sandbox. The real-gateway scripts under `scripts/` (`e2e-magpie-gateway.js`, `simulate-kettu-views.js`) are read-only and need a local `config/magpie-gateway.local.json` (gateway origin and key, ignored by `.gitignore` and never published). See [`docs/views-and-models.md`](./docs/views-and-models.md) for design notes.
 

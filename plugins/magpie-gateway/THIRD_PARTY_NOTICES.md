@@ -15,6 +15,10 @@
 - **Kettu 插件 API** — 插件按公开的 Kettu 插件开发文档（https://www.kettu.sh/zh-CN/docs/plugins/writing/）编写；`@kettuai/plugin-api` 以 MIT License 发布（版权归 KettuAI 及其贡献者，以该包 LICENSE 为准），本插件不随包分发该包。Kettu 宿主程序以 AGPL-3.0 发布，本插件在 Kettu 的插件沙箱中仅通过公开插件 API 运行，不包含、不链接、不再分发 Kettu 宿主的源码或二进制。
 - **WorkBuddy** — 仅参考其 Kettu 主题配色风格（`#ff8a3d` → `#e2440a`）；未使用其代码或素材。
 
+## 插件自带原生程序
+
+- **magpie-companion**（`sh.kettu/bin/magpie-companion-win32-x64.exe`，源码在仓库 `native/magpie-companion/`）：本插件自身以 MIT License（Copyright (c) 2026 FJCPC-EDU）发布的 Go 程序，仅使用 Go 标准库（Go 运行时随二进制包含，Go 以 BSD-3-Clause 发布，见 https://go.dev/LICENSE ）。程序不包含任何第三方代码或素材。
+
 ## MIT License（上述 MIT 许可项目共用全文）
 
 Copyright (c) 2026 yetone
