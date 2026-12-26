@@ -100,7 +100,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.21.11";
+const PLUGIN_VERSION = "0.21.12";
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
 const STATUS_READ_TIMEOUT_MS = 5000;
 const STATUS_BUDGET_MS = 8000;
@@ -963,11 +963,27 @@ function quotaBarShown(bar, mode) {
   const remaining = num(bar && bar.remaining);
   return remaining === null ? 100 - used : Math.max(0, Math.min(100, remaining));
 }
-/** The word before a percent in the compact composer line: 已用：/剩余： in Chinese, Used:/Remaining: in English.
- * @param {string} mode @param {boolean} zh */
-function quotaStatusPrefix(mode, zh) {
-  if (zh) return mode === "used" ? "已用：" : "剩余：";
-  return mode === "used" ? "Used: " : "Remaining: ";
+/** The word before a percent in the compact composer line: 已用 / 剩余 in Chinese, used / left in
+ * English. @param {string} mode @param {boolean} zh */
+function quotaStatusWord(mode, zh) {
+  if (zh) return mode === "used" ? "已用" : "剩余";
+  return mode === "used" ? "used" : "left";
+}
+/** Kettu caps a statusbar text slot at 130 CSS px, so the provider name alone lives there: keep it
+ * within about 9 CJK characters or 18 Latin ones (wide characters count 2, others 1) and mark a cut
+ * with "…". @param {string} value */
+function statusNameText(value) {
+  const chars = Array.from(str(value));
+  /** @param {string} ch @returns {number} */
+  const widthOf = (ch) => ((ch.codePointAt(0) || 0) >= 0x2e80 ? 2 : 1);
+  if (chars.reduce((/** @type {number} */ sum, ch) => sum + widthOf(ch), 0) <= 18) return chars.join("");
+  let out = "", used = 0;
+  for (const ch of chars) {
+    const width = widthOf(ch);
+    if (used + width > 17) break;
+    out += ch; used += width;
+  }
+  return out.replace(/\s+$/, "") + "…";
 }
 /** Kettu's native tone for a meter from its used share: danger at 90%, warning at 70%, else success.
  * Kettu has only green, amber and red tones, so the panel preview uses `quotaStatusTier` for its
@@ -1007,30 +1023,30 @@ function quotaStatusItems(groups, options = {}) {
     group = list[best >= 0 ? best : 0];
   }
   const name = cutText(str(group.name || group.id) || (zh ? "额度" : "Quota"), 80);
+  const nameText = statusNameText(name);
   const bars = (Array.isArray(group.bars) ? group.bars : []).filter((/** @type {Input} */ bar) => quotaBarUsed(bar) !== null);
-  // What the hover tooltip says: one refresh time and the distance to this line's reset, never the
-  // percentages already drawn on the line (Kettu itself adds the plugin title as a second line).
+  // What the hover tooltip says: the full provider name and window, one refresh time and the
+  // distance to this line's reset, never the percentages already drawn on the line (Kettu itself
+  // adds the plugin title as a second line).
   const readAt = clockHM(num(options.readAt) || 0);
-  /** @param {unknown} resetsAt @returns {string} */
-  const compactDetail = (resetsAt) => cutText([
-    readAt ? (zh ? `刷新 ${readAt}` : `Refreshed ${readAt}`) : "",
-    resetDistanceCompact(resetsAt, zh)
-  ].filter(Boolean).join(" · "), 200);
   const problems = [
     group.errors ? (zh ? `${group.errors} 个账号异常` : `${group.errors} failed`) : "",
     group.cached ? (zh ? "含缓存读数" : "Cached") : ""
   ].filter(Boolean);
-  /** @param {unknown} resetsAt @returns {string} */
-  const detailWith = (resetsAt) => {
-    const base = compactDetail(resetsAt);
-    return problems.length ? cutText([base, ...problems].filter(Boolean).join(" · "), 200) : base;
-  };
+  /** @param {string} label @param {unknown} resetsAt @returns {string} */
+  const detailWith = (label, resetsAt) => cutText([
+    name,
+    label,
+    readAt ? (zh ? `刷新 ${readAt}` : `Refreshed ${readAt}`) : "",
+    resetDistanceCompact(resetsAt, zh),
+    ...problems
+  ].filter(Boolean).join(" · "), 200);
   if (!bars.length) {
-    if (group.balance) return [{ text: name, value: cutText(str(group.balance), 24), tone: "success", tier: "ok", icon: "chart", provider: cutText(str(group.id) || name, 80), detail: detailWith("") }, null];
+    if (group.balance) return [{ text: nameText, value: cutText(str(group.balance), 24), tone: "success", tier: "ok", icon: "chart", provider: cutText(str(group.id) || name, 80), detail: detailWith("", "") }, null];
     const unknown = group.kind === "incompatible" ? (zh ? "无法合并" : "Mixed units") : (zh ? "额度未知" : "Unknown");
-    return [{ text: name, value: cutText(unknown, 24), tone: group.errors ? "danger" : "neutral", icon: group.errors ? "alert" : "chart", detail: detailWith("") }, null];
+    return [{ text: nameText, value: cutText(unknown, 24), tone: group.errors ? "danger" : "neutral", icon: group.errors ? "alert" : "chart", detail: detailWith("", "") }, null];
   }
-  const prefix = quotaStatusPrefix(mode, zh);
+  const word = quotaStatusWord(mode, zh);
   // All windows of one provider share one tone, so the 5h and 7d text colors match; the tone follows
   // the most used window of the picked lines.
   const pickedBefore = bars.length === 2 ? bars : bars.map((/** @type {Input} */ bar, index) => ({ bar, index, used: quotaBarUsed(bar) || 0 }))
@@ -1041,15 +1057,25 @@ function quotaStatusItems(groups, options = {}) {
   /** @param {Input} bar @param {boolean} withLabel @returns {Result} */
   const statusLine = (bar, withLabel) => {
     const shown = quotaBarShown(bar, mode);
-    const label = bar.total ? (zh ? "总积分" : "Total credits") : shortWindowName(str(bar.name));
-    const value = `${prefix}${shown === null ? "—" : quotaPercentText(shown)}`;
+    const isTotal = bar.total === true;
+    const label = isTotal ? (zh ? "总积分" : "Credits") : cutText(shortWindowName(str(bar.name)), 40);
+    const fullLabel = isTotal ? (zh ? "总积分" : "Total credits") : cutText(shortWindowName(str(bar.name)), 80);
+    const amount = shown === null ? "—" : quotaPercentText(shown);
+    const tail = ` ${word} ${amount}`;
+    const labeled = withLabel || isTotal;
+    let value = labeled && label ? `${label}${tail}` : `${word} ${amount}`;
+    if (value.length > 24) {
+      const room = Math.max(0, 24 - tail.length);
+      const short = room > 1 ? cutText(label, room - 1).replace(/\s+$/, "") + "…" : "";
+      value = short ? `${short}${tail}` : `${word} ${amount}`;
+    }
     /** @type {Result} */ const item = {
-      text: withLabel && label ? cutText(`${name} · ${label}`, 80) : name,
+      text: nameText,
       value: cutText(value, 24),
       tone: providerTone,
       tier: providerTier,
       provider: cutText(str(group.id) || name, 80),
-      detail: detailWith(bar.resetsAt)
+      detail: detailWith(fullLabel, bar.resetsAt)
     };
     item.icon = "chart";
     if (shown !== null) item.progress = Math.round(Math.max(0, Math.min(100, shown)));

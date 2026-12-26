@@ -108,11 +108,16 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.equal(shown.includes("Bearer"), false);
   assert.equal(shown.includes("token estimate"), false, "a bucket the plugin never counts is not a bar");
   assert.equal(shown.includes("sign-in refused"), false, "the gateway's own error text is not shown");
-  // The tooltip carries one refresh time and the reset countdown, never the percentages twice.
-  assert.match(message.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/, "the first window's tooltip shows the refresh time and its own reset countdown");
-  assert.match(message.statusSecond.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
+  // The tooltip carries the full provider and window, one refresh time and the reset countdown,
+  // never the percentages twice.
+  assert.equal(message.status.text, "ChatGPT", "the line itself shows only the short provider name");
+  assert.equal(message.status.value, "5h 已用 69%");
+  assert.equal(message.statusSecond.text, "ChatGPT");
+  assert.equal(message.statusSecond.value, "7d 已用 15%");
+  assert.match(message.status.detail, /^ChatGPT · 5h · 刷新 \d{2}:\d{2} · (?:距 |已到点)/, "the first window's tooltip names the provider and window, refresh time and its own reset countdown");
+  assert.match(message.statusSecond.detail, /^ChatGPT · 7d · 刷新 \d{2}:\d{2} · (?:距 |已到点)/);
   assert.equal(message.status.detail.includes("69%"), false, "the percentage is not repeated in the tooltip");
-  assert.equal(message.status.detail.includes("ChatGPT"), false, "the provider name is not repeated in the tooltip");
+  assert.equal(message.status.detail.includes("ChatGPT"), true, "the full provider name stays in the tooltip while the line shows the short name");
   assert.equal(message.status.icon, "chart", "status lines carry the Magpie slot icon rather than a provider mark");
   assert.equal(message.status.tier, "warn");
   assert.equal(message.status.progress, 69);
@@ -174,49 +179,56 @@ test("P-003 the status line under the composer follows the pinned provider and m
   const { api } = makeHarness();
   const auto = await api.quotasStatus({ state: {}, locale: "zh-CN" });
   assert.equal(auto.ok, true);
-  assert.equal(auto.status.text, "ChatGPT · 5h", "automatic picks the provider with the highest used share");
-  assert.equal(auto.status.value, "剩余：31%");
+  assert.equal(auto.status.text, "ChatGPT", "automatic picks the provider with the highest used share, showing only its short name");
+  assert.equal(auto.status.value, "5h 剩余 31%", "the window and its percent both stay on the value line");
   assert.equal(auto.status.progress, 31, "the bar draws the remaining share in remaining mode");
   assert.equal(auto.status.tone, "success");
   assert.equal(auto.status.tier, "warn", "69% used is the yellow tier");
   assert.equal(auto.status.icon, "chart", "status lines carry the Magpie slot icon rather than a provider mark");
-  assert.match(auto.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
-  assert.equal(auto.second.text, "ChatGPT · 7d");
-  assert.equal(auto.second.value, "剩余：85%");
+  assert.match(auto.status.detail, /^ChatGPT · 5h · 刷新 \d{2}:\d{2} · (?:距 |已到点)/);
+  assert.equal(auto.second.text, "ChatGPT");
+  assert.equal(auto.second.value, "7d 剩余 85%");
   assert.equal(auto.second.progress, 85);
   assert.equal(auto.second.tone, "success");
   assert.equal(auto.second.tier, "warn");
 
   const used = await api.quotasStatus({ state: { pinned: "provider:codex", mode: "used" }, locale: "en" });
-  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
-  assert.match(used.status.detail, /^Refreshed \d{2}:\d{2} · (?:in |due)/);
-  assert.deepEqual({ ...used.second, detail: "" }, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 15 });
+  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT", value: "5h used 69%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
+  assert.match(used.status.detail, /^ChatGPT · 5h · Refreshed \d{2}:\d{2} · (?:in |due)/);
+  assert.deepEqual({ ...used.second, detail: "" }, { text: "ChatGPT", value: "7d used 15%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 15 });
 
   const wb = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "zh-CN" });
   assert.equal(wb.status.text, "WorkBuddy");
-  assert.equal(wb.status.value, "剩余：70.81%");
+  assert.equal(wb.status.value, "总积分 剩余 70.81%", "a single total-credits window names itself in the value");
+  assert.equal(wb.status.value.length <= 24, true);
   assert.equal(wb.status.progress, 71);
-  assert.match(wb.status.detail, /^刷新 \d{2}:\d{2}/);
+  assert.match(wb.status.detail, /^WorkBuddy · 总积分 · 刷新 \d{2}:\d{2}/);
   assert.match(wb.status.detail, /1 个账号异常/);
   assert.equal(wb.status.detail.includes("70.81%"), false, "the total credits percent is not repeated in the tooltip");
   assert.equal(wb.second, null, "a provider with one window shows no second line");
+  const wbEn = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "en" });
+  assert.equal(wbEn.status.value, "Credits left 70.81%");
+  assert.equal(wbEn.status.value.length <= 24, true, "the English total-credits value still fits 24 characters");
+  assert.match(wbEn.status.detail, /^WorkBuddy · Total credits · Refreshed \d{2}:\d{2}/);
 
   const wallet = await api.quotasStatus({ state: { pinned: "provider:ac" }, locale: "zh-CN" });
   assert.deepEqual({ ...wallet.status, detail: "" }, { text: "AC", value: "$745.19", tone: "success", tier: "ok", icon: "chart", provider: "ac", detail: "" }, "a wallet has no progress bar");
-  assert.match(wallet.status.detail, /^刷新 \d{2}:\d{2}$/, "a wallet's tooltip shows only the refresh time");
+  assert.match(wallet.status.detail, /^AC · 刷新 \d{2}:\d{2}$/, "a wallet's tooltip names it and shows the refresh time");
   assert.equal(wallet.second, null);
 
   const failed = await api.quotasStatus({ state: { pinned: "provider:om" }, locale: "zh-CN" });
+  assert.equal(failed.status.text, "OM");
   assert.equal(failed.status.value, "额度未知");
   assert.equal(failed.status.tone, "danger");
   assert.equal(failed.status.icon, "alert");
+  assert.match(failed.status.detail, /^OM · 刷新 \d{2}:\d{2} · 1 个账号异常$/);
   assert.equal("progress" in failed.status, false);
   assert.equal(failed.second, null);
 
   const hidden = await api.quotasStatus({ state: { pinned: "none" } });
   assert.deepEqual(hidden, { version: 1, ok: true, status: null, second: null, pinned: "none" }, "choosing not to show a bar hides it");
   const missing = await api.quotasStatus({ state: { pinned: "provider:gone" }, locale: "zh-CN" });
-  assert.equal(missing.status.text, "ChatGPT · 5h", "a pinned provider that vanished falls back to automatic instead of showing an empty line");
+  assert.equal(missing.status.text, "ChatGPT", "a pinned provider that vanished falls back to automatic instead of showing an empty line");
   assert.equal(missing.pinned, "auto");
 });
 
@@ -230,25 +242,94 @@ test("P-004 the status item stays compact and carries a tone for every threshold
   const one = oneResult.status;
   assert.equal(one.tone, "danger", "90% or more is danger");
   assert.equal(one.progress, 5);
-  assert.equal(one.text.length <= 80, true);
+  assert.equal(one.text, "Provider With A V…", "the line text is cut to fit Kettu's narrow 130px slot");
+  assert.equal(one.text.length <= 18, true);
   assert.equal(one.value.length <= 24, true);
-  assert.equal(one.value, "剩余：5%", "each percent carries its used/remaining word");
+  assert.equal(one.value, "5h 剩余 5%", "each percent carries its window and used/remaining word");
+  assert.equal(oneResult.second.text, "Provider With A V…", "both windows share the same short provider name");
+  assert.equal(oneResult.second.value, "7d 剩余 60%", "two windows become two progress lines, each with its own window label");
   assert.equal(one.detail.length <= 200, true);
-  assert.match(one.detail, /^刷新 \d{2}:\d{2}$/, "a window without a reset time shows only the refresh time");
+  assert.match(one.detail, /^Provider With A Very Long Display Name That Must Be Cut To Fit The Compact Statu · 5h · 刷新 \d{2}:\d{2}$/, "the tooltip keeps the full provider name and window name and the refresh time");
+  assert.match(oneResult.second.detail, /· 7d · 刷新 \d{2}:\d{2}$/);
   assert.equal(one.detail.includes("5%"), false, "the percentages are not repeated in the tooltip");
-  assert.equal(oneResult.second.value, "剩余：60%", "two windows become two progress lines, each with its own tone");
   assert.equal(oneResult.second.progress, 60);
   assert.equal(oneResult.second.tone, "danger", "both lines share the provider's tone so the 5h and 7d text colors match");
   const two = (await api.quotasStatus({ state: { pinned: "provider:two" }, locale: "zh-CN" })).status;
+  assert.equal(two.text, "Two");
   assert.equal(two.tone, "warning", "70% is warning");
   assert.equal(two.progress, 30);
-  assert.equal(two.value, "剩余：30%");
+  assert.equal(two.value, "剩余 30%", "a single window needs no window label in the value");
   const three = (await api.quotasStatus({ state: { pinned: "provider:three" }, locale: "zh-CN" })).status;
   assert.equal(three.tone, "success");
   assert.equal(three.progress, 88);
+  assert.equal(three.value, "剩余 88%");
   const used = (await api.quotasStatus({ state: { pinned: "provider:two", mode: "used" }, locale: "zh-CN" })).status;
   assert.equal(used.progress, 70);
-  assert.equal(used.value, "已用：70%");
+  assert.equal(used.value, "已用 70%");
+});
+
+test("P-020 long bilingual names keep a short text, a labeled value and a complete tooltip", async () => {
+  const longZh = "商汤小浣熊家族企业专属长名称";
+  const longEn = "Acme Enterprise Long Provider Display Name For Statusbar";
+  const walletZh = "钱包供应商超长名称测试账号";
+  const brokenZh = "异常供应商超长名称测试账号";
+  const { api } = makeHarness({ quotaData: { data: [
+    { provider: "sense", name: longZh, user: "u1", windows: [{ name: "5 hours", used: 76, remaining: 24, resetsAt: "2026-12-19T09:00:47Z" }, { name: "7 days", used: 14, remaining: 86, resetsAt: "2026-12-26T09:00:47Z" }] },
+    { provider: "acme", name: longEn, user: "u2", windows: [{ name: "30 days", used: 20, remaining: 80 }] },
+    { provider: "wide", name: "Wide", user: "u3", windows: [{ name: "window-number-0-with-a-long-name", used: 50, remaining: 50 }, { name: "window-number-1-with-a-long-name", used: 10, remaining: 90 }] },
+    { provider: "wallet", name: walletZh, kind: "balance", balance: "$12.34", windows: [] },
+    { provider: "broken", name: brokenZh, kind: "balance", error: "boom", windows: [] }
+  ] } });
+  const zh = await api.quotasStatus({ state: { pinned: "provider:sense" }, locale: "zh-CN" });
+  assert.equal(zh.status.text, "商汤小浣熊家族企…", "a long Chinese provider name is cut to fit the 130px text slot");
+  assert.equal(zh.status.text.length, 9, "8 CJK characters plus the ellipsis");
+  assert.equal(zh.status.value, "5h 剩余 24%");
+  assert.equal(zh.second.text, zh.status.text);
+  assert.equal(zh.second.value, "7d 剩余 86%");
+  for (const item of [zh.status, zh.second]) {
+    assert.equal(item.value.length <= 24, true, "the value fits Kettu's 24-character value limit");
+    assert.equal(item.detail.length <= 200, true);
+    assert.equal(item.detail.includes(longZh), true, "the tooltip keeps the complete provider name");
+  }
+  assert.match(zh.status.detail, /· 5h · 刷新 \d{2}:\d{2} · (?:距 |已到点)/);
+  assert.match(zh.second.detail, /· 7d · 刷新 \d{2}:\d{2} · (?:距 |已到点)/);
+  const en = await api.quotasStatus({ state: { pinned: "provider:sense" }, locale: "en" });
+  assert.equal(en.status.text, zh.status.text);
+  assert.equal(en.status.value, "5h left 24%");
+  assert.equal(en.second.value, "7d left 86%");
+  assert.match(en.status.detail, new RegExp("^" + longZh.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " · 5h · Refreshed \\d{2}:\\d{2} · (?:in |due)"));
+  assert.match(en.second.detail, /· 7d · Refreshed \d{2}:\d{2} · (?:in |due)/);
+  assert.equal(en.status.value.length <= 24 && en.second.value.length <= 24, true);
+
+  const acmeZh = await api.quotasStatus({ state: { pinned: "provider:acme" }, locale: "zh-CN" });
+  assert.equal(acmeZh.status.text, "Acme Enterprise L…");
+  assert.equal(acmeZh.status.text.length, 18);
+  assert.equal(acmeZh.status.value, "剩余 80%");
+  assert.equal(acmeZh.second, null);
+  assert.equal(acmeZh.status.detail.includes(longEn), true);
+  assert.match(acmeZh.status.detail, /· 30d · 刷新 \d{2}:\d{2}$/);
+  const acmeEn = await api.quotasStatus({ state: { pinned: "provider:acme", mode: "used" }, locale: "en" });
+  assert.equal(acmeEn.status.value, "used 20%");
+  assert.match(acmeEn.status.detail, /· 30d · Refreshed \d{2}:\d{2}$/);
+
+  const wide = await api.quotasStatus({ state: { pinned: "provider:wide" }, locale: "zh-CN" });
+  assert.equal(wide.status.value.length, 24, "a long window name is shortened so the value stays within 24 characters");
+  assert.equal(wide.status.value, "window-number-0-… 剩余 50%");
+  assert.equal(wide.second.value.length <= 24, true);
+  assert.match(wide.second.value, / 剩余 90%$/);
+
+  const wallet = await api.quotasStatus({ state: { pinned: "provider:wallet" }, locale: "zh-CN" });
+  assert.equal(wallet.status.text, "钱包供应商超长名…");
+  assert.equal(wallet.status.value, "$12.34");
+  assert.equal(wallet.status.detail.includes(walletZh), true);
+  assert.match(wallet.status.detail, /^钱包供应商超长名称测试账号 · 刷新 \d{2}:\d{2}$/);
+  assert.equal(wallet.second, null);
+  const broken = await api.quotasStatus({ state: { pinned: "provider:broken" }, locale: "zh-CN" });
+  assert.equal(broken.status.text, "异常供应商超长名…");
+  assert.equal(broken.status.value, "额度未知");
+  assert.equal(broken.status.tone, "danger");
+  assert.equal(broken.status.detail.includes(brokenZh), true);
+  assert.match(broken.status.detail, /^异常供应商超长名称测试账号 · 刷新 \d{2}:\d{2} · 1 个账号异常$/);
 });
 
 test("P-005 a budget of accounts is spread over the providers, and each says what it left out", async () => {
@@ -290,7 +371,14 @@ test("P-006 a failed read tells the panel the code and what to do, and the statu
   const status = await api.quotasStatus({ state: {}, locale: "en" });
   assert.equal(status.ok, false);
   assert.equal(status.code, "CREDENTIALS_MISSING");
+  assert.equal(status.status.text, "Magpie quotas", "the error line stays short enough for the statusbar");
   assert.equal(status.status.value, "Unavailable");
+  assert.match(status.status.detail, /^CREDENTIALS_MISSING · /);
+  assert.equal(status.status.detail.length <= 200, true);
+  const statusZh = await api.quotasStatus({ state: {}, locale: "zh-CN" });
+  assert.equal(statusZh.status.text, "Magpie 额度");
+  assert.equal(statusZh.status.value, "读取失败");
+  assert.match(statusZh.status.detail, /^CREDENTIALS_MISSING · /);
 });
 
 test("P-007 a key-looking account name is never shown as one", async () => {
@@ -708,21 +796,23 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(posted[0][0].type, "panel");
     assert.equal(posted[0][0].module, "quotas");
     assert.equal(posted[0][0].state.pinned, "auto");
-    assert.equal(posted[0][0].status.text, "ChatGPT · 5h");
-    assert.equal(posted[0][0].status.value, "剩余：31%");
-    assert.equal(posted[0][0].statusSecond.text, "ChatGPT · 7d");
+    assert.equal(posted[0][0].status.text, "ChatGPT");
+    assert.equal(posted[0][0].status.value, "5h 剩余 31%");
+    assert.equal(posted[0][0].statusSecond.text, "ChatGPT");
+    assert.equal(posted[0][0].statusSecond.value, "7d 剩余 85%");
     assert.equal(setItems.length, 2, "opening the panel syncs both status-bar lines");
     assert.equal(setItems[0][0], "quota-status");
-    assert.equal(setItems[0][1].text, "ChatGPT · 5h");
-    assert.equal(setItems[0][1].value, "剩余：31%");
+    assert.equal(setItems[0][1].text, "ChatGPT");
+    assert.equal(setItems[0][1].value, "5h 剩余 31%");
     assert.deepEqual(setItems[0][2], { refreshSeconds: 15 });
     assert.equal(setItems[1][0], "quota-status-2");
-    assert.equal(setItems[1][1].text, "ChatGPT · 7d");
-    assert.equal(setItems[1][1].value, "剩余：85%");
+    assert.equal(setItems[1][1].text, "ChatGPT");
+    assert.equal(setItems[1][1].value, "7d 剩余 85%");
     assert.equal(setItems[1][1].progress, 85);
     assert.deepEqual(setItems[1][2], { refreshSeconds: 15 });
     const pulledSecond = await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" });
-    assert.equal(pulledSecond.text, "ChatGPT · 7d", "the second slot reads the second window of the same stored pin");
+    assert.equal(pulledSecond.text, "ChatGPT");
+    assert.equal(pulledSecond.value, "7d 剩余 85%", "the second slot reads the second window of the same stored pin");
 
     // A route to another module keeps the current module's keyword and stores the module.
     assert.deepEqual(await page({ type: "route", route: { module: "models" } }), { sent: true });
@@ -740,7 +830,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
     assert.equal(posted[3][0].type, "status");
     assert.equal(posted[3][0].status.text, "WorkBuddy");
-    assert.equal(posted[3][0].status.value, "已用：29.19%");
+    assert.equal(posted[3][0].status.value, "总积分 已用 29.19%");
     assert.equal(posted[3][0].status.progress, 29);
     assert.equal(posted[3][0].statusSecond, null, "a single-window provider has no second line");
     const stateItems = setItems.slice(-2);
@@ -799,7 +889,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.11");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.12");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
   } finally {
     delete globalThis.kettu;
