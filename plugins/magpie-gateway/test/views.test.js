@@ -1351,7 +1351,7 @@ test("V-032 a reset-less single window keeps its text, capabilities are written 
   assert.equal(wide.subtitle.split("\n")[1], "图片 · 音频 · 视频 · PDF · 图片输出", "every capability is written, none cut");
 });
 
-test("V-033 the plugin page is a native detail view with connection, counts, injection and actions", async () => {
+test("V-033 the plugin page is a native detail view with connection, counts and injection, no inner actions", async () => {
   const { api } = makeViewHarness();
   const inject = { protocol: "gemini", autoMinutes: 30, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } };
   const data = await api.viewData("status", {}, { locale: "zh-CN", inject });
@@ -1374,13 +1374,10 @@ test("V-033 the plugin page is a native detail view with connection, counts, inj
   assert.equal(value("MCP 服务").value, "2 个");
   assert.equal(value("记忆（最近）").value, "2 条");
   assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
-  assert.equal(value("插件版本").value, "0.21.9");
+  assert.equal(value("插件版本").value, "0.21.10");
   assert.equal(value("插件版本").mono, true);
   assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
-  assert.deepEqual(data.actions, [
-    { id: "open-panel", label: "打开 Magpie 面板", icon: "sparkles", primary: true, open: { view: "dashboard" } },
-    { id: "refresh", label: "刷新状态", icon: "reload" }
-  ]);
+  assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
   const english = await api.viewData("status", {}, { locale: "en", inject });
   assert.equal(validateView("detail", english, IDS), null);
   assert.equal(english.subtitle, "Connected to the Magpie gateway.");
@@ -1394,9 +1391,8 @@ test("V-033 the plugin page is a native detail view with connection, counts, inj
   assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
-  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.21.9");
-  assert.equal(english.actions[0].label, "Open Magpie Panel");
-  assert.equal(english.actions[1].label, "Refresh Status");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.21.10");
+  assert.equal("actions" in english, false);
   const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");
   const failedInject = await makeViewHarness().api.viewData("status", {}, { locale: "en", inject: { last: { at: "2026-12-24T10:00:00Z", ok: false, count: 0, error: "PROVIDERS_UNAVAILABLE" } } });
@@ -1421,7 +1417,7 @@ test("V-034 the status view explains missing configuration without touching the 
   assert.equal(missingKey.fields.find((field) => field.label === "网关地址").value, "http://192.0.2.10:3430");
   assert.match(missingKey.fields.find((field) => field.label === "修复提示").value, /网关 API 密钥/);
   assert.equal(missingKey.fields.find((field) => field.label === "修复提示").value.length <= 500, true);
-  assert.deepEqual(missingKey.actions.map((action) => action.id), ["open-panel", "refresh"]);
+  assert.equal("actions" in missingKey, false, "the unconfigured branch also carries no actions");
   assert.equal(requests.length, 0, "no gateway request is made before the settings are complete");
 
   const noOriginApi = createPluginApi({ defaultOrigin: "", host });
@@ -1460,13 +1456,15 @@ test("V-035 the status view reports an unreachable or refused gateway with an ac
   assert.match(unreachable.fields.find((field) => field.label === "修复提示").value, /无法连接网关/);
 });
 
-test("V-036 the status view actions open the panel, refresh its caches and name missing permissions", async () => {
+test("V-036 the status view refreshes its caches without inner actions and names missing permissions", async () => {
   const { api, requests } = makeViewHarness();
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
+  assert.deepEqual(manifest.extensions["sh.kettu"].actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"], "the top-level actions stay below the card");
   await api.viewData("status", {}, { locale: "zh-CN" });
   const quotasReads = () => requests.filter((request) => request.url.includes("/v1/magpie/quotas")).length;
   const before = quotasReads();
-  const open = await api.viewAction("status", "open-panel", {});
-  assert.deepEqual(open, { open: { view: "dashboard" } });
+  const open = await api.viewAction("status", "open-panel", { locale: "en" });
+  assert.deepEqual(open, { notice: "Done" }, "the view has no open-panel button any more");
   assert.equal(validateActionResult(open, IDS), null);
   await api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(quotasReads(), before, "a quick reread reuses the snapshot");
@@ -1490,6 +1488,7 @@ test("V-036 the status view actions open the panel, refresh its caches and name 
   const view = await limited.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(validateView("detail", view, IDS), null);
   assert.equal(view.badges[0].text, "已连接", "the gateway is reachable even when the key lacks a permission");
+  assert.equal("actions" in view, false);
   assert.match(view.fields.find((field) => field.label === "Skill").value, /可写资源库/);
   assert.match(view.fields.find((field) => field.label === "记忆（最近）").value, /任何电脑可用记忆/);
 });

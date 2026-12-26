@@ -100,7 +100,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.21.9";
+const PLUGIN_VERSION = "0.21.10";
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
 const STATUS_READ_TIMEOUT_MS = 5000;
 const STATUS_BUDGET_MS = 8000;
@@ -2443,10 +2443,6 @@ function createPluginApi(options = {}) {
     } else {
       injectionText = t("未注入（在 Magpie 面板的模型模块注入）", "Not injected (use Models in the Magpie panel)");
     }
-    const actions = [
-      { id: "open-panel", label: t("打开 Magpie 面板", "Open Magpie Panel"), icon: "sparkles", primary: true, open: { view: PANEL_VIEW } },
-      { id: "refresh", label: t("刷新状态", "Refresh Status"), icon: "reload" }
-    ];
     /** @type {string} */ let problem = "";
     if (!origin) problem = "CONFIG_INVALID";
     else {
@@ -2475,8 +2471,7 @@ function createPluginApi(options = {}) {
           field(t("修复提示", "Hint"), hint),
           field(t("模型注入", "Model injection"), injectionText),
           field(t("插件版本", "Plugin version"), version, true)
-        ],
-        actions
+        ]
       };
     }
     /** @param {Promise<Result>} read @returns {Promise<Result>} */
@@ -2547,8 +2542,7 @@ function createPluginApi(options = {}) {
       subtitle: cutText(connected ? t("已连接到 Magpie 网关。", "Connected to the Magpie gateway.") : t(`无法连接 Magpie 网关（${code}）：${hintFor(code)}`, `Could not reach the Magpie gateway (${code}): ${hintFor(code)}`), VIEW_LIMITS.subtitle),
       icon: "info",
       badges: badges.slice(0, VIEW_LIMITS.badges),
-      fields: fields.slice(0, VIEW_LIMITS.fields),
-      actions
+      fields: fields.slice(0, VIEW_LIMITS.fields)
     };
   }
   /** @param {string} view @param {Input} params @param {Input} [options] @returns {Promise<Result>} */
@@ -2578,7 +2572,6 @@ function createPluginApi(options = {}) {
     const panel = view === PANEL_LIST;
     if (view === STATUS_VIEW) {
       const zh = !/^en/i.test(str(request.locale) || "zh-CN");
-      if (action === "open-panel") return { open: { view: PANEL_VIEW } };
       if (action === "refresh") {
         // Kettu then asks view.data again; drop the caches so this reading is fresh, without waiting here.
         cache.delete("quotas");

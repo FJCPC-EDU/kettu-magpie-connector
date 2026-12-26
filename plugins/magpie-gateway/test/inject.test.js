@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.21.9");
+  assert.equal(manifest.version, "0.21.10");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -315,11 +315,9 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
     assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.9");
-    assert.deepEqual(status.actions, [
-      { id: "open-panel", label: "打开 Magpie 面板", icon: "sparkles", primary: true, open: { view: "dashboard" } },
-      { id: "refresh", label: "刷新状态", icon: "reload" }
-    ]);
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.10");
+    assert.equal("actions" in status, false, "the status view draws no buttons of its own");
+    assert.deepEqual(ext.actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"]);
 
     // The Search actions open the side panel or refresh the status view's caches.
     assert.deepEqual((await emit("action.run", { action: "open-magpie-panel", locale: "zh-CN" })).find(Boolean), { open: { view: "dashboard" } });
