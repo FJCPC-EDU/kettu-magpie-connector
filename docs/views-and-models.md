@@ -223,3 +223,9 @@ Magpie 的 scope 不使用（Docker 部署下只有“所有地方”），层�
 - **脚本**：`statusView()` 的所有分支（已连接、未配置、连接失败、部分读取失败）返回的 detail 数据不再含 `actions` 字段，Kettu 不会在状态卡片内绘制任何按钮；`refreshSeconds: 60` 的自动刷新与卡片右上角 Kettu 自带的刷新图标保持不变。`viewAction("status", ...)` 删除无人调用的 `open-panel` 分支（顶层动作 `open-magpie-panel` 直接返回 `{ open: { view: "dashboard" } }`），保留 `refresh` 分支供顶层动作 `refresh-magpie-status` 清除 `quotas` / `mcp-tools` 缓存与状态快照并返回 `{ notice }`。
 - **清单**：顶层 `actions`（`open-magpie-panel`、`refresh-magpie-status`）保持原样，由 Kettu 画在卡片下方；`status` 视图的 `description` 与 `locales.*.about` 去掉「快捷操作 / quick actions」按钮措辞，改为描述连接状态、字段与插件版本（`locales.*.about` 仍 ≤ 4000 字符，`description` ≤ 2000 字符）。版本号升至 `0.21.10`。
 - **测试**：`test/views.test.js` 的 V-033、V-034、V-036 与 `test/inject.test.js`、`test/panel.test.js` 改为断言 `status` 视图不含 `actions`、顶层 `actions` 仍在、`viewAction("status", "refresh")` 与 `action.run` 的 `refresh-magpie-status` 可用；版本断言升至 0.21.10。
+
+## 22. 0.21.11：插件包内的许可与第三方参考声明
+
+- **随包许可**：新增 `plugins/magpie-gateway/LICENSE`（与根 `LICENSE` 相同的 MIT 全文，Copyright (c) 2026 FJCPC-EDU），Marketplace 分发的插件包自包含许可；`plugin.json` 的 `license` 仍为 `MIT`。
+- **第三方声明**：新增 `plugins/magpie-gateway/THIRD_PARTY_NOTICES.md`，如实区分随包素材与仅作参考的项目：随包素材只有 Magpie 喜鹊标志图形（`assets/icon.svg`、`assets/icon.png`、`sh.kettu/icon.svg` 及图内嵌缩略图，取自 `https://usemagpie.ai/img/magpie.svg`；Magpie 名称与标志为 Magpie 官方标志，MIT 不授予商标权，本插件为社区独立实现、不代表官方）；`yetone/magpie`（MIT，Copyright (c) 2026 yetone，插件 API、网关协议与标志素材参考）与 `prgrmrwy/dsh-magpie-connector`（MIT，Copyright (c) 2026 prgrmrwy，连接器与界面边界参考）均未复制或移植源码；Kettu 插件 API 按公开文档使用（`@kettuai/plugin-api` 为 MIT；Kettu 宿主为 AGPL-3.0，本插件只以插件形式调用公开 API，不包含宿主源码）；附共用 MIT 许可全文与 yetone、prgrmrwy 的版权行。根 `README.md` / `README.en.md` 的「图标与许可 / Icon & license」与 `plugins/magpie-gateway/README.md` 补充链接与致谢说明。
+- **版本与测试**：版本号升至 `0.21.11`（`plugin.json`、`PLUGIN_VERSION`、README 徽章、版本断言同步）；`locales.*.about` 未改动且仍 ≤ 4000 字符；`npm run validate` 会把两个新文件计入扫描（文件数与体积仍远低于上限）。

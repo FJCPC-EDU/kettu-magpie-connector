@@ -51,3 +51,5 @@ Kettu 记忆：
 - 命令映射只引导智能体调用插件的网关工具，不安装本地 Skill/MCP 服务器；若要直接在 Kettu 使用 Magpie MCP，请在 Kettu MCP 库手动添加 http://<网关地址>/mcp/magpie/hub，请求头 Authorization: Bearer <网关密钥>。
 
 图标与许可：图标为 Magpie 官方喜鹊标志（`https://usemagpie.ai/img/magpie.svg`），放在橙色渐变圆角主题底色上（`#ff8a3d` → `#e2440a`，参考 WorkBuddy 的 Kettu 主题色风格）；矢量源文件为 `plugins/magpie-gateway/assets/icon.svg`，`assets/icon.png` 是 512×512 渲染结果，侧边栏、输入框状态条与灵动岛槽位使用单色版 `sh.kettu/icon.svg`。喜鹊标志归 Magpie 项目所有，本插件不是 Magpie 的官方产品。
+
+许可：本插件以 [MIT License](./LICENSE) 发布。第三方参考与致谢见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)：[yetone/magpie](https://github.com/yetone/magpie)（MIT，Copyright (c) 2026 yetone；Magpie 插件 API、网关协议与标志素材参考，名称与喜鹊标志为 Magpie 官方标志，MIT 不授予商标权，本插件为社区独立实现、不代表官方）与 [prgrmrwy/dsh-magpie-connector](https://github.com/prgrmrwy/dsh-magpie-connector)（MIT，Copyright (c) 2026 prgrmrwy；仅作连接器与界面边界参考），两者均未复制或移植源码；Kettu 插件 API 按公开文档使用（`@kettuai/plugin-api` 为 MIT；Kettu 宿主为 AGPL-3.0，本插件只以插件形式调用公开 API，不包含宿主源码）。

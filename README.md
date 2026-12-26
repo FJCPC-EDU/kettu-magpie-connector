@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.10-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.10"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.11-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.11"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -215,5 +215,7 @@ npm run validate
 ## 图标与许可
 
 图标为 Magpie 官方喜鹊标志（`https://usemagpie.ai/img/magpie.svg`），放在橙色渐变圆角主题底色上（仿照 WorkBuddy 的 Kettu 主题色风格：`#ff8a3d` → `#e2440a`）；矢量源文件为 `plugins/magpie-gateway/assets/icon.svg`，`assets/icon.png` 是 512×512 的渲染结果，侧边栏、输入框状态条与灵动岛槽位使用单色版 `sh.kettu/icon.svg`。喜鹊标志归 Magpie 项目所有，本插件不是 Magpie 的官方产品。
+
+许可：本插件以 [MIT License](./LICENSE) 发布，随插件包分发的许可见 [`plugins/magpie-gateway/LICENSE`](./plugins/magpie-gateway/LICENSE)。参考与致谢见 [`plugins/magpie-gateway/THIRD_PARTY_NOTICES.md`](./plugins/magpie-gateway/THIRD_PARTY_NOTICES.md)：[yetone/magpie](https://github.com/yetone/magpie)（MIT，Copyright (c) 2026 yetone；Magpie 插件 API、网关协议与标志素材参考，名称与喜鹊标志为 Magpie 官方标志，MIT 不授予商标权）与 [prgrmrwy/dsh-magpie-connector](https://github.com/prgrmrwy/dsh-magpie-connector)（MIT，Copyright (c) 2026 prgrmrwy；仅作连接器与界面参考），二者均未复制或移植源码；Kettu 插件 API 按公开文档使用（`@kettuai/plugin-api` 为 MIT，Kettu 宿主为 AGPL-3.0，本插件不包含宿主源码）。
 
 [MIT License](./LICENSE) © 2026 FJCPC-EDU

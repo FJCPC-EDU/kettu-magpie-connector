@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.10-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.10"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.11-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.11"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -216,5 +216,7 @@ npm run validate
 ## Icon & license
 
 The icon is Magpie's official magpie mark (`https://usemagpie.ai/img/magpie.svg`) on an orange gradient rounded tile in the Kettu theme colours (following WorkBuddy's style: `#ff8a3d` → `#e2440a`); the vector source is `plugins/magpie-gateway/assets/icon.svg`, `assets/icon.png` is its 512×512 render, and the left sidebar, composer status lines and macOS island slot use the monochrome `sh.kettu/icon.svg`. The magpie mark belongs to the Magpie project; this plugin is not an official Magpie product.
+
+License: this plugin is released under the [MIT License](./LICENSE); the license bundled with the plugin package is [`plugins/magpie-gateway/LICENSE`](./plugins/magpie-gateway/LICENSE). References and acknowledgements are in [`plugins/magpie-gateway/THIRD_PARTY_NOTICES.md`](./plugins/magpie-gateway/THIRD_PARTY_NOTICES.md): [yetone/magpie](https://github.com/yetone/magpie) (MIT, Copyright (c) 2026 yetone; Magpie plugin API, gateway protocol and mark reference; the Magpie name and magpie mark are Magpie's official mark and the MIT license grants no trademark rights) and [prgrmrwy/dsh-magpie-connector](https://github.com/prgrmrwy/dsh-magpie-connector) (MIT, Copyright (c) 2026 prgrmrwy; connector and UI reference only), with no source code copied or ported from either; the Kettu plugin API is used through its public documentation (`@kettuai/plugin-api` is MIT; the Kettu host is AGPL-3.0 and this plugin bundles no host source).
 
 [MIT License](./LICENSE) © 2026 FJCPC-EDU
