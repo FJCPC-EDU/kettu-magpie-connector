@@ -23,9 +23,9 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.13-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.13"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.0"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/gateway-Magpie-fa5615?style=flat-square&labelColor=27272a" alt="Magpie gateway"></a>
 </p>
@@ -111,7 +111,7 @@
 ## 连接方式
 
 <p align="center">
-  <img src="./assets/architecture.svg" width="100%" alt="数据流：Kettu 会话侧栏 → Tier 2 插件 → Magpie 网关，只发出只读请求">
+  <img src="./assets/architecture.svg" width="100%" alt="数据流：Kettu 会话侧栏 → Tier 2 沙箱脚本 + Tier 3 原生伴随程序（按需启动）→ Magpie 网关，只发出只读请求">
 </p>
 
 插件只向你在设置里填写的网关地址发出这些请求：
@@ -128,7 +128,7 @@
 - 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach`、`sessions.summary`、`sessions.content`、`providers.read`、`providers.register`、`background` 与 `extensions.register` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach`、`sessions.summary` 与 `sessions.content` 只用于 `session.beforeSend` 钩子：查找消息里的 Magpie 与技能名并把匹配技能的 `SKILL.md` 附加到消息；在项目会话的首条消息（以及之后与记忆相关、间隔较久的消息）附加一条简短的 Magpie 项目标签提示，告诉智能体该项目记忆应带的标签。消息原文不会保存或发往别处，只有匹配到的技能名发给已配置的网关。`providers.read` / `providers.register` 只用于把网关模型注册为 Kettu 本地模型服务商（密钥仍来自插件设置）；`background` 用于按分钟自动注入；`extensions.register` 只用于向 Kettu 注册 `/命令`，不安装本地 MCP 服务器或 Skill。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
 - 面板视图只发只读请求；`invoke_model` 与 `call_mcp` 可能消耗额度或调用外部服务。插件不改网关设置。当你把 Magpie 记忆选为 Kettu 记忆后端后，Kettu 自己的记忆工具（`remember`、`update_memory`、`forget_memory` 等）会通过插件读写 Magpie 共享记忆。
-- 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。
+- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带一个 Tier 3 小型原生伴随程序（Go 编写，源码在 `native/magpie-companion/`，以 MIT 发布；程序在 `sh.kettu/bin/`，按需 `native.start` 启动）。原生程序不持有账号密钥，不调用 shell，不安装或启动其它程序，只在以下场景工作：面板「本机」卡显示本机局域网地址/代理状态/网关健康探测（仅本机与局域网回环连接，不带密钥）；你点击「导出」时把当前模块写成 Markdown/JSON 到设置中选定的文件夹（默认「下载」，单个文件 ≤ 约 200 KB）；你点击「导入」时读取设置中选择的本地 UTF-8 文本文件（≤ 200 KB，仅显示预览，不安装到本机）；你点击「复制」时写入系统剪贴板。没有定时器，关闭插件/Kettu 时随脚本一起退出。缺少原生程序或启动失败时自动退回纯沙箱逻辑，现有功能不变。
 
 ## 工具
 
@@ -164,6 +164,7 @@
 
 ## 已知限制
 
+- 原生程序目前只随包提供 Windows x64 版本（`sh.kettu/bin/magpie-companion-win32-x64.exe`）；在 Linux/macOS 上清单没有对应程序，Kettu 不会启动它，插件自动使用沙箱逻辑。原生程序按 `path` 指向插件内文件，仅适用于本地/文件夹安装；发布到 Marketplace 需要改用 GitHub Release 的 url/sha256/size（本次不发布）。受发布包 10 MB 体积限制，没有随包附带 Linux 交叉编译版本（源码在 `native/magpie-companion/`，可用 `node scripts/build-native.mjs` 自行构建并在清单中增加对应 `programs` 条目）。
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；原生回退列表只使用 Kettu 支持的文字和原生圆角标签（HTML 面板是插件自己的页面，不受此限制）。
 - HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；插件详情页的「状态」是 Kettu 原生 `detail` 视图；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（只有一个槽位 `quota-status`，条目不带 `icon` 覆盖，使用槽位清单里的 Magpie 单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 合并成一行，进度条与颜色取已用最多的窗口；刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；状态条选择“不显示”时隐藏；未配置网关时自动隐藏。
 - 原生回退列表 `dashboard-list` 里，除额度外模型、用量、Skill、MCP 与记忆每页显示 10 条；HTML 面板不分页，一次列出网关返回的全部行。
@@ -206,9 +207,11 @@ npm run typecheck
 npm run validate
 ```
 
-- `npm test`：本地 mock 的契约与视图测试（`plugins/magpie-gateway/test/`，99 项），不访问网络。
+- `npm test`：本地 mock 的契约、视图、面板、注入与 Tier 3 原生测试（`plugins/magpie-gateway/test/`，144 项），不访问网络；`test/native.test.js` 在 Windows 上会用随包 exe 做协议/导出实测。
 - `npm run typecheck`：用 JSDoc 对插件入口和源码做 TypeScript 检查。
-- `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、文件路径、大小、疑似密钥和图标格式。
+- `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、native 程序、文件路径、大小、疑似密钥和图标格式。
+- `npm run build:native`（或 `node scripts/build-native.mjs --all`）：用 Go 重新构建 `native/magpie-companion` 并写入 `plugins/magpie-gateway/sh.kettu/bin/`；Go 单测：`cd native/magpie-companion && go test ./...`。
+- 原生程序协议：脚本与程序各写一行 JSON。程序启动后写 `{"type":"hello","program":"magpie-companion","version":"0.22.0",...}`；脚本发送 `{"id":"n1","type":"lan"|"probe"|"gatewayProbe"|"proxy"|"portIsFree"|"writeFile"|"readFile"|"copy",...}`，程序回 `{"type":"reply","id":"n1","ok":true,"data":{...}}` 或 `{"type":"reply","id":"n1","ok":false,"error":{"code":"...","message":"..."}}`；未知类型不回包，非 JSON 行只写 stderr（进插件日志）。脚本只把 `lan`、`proxy`、`gatewayProbe`、`probe`、`portIsFree`、`writeFile`、`readFile`、`copy` 列入允许清单，`native.send` 带 4 秒超时，`native.exited` 后按 1 秒、2 秒有限退避最多重启 2 次（`down`/`stopped` 不重启，下次用户操作时重试）。
 
 `plugins/magpie-gateway/sh.kettu/main.js` 是 Kettu 沙箱实际运行的入口；`plugins/magpie-gateway/src/` 是 Node 开发适配器，不会作为沙箱入口加载。`scripts/` 下的真实网关脚本（`e2e-magpie-gateway.js`、`simulate-kettu-views.js`）只读访问网关，需要本地 `config/magpie-gateway.local.json`（含网关地址与密钥，已被 `.gitignore` 排除，不随仓库发布）。更多设计说明见 [`docs/views-and-models.md`](./docs/views-and-models.md)。
 

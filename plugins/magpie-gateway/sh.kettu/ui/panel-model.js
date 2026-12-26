@@ -60,7 +60,12 @@
       protocolLabel: "协议", autoInject: "自动注入", autoPlaceholder: "分钟", autoOn: "每 {m} 分钟自动注入", autoOff: "关闭自动注入",
       autoInvalid: "请输入 1–1440 的分钟数", notInjected: "尚未注入", injected: "已注入 {n} 个模型 · {time}", injectFailed: "注入失败：{error}",
       fetched: "已获取 {n} 个模型 · {time}", fetchFailed: "获取模型失败：{error}",
-      injectNote: "注入后到 设置 → 模型服务商 为智能体开启"
+      injectNote: "注入后到 设置 → 模型服务商 为智能体开启",
+      nativeTitle: "本机", nativeThis: "本机地址", nativeProxy: "本机代理", nativeNone: "未检测到代理", nativeSystem: "系统",
+      nativeGateway: "网关探测", nativeGwUp: "Magpie 网关可达（未带密钥）", nativeGwOther: "有服务应答，但不像 Magpie 网关", nativeGwDown: "网关不可达",
+      nativeCopyIp: "复制 IP", nativeCopyAll: "复制全部 IP", nativeCopyHost: "复制主机名与 IP", nativeCopied: "已复制",
+      nativePort: "端口探测", nativePortCheck: "探测", nativePortFree: "可用性", nativePortOpen: "端口已开放", nativePortClosed: "端口未开放", nativePortIsFree: "端口空闲", nativePortInUse: "端口已被占用", nativePortFailed: "探测失败",
+      nativeExportMd: "导出 Markdown", nativeExportJson: "导出 JSON", nativeImport: "导入文本", nativeImportDone: "已读取 {name}（{bytes} 字节）", nativeImportFailed: "导入失败", nativeExported: "已保存到 {path}"
     },
     en: {
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
@@ -107,7 +112,12 @@
       protocolLabel: "Protocol", autoInject: "Auto inject", autoPlaceholder: "minutes", autoOn: "Auto inject every {m} min", autoOff: "Turn off auto inject",
       autoInvalid: "Enter minutes from 1 to 1440", notInjected: "Not injected yet", injected: "Injected {n} models · {time}", injectFailed: "Injection failed: {error}",
       fetched: "Fetched {n} models · {time}", fetchFailed: "Fetch failed: {error}",
-      injectNote: "After injecting, turn it on for each agent in Settings › Model providers"
+      injectNote: "After injecting, turn it on for each agent in Settings › Model providers",
+      nativeTitle: "This computer", nativeThis: "Local address", nativeProxy: "Local proxy", nativeNone: "No proxy detected", nativeSystem: "system",
+      nativeGateway: "Gateway probe", nativeGwUp: "Magpie gateway reachable (no key)", nativeGwOther: "Something answers, but not a Magpie gateway", nativeGwDown: "Gateway unreachable",
+      nativeCopyIp: "Copy IP", nativeCopyAll: "Copy all IPs", nativeCopyHost: "Copy host and IP", nativeCopied: "Copied",
+      nativePort: "Port check", nativePortCheck: "Probe", nativePortFree: "Port free?", nativePortOpen: "port open", nativePortClosed: "port closed", nativePortIsFree: "port is free", nativePortInUse: "port is in use", nativePortFailed: "probe failed",
+      nativeExportMd: "Export Markdown", nativeExportJson: "Export JSON", nativeImport: "Import text", nativeImportDone: "Read {name} ({bytes} bytes)", nativeImportFailed: "Import failed", nativeExported: "Saved to {path}"
     }
   };
 
