@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.21.12");
+  assert.equal(manifest.version, "0.21.13");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -283,13 +283,19 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(registered.length, before + 1);
     assert.equal(registered[registered.length - 1].protocol, "responses");
 
-    // The two status bar lines and the macOS island line answer; clicking a bar opens the panel.
-    assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean).text, "ChatGPT");
+    // The one composer status bar line and the macOS island line answer; clicking the bar opens the panel.
+    const statusItem = (await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean);
+    assert.equal(statusItem.text, "ChatGPT");
+    assert.equal(statusItem.value, "剩余 88%");
+    assert.equal("icon" in statusItem, false, "the slot's Magpie mark is the icon");
+    assert.equal("detail" in statusItem, false, "a window without a reset time adds no plugin tooltip");
     assert.deepEqual((await emit("slot.run", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN", subject: { kind: "item" } })).find(Boolean), { open: { view: "dashboard" } }, "clicking the composer quota line opens the Magpie panel");
-    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean)?.open?.view, "dashboard");
+    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean), undefined, "the removed second slot is no longer handled");
+    assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean), undefined, "the removed second slot returns no item");
     assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "other" })).find(Boolean), undefined);
     const islandItem = (await emit("slot.item", { slot: "island.item", id: "quota-island", locale: "zh-CN" })).find(Boolean);
     assert.equal(islandItem.text, "ChatGPT");
+    assert.equal(islandItem.value, "剩余 88%");
     assert.equal(islandItem.refreshSeconds, 15, "the macOS island line answers with the same compact quota");
     assert.equal((await emit("slot.item", { slot: "island.item", id: "other", locale: "zh-CN" })).find(Boolean), undefined);
 
@@ -315,7 +321,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
     assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.12");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.13");
     assert.equal("actions" in status, false, "the status view draws no buttons of its own");
     assert.deepEqual(ext.actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"]);
 

@@ -166,10 +166,12 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   const sidebarView = ext.views.find((view) => view.id === sidebarSlots[0].view);
   assert.equal(sidebarView.page === true, false, "a sidebar page names a view that is not the plugin's own page");
   const statusSlots = (ext.slots || []).filter((entry) => entry.slot === "statusbar.item");
-  assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status", "quota-status-2"], "two compact quota lines under the composer, one per quota window");
-  assert.ok(statusSlots.every((entry) => entry.view === undefined), "statusbar lines declare no view so Kettu shows them by default instead of treating them as optional shortcuts");
-  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "both statusbar lines use the Magpie logo");
+  assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status"], "one compact quota line under the composer, merging both windows");
+  assert.equal((ext.slots || []).some((entry) => entry.id === "quota-status-2"), false, "the second statusbar slot is removed");
+  assert.ok(statusSlots.every((entry) => entry.view === undefined), "the statusbar line declares no view so Kettu shows it by default instead of treating it as an optional shortcut");
+  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "the statusbar line uses the Magpie logo");
   assert.ok(fs.existsSync(path.join(__dirname, "..", statusSlots[0].icon)), "the Magpie mark SVG is in the package");
+  assert.ok(fs.statSync(path.join(__dirname, "..", statusSlots[0].icon)).size > 0, "the Magpie mark SVG is not empty");
   const islandSlots = (ext.slots || []).filter((entry) => entry.slot === "island.item");
   assert.deepEqual(islandSlots.map((entry) => [entry.id, entry.view, entry.icon]), [["quota-island", "dashboard", "./sh.kettu/icon.svg"]], "the macOS island line is declared again with the Magpie logo");
   for (const action of ext.actions || []) assert.match(action.id, /^[A-Za-z0-9_.:-]{1,64}$/);
@@ -1374,7 +1376,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(value("MCP 服务").value, "2 个");
   assert.equal(value("记忆（最近）").value, "2 条");
   assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
-  assert.equal(value("插件版本").value, "0.21.12");
+  assert.equal(value("插件版本").value, "0.21.13");
   assert.equal(value("插件版本").mono, true);
   assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
   assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
@@ -1391,7 +1393,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
-  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.21.12");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.21.13");
   assert.equal("actions" in english, false);
   const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");

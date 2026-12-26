@@ -100,7 +100,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.21.12";
+const PLUGIN_VERSION = "0.21.13";
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
 const STATUS_READ_TIMEOUT_MS = 5000;
 const STATUS_BUDGET_MS = 8000;
@@ -108,7 +108,6 @@ const STATUS_REFRESH_SECONDS = 60;
 /** How long the plugin page reuses the summaries it just read when Kettu asks again at once. */
 const STATUS_SNAPSHOT_MS = 10000;
 const QUOTA_STATUS_SLOT = "quota-status";
-const QUOTA_STATUS_SLOT_2 = "quota-status-2";
 const ISLAND_SLOT = "quota-island";
 const PANEL_KEY = "panel";
 /** How many accounts the quota module is sent across all providers; each provider says how many it left out. */
@@ -992,25 +991,45 @@ function quotaStatusTone(used) { return used >= 90 ? "danger" : used >= 70 ? "wa
 /** The panel's four-step colour tier from a used share: red at 90%, orange at 70%, yellow at 50%,
  * else green; more used is always closer to red, in both remaining and used modes. @param {number} used */
 function quotaStatusTier(used) { return used >= 90 ? "bad" : used >= 70 ? "high" : used >= 50 ? "warn" : "ok"; }
-/** The compact status items under the composer: one per quota window (so ChatGPT's 5h and 7d each
- * get their own progress bar and tone), and one for single-window, wallet or error providers; null
- * hides a line. The pinned provider is used, or the most used one when the pin is automatic.
- * @param {Result[]} groups @param {Input} [options] @returns {(Result|null)[]} */
+/** One statusbar value line for a two-window provider within Kettu's 24-character value limit: both
+ * windows with the mode word when they fit (`5h 剩余 31% · 7d 剩余 85%`), else compact percentages
+ * (`5h 31% · 7d 85%`), shortening each window label when even that is too long.
+ * @param {{ label: string, amount: string }[]} entries @param {string} word @returns {string} */
+function mergedStatusValue(entries, word) {
+  const sep = " · ";
+  const full = entries.map((entry) => `${entry.label} ${word} ${entry.amount}`).join(sep);
+  if (full.length <= 24) return full;
+  const compact = entries.map((entry) => `${entry.label} ${entry.amount}`).join(sep);
+  if (compact.length <= 24) return compact;
+  const fixed = entries.reduce((sum, entry) => sum + entry.amount.length + 1, 0) + sep.length * (entries.length - 1);
+  let room = 24 - fixed;
+  if (room < entries.length * 2) return cutText(entries.map((entry) => entry.amount).join(sep), 24);
+  /** @type {string[]} */ const labels = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const share = Math.floor(room / (entries.length - index));
+    room -= share;
+    const label = entries[index].label;
+    labels.push(label.length > share ? label.slice(0, Math.max(1, share - 1)).replace(/\s+$/, "") + "…" : label);
+  }
+  return entries.map((entry, index) => `${labels[index]} ${entry.amount}`).join(sep);
+}
+/** The compact status item under the composer: one line for the pinned provider, or the most used
+ * provider when the pin is automatic; null hides the line. A two-window provider keeps both windows
+ * on that single line, and the line's one progress follows its most used window. The hover detail
+ * only exists when a shown window has a reset time: the refresh clock and each window's distance to
+ * its reset; without one the plugin adds nothing (Kettu's own default tooltip stays).
+ * @param {Result[]} groups @param {Input} [options] @returns {Result|null} */
 function quotaStatusItems(groups, options = {}) {
   const locale = str(options.locale) || "zh-CN";
   const zh = !/^en/i.test(locale);
   const mode = options.mode === "used" ? "used" : "remaining";
   const pinned = str(options.pinned) || "auto";
-  if (pinned === "none") return [null, null];
+  if (pinned === "none") return null;
   if (options.error) {
-    const code = str(options.error.code) || "ERROR";
-    return [{
-      text: zh ? "Magpie 额度" : "Magpie quotas", value: zh ? "读取失败" : "Unavailable", tone: "danger", icon: "alert",
-      detail: cutText(`${code} · ${failureHint(code, locale)}`, 200)
-    }, null];
+    return { text: zh ? "Magpie 额度" : "Magpie quotas", value: zh ? "读取失败" : "Unavailable", tone: "danger" };
   }
   const list = Array.isArray(groups) ? groups : [];
-  if (!list.length) return [{ text: zh ? "Magpie 额度" : "Magpie quotas", value: zh ? "暂无数据" : "No data", tone: "neutral", icon: "chart", detail: zh ? "网关还没有返回额度" : "The gateway has not returned any quotas" }, null];
+  if (!list.length) return { text: zh ? "Magpie 额度" : "Magpie quotas", value: zh ? "暂无数据" : "No data", tone: "neutral" };
   let group = pinned.startsWith("provider:") ? list.find((item) => "provider:" + item.id === pinned) || null : null;
   if (!group) {
     // Automatic: the provider with the highest used share; earlier groups win a tie.
@@ -1025,65 +1044,64 @@ function quotaStatusItems(groups, options = {}) {
   const name = cutText(str(group.name || group.id) || (zh ? "额度" : "Quota"), 80);
   const nameText = statusNameText(name);
   const bars = (Array.isArray(group.bars) ? group.bars : []).filter((/** @type {Input} */ bar) => quotaBarUsed(bar) !== null);
-  // What the hover tooltip says: the full provider name and window, one refresh time and the
-  // distance to this line's reset, never the percentages already drawn on the line (Kettu itself
-  // adds the plugin title as a second line).
-  const readAt = clockHM(num(options.readAt) || 0);
-  const problems = [
-    group.errors ? (zh ? `${group.errors} 个账号异常` : `${group.errors} failed`) : "",
-    group.cached ? (zh ? "含缓存读数" : "Cached") : ""
-  ].filter(Boolean);
-  /** @param {string} label @param {unknown} resetsAt @returns {string} */
-  const detailWith = (label, resetsAt) => cutText([
-    name,
-    label,
-    readAt ? (zh ? `刷新 ${readAt}` : `Refreshed ${readAt}`) : "",
-    resetDistanceCompact(resetsAt, zh),
-    ...problems
-  ].filter(Boolean).join(" · "), 200);
   if (!bars.length) {
-    if (group.balance) return [{ text: nameText, value: cutText(str(group.balance), 24), tone: "success", tier: "ok", icon: "chart", provider: cutText(str(group.id) || name, 80), detail: detailWith("", "") }, null];
+    if (group.balance) return { text: nameText, value: cutText(str(group.balance), 24), tone: "success", tier: "ok", provider: cutText(str(group.id) || name, 80) };
     const unknown = group.kind === "incompatible" ? (zh ? "无法合并" : "Mixed units") : (zh ? "额度未知" : "Unknown");
-    return [{ text: nameText, value: cutText(unknown, 24), tone: group.errors ? "danger" : "neutral", icon: group.errors ? "alert" : "chart", detail: detailWith("", "") }, null];
+    return { text: nameText, value: cutText(unknown, 24), tone: group.errors ? "danger" : "neutral" };
   }
   const word = quotaStatusWord(mode, zh);
-  // All windows of one provider share one tone, so the 5h and 7d text colors match; the tone follows
-  // the most used window of the picked lines.
-  const pickedBefore = bars.length === 2 ? bars : bars.map((/** @type {Input} */ bar, index) => ({ bar, index, used: quotaBarUsed(bar) || 0 }))
+  // With more than two windows, keep the two most used, in the provider's order.
+  const picked = bars.length <= 2 ? bars : bars.map((/** @type {Input} */ bar, index) => ({ bar, index, used: quotaBarUsed(bar) || 0 }))
     .sort((a, b) => b.used - a.used || a.index - b.index).slice(0, 2).sort((a, b) => a.index - b.index).map((entry) => entry.bar);
-  const providerUsed = pickedBefore.reduce((/** @type {number} */ max, bar) => Math.max(max, quotaBarUsed(bar) || 0), 0);
+  // The tone and the single progress follow the most used window.
+  const lead = picked.reduce((best, bar) => (quotaBarUsed(bar) || 0) > (quotaBarUsed(best) || 0) ? bar : best);
+  const providerUsed = quotaBarUsed(lead) || 0;
   const providerTone = quotaStatusTone(providerUsed);
   const providerTier = quotaStatusTier(providerUsed);
-  /** @param {Input} bar @param {boolean} withLabel @returns {Result} */
-  const statusLine = (bar, withLabel) => {
+  /** @param {Input} bar @param {number} max @returns {string} */
+  const labelOf = (bar, max) => bar.total === true ? (zh ? "总积分" : "Credits") : cutText(shortWindowName(str(bar.name)), max);
+  /** @param {Input} bar @returns {string} */
+  const amountOf = (bar) => {
     const shown = quotaBarShown(bar, mode);
-    const isTotal = bar.total === true;
-    const label = isTotal ? (zh ? "总积分" : "Credits") : cutText(shortWindowName(str(bar.name)), 40);
-    const fullLabel = isTotal ? (zh ? "总积分" : "Total credits") : cutText(shortWindowName(str(bar.name)), 80);
-    const amount = shown === null ? "—" : quotaPercentText(shown);
+    return shown === null ? "—" : quotaPercentText(shown);
+  };
+  let value;
+  if (picked.length === 1) {
+    const bar = picked[0];
+    const label = labelOf(bar, 40);
+    const amount = amountOf(bar);
     const tail = ` ${word} ${amount}`;
-    const labeled = withLabel || isTotal;
-    let value = labeled && label ? `${label}${tail}` : `${word} ${amount}`;
+    const labeled = bar.total === true;
+    value = labeled && label ? `${label}${tail}` : `${word} ${amount}`;
     if (value.length > 24) {
       const room = Math.max(0, 24 - tail.length);
       const short = room > 1 ? cutText(label, room - 1).replace(/\s+$/, "") + "…" : "";
       value = short ? `${short}${tail}` : `${word} ${amount}`;
     }
-    /** @type {Result} */ const item = {
-      text: nameText,
-      value: cutText(value, 24),
-      tone: providerTone,
-      tier: providerTier,
-      provider: cutText(str(group.id) || name, 80),
-      detail: detailWith(fullLabel, bar.resetsAt)
-    };
-    item.icon = "chart";
-    if (shown !== null) item.progress = Math.round(Math.max(0, Math.min(100, shown)));
-    return item;
+  } else {
+    value = mergedStatusValue(picked.map((bar) => ({ label: labelOf(bar, 40), amount: amountOf(bar) })), word);
+  }
+  // Hover detail: refresh time plus the reset distance of each shown window that has a reset time.
+  const readAt = clockHM(num(options.readAt) || 0);
+  const resetParts = picked.map((bar) => {
+    const distance = resetDistanceCompact(bar.resetsAt, zh);
+    if (!distance) return "";
+    return picked.length > 1 ? `${labelOf(bar, 40)} ${distance}` : distance;
+  }).filter(Boolean);
+  const detail = resetParts.length
+    ? cutText([readAt ? (zh ? `刷新 ${readAt}` : `Refreshed ${readAt}`) : "", ...resetParts].filter(Boolean).join(" · "), 200)
+    : "";
+  /** @type {Result} */ const item = {
+    text: nameText,
+    value: cutText(value, 24),
+    tone: providerTone,
+    tier: providerTier,
+    provider: cutText(str(group.id) || name, 80)
   };
-  if (bars.length === 1) return [statusLine(bars[0], false), null];
-  // Two lines: with more than two windows, keep the two most used, in the provider's order.
-  return [statusLine(pickedBefore[0], true), statusLine(pickedBefore[1], true)];
+  if (detail) item.detail = detail;
+  const shownLead = quotaBarShown(lead, mode);
+  if (shownLead !== null) item.progress = Math.round(Math.max(0, Math.min(100, shownLead)));
+  return item;
 }
 /** @param {Input} options */
 function createPluginApi(options = {}) {
@@ -2401,11 +2419,11 @@ function createPluginApi(options = {}) {
     const quotas = await readQuotas({ fresh });
     const groups = quotas.code ? [] : quotaPageGroups(quotas.entries, QUOTA_PAGE_ACCOUNTS);
     const resolved = resolvePanelState(raw, groups);
-    const [status, statusSecond] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: quotaReadAt });
+    const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: quotaReadAt });
     const data = module === "quotas"
       ? (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups })
       : await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject });
-    return { type: "panel", ...data, query, state: { ...resolved, module }, status: panelStatusValue({ code: quotas.code, status }), statusSecond: panelStatusValue({ code: quotas.code, status: statusSecond }), at: new Date().toISOString() };
+    return { type: "panel", ...data, query, state: { ...resolved, module }, status: panelStatusValue({ code: quotas.code, status }), at: new Date().toISOString() };
   }
   /** The compact status item under the composer for the stored pinned provider. A null status means
    * the composer line is hidden (pinned to "none"). The reading is cached, so status polls do not
@@ -2414,20 +2432,20 @@ function createPluginApi(options = {}) {
   async function quotasStatus(input = {}) {
     const rawState = panelState(input.state);
     const pinned = str(rawState.pinned) || "auto";
-    if (pinned === "none") return { version: 1, ok: true, status: null, second: null, pinned };
+    if (pinned === "none") return { version: 1, ok: true, status: null, pinned };
     let result;
     try { result = await readQuotas({ fresh: input.fresh === true }); }
     catch { result = fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later"); }
     if (result.code) {
       const code = str(result.code);
-      const [status, second] = quotaStatusItems([], { pinned, mode: rawState.mode, locale: input.locale, error: { code } });
-      return { version: 1, ok: false, code, pinned, status, second };
+      const status = quotaStatusItems([], { pinned, mode: rawState.mode, locale: input.locale, error: { code } });
+      return { version: 1, ok: false, code, pinned, status };
     }
     const groups = quotaPageGroups(result.entries, 0);
     const resolved = resolvePanelState(rawState, groups);
-    if (resolved.pinned === "none") return { version: 1, ok: true, status: null, second: null, pinned: resolved.pinned };
-    const [status, second] = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale, readAt: quotaReadAt });
-    return { version: 1, ok: true, pinned: resolved.pinned, status, second: second || null };
+    if (resolved.pinned === "none") return { version: 1, ok: true, status: null, pinned: resolved.pinned };
+    const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale, readAt: quotaReadAt });
+    return { version: 1, ok: true, pinned: resolved.pinned, status };
   }
   /** The plugin page: a native detail view telling whether the gateway is reachable, its address,
    * the counts read so far and the injection switches. Reads are bounded cached reads only and
@@ -3264,11 +3282,10 @@ async function panelStored() {
   }
   /** @param {Result} state */
   async function saveInject(state) { try { await kettu.call("storage.set", INJECT_KEY, injectState(state)); } catch {} }
-  /** Pushes the composer status lines (primary and optional second quota window) to Kettu's status bar.
-   * @param {unknown} status @param {unknown} second */
-  async function pushStatusSlots(status, second) {
+  /** Pushes the composer status line to Kettu's status bar.
+   * @param {unknown} status */
+  async function pushStatusSlots(status) {
     try { await kettu.call("ui.setItem", QUOTA_STATUS_SLOT, status || null, status ? { refreshSeconds: 15 } : undefined); } catch {}
-    try { await kettu.call("ui.setItem", QUOTA_STATUS_SLOT_2, second || null, second ? { refreshSeconds: 15 } : undefined); } catch {}
   }
   /** One injection: fetch the gateway's models and register (or update) Kettu's provider for it.
    * @param {"manual"|"auto"|"fetch"} reason @param {string} [locale] @returns {Promise<Result>} */
@@ -3414,7 +3431,7 @@ async function panelStored() {
         const said = await runtimeApi.panelMessage(next, { route: { module: "models" } }, locale, { fresh: true, inject: state });
         await kettu.call("ui.postMessage", said, { frame: request.frame });
         const status = panelStatusValue(said);
-        await pushStatusSlots(status, status ? (said.statusSecond || null) : null);
+        await pushStatusSlots(status);
         return { sent: true };
       }
       if (message.type === "state") {
@@ -3422,8 +3439,8 @@ async function panelStored() {
         await kettu.call("storage.set", PANEL_KEY, state);
         const seen = await runtimeApi.quotasStatus({ state, locale, fresh: false });
         const status = panelStatusValue(seen);
-        try { await kettu.call("ui.postMessage", { type: "status", status, statusSecond: status ? (seen.second || null) : null, state: runtimeApi.resolvePanelState(state, null) }, { frame: request.frame }); } catch {}
-        await pushStatusSlots(status, status ? (seen.second || null) : null);
+        try { await kettu.call("ui.postMessage", { type: "status", status, state: runtimeApi.resolvePanelState(state, null) }, { frame: request.frame }); } catch {}
+        await pushStatusSlots(status);
         return { saved: true };
       }
       if (message.type !== "ready" && message.type !== "route" && message.type !== "refresh") return { ignored: true };
@@ -3436,7 +3453,7 @@ async function panelStored() {
       const said = await runtimeApi.panelMessage(next, { route, query }, locale, { fresh: message.type === "refresh", inject: await injectStored() });
       await kettu.call("ui.postMessage", said, { frame: request.frame });
       const status = panelStatusValue(said);
-      await pushStatusSlots(status, status ? (said.statusSecond || null) : null);
+      await pushStatusSlots(status);
       // The slash-command mapping follows the Library: checked when the panel opens, forced on a Skill/MCP refresh.
       if (message.type === "ready") syncCommands(false).catch(() => {});
       else if (message.type === "refresh" && route && (route.module === "skill" || route.module === "mcp")) syncCommands(true).catch(() => {});
@@ -3452,7 +3469,7 @@ async function panelStored() {
    * @param {Input} request @returns {Result|undefined} */
   function statusSlotRun(request) {
     if (!object(request) || request.slot !== "statusbar.item") return undefined;
-    if (request.id !== QUOTA_STATUS_SLOT && request.id !== QUOTA_STATUS_SLOT_2) return undefined;
+    if (request.id !== QUOTA_STATUS_SLOT) return undefined;
     return { open: { view: PANEL_VIEW } };
   }
   kettu.on("slot.run", async (/** @type {Input} */ request) => statusSlotRun(request));
@@ -3472,23 +3489,20 @@ async function panelStored() {
   kettu.on("action.run", async (/** @type {Input} */ request) => actionRun(request));
   kettu.on("slot.item", async (/** @type {Input} */ request) => {
     if (!object(request)) return undefined;
-    const second = request.slot === "statusbar.item" && request.id === QUOTA_STATUS_SLOT_2;
     const bar = request.slot === "statusbar.item" && request.id === QUOTA_STATUS_SLOT;
     const island = request.slot === "island.item" && request.id === ISLAND_SLOT;
-    if (!bar && !second && !island) return undefined;
+    if (!bar && !island) return undefined;
     const locale = str(request.locale) || "zh-CN";
     try {
       const runtimeApi = await runtime();
       const answer = await runtimeApi.quotasStatus({ state: await panelStored(), locale, fresh: false });
-      const status = panelStatusValue(answer);
-      const item = second ? (status ? answer.second || null : null) : status;
+      const item = panelStatusValue(answer);
       return item ? { ...item, refreshSeconds: 15 } : null;
-    } catch (error) {
-      if (second) return null;
+    } catch {
       return {
         text: /^en/i.test(locale) ? "Magpie quotas" : "Magpie 额度",
         value: /^en/i.test(locale) ? "Unavailable" : "读取失败",
-        tone: "danger", icon: "alert", detail: cutText(String(error), 200), refreshSeconds: 15
+        tone: "danger", refreshSeconds: 15
       };
     }
   });
