@@ -44,8 +44,7 @@
   /** @type {{ module: string, search: boolean, query: string|null }|null} */ let sentRoute = null;
   let refreshBusy = false;
   let booted = false;
-  /** Theme and locale changes that arrived while hidden, applied once on resume. */
-  /** @type {string|null} */ let pendingTheme = null;
+  /** A locale change that arrived while hidden, applied once on resume. */
   let pendingLocale = false;
   let composing = false;
   let injectBusy = false;
@@ -983,21 +982,6 @@
 
   /** Compare queries the way the plugin's script normalizes them. */
   function normQuery(value) { return String(value == null ? "" : value).replace(/\s+/g, " ").trim(); }
-  function applyThemeMode(mode) {
-    if (mode && doc.documentElement.getAttribute("data-theme") !== mode) doc.documentElement.setAttribute("data-theme", mode);
-  }
-  /** Theme changes never touch the DOM while hidden; resume applies the last one once. */
-  function setThemeMode(mode) {
-    if (!mode) return;
-    if (doc.visibilityState === "hidden") { pendingTheme = String(mode); return; }
-    applyThemeMode(String(mode));
-  }
-  function applyPendingTheme() {
-    if (pendingTheme === null) return;
-    const mode = pendingTheme;
-    pendingTheme = null;
-    applyThemeMode(mode);
-  }
   function syncRefreshBusy() {
     const el = $("refresh");
     if (!el) return;
@@ -1233,7 +1217,6 @@
     booted = true;
     const brand = doc.querySelector(".brand");
     if (brand) brand.appendChild(createNode(iconV(MAGPIE_MARK.paths, "brand__mark", MAGPIE_MARK.viewBox)));
-    applyPendingTheme();
     if (pendingLocale) { pendingLocale = false; chromeKey = ""; previewKey = ""; }
     deferred = false;
     previewDeferred = false;
@@ -1243,11 +1226,10 @@
     syncSearchDom();
     if (host) send({ type: "ready" });
   }
-  /** One resume pass: theme, locale, busy/search and any data that settled while hidden are applied once. */
+  /** One resume pass: locale, busy/search and any data that settled while hidden are applied once. */
   function resumeVisible() {
     if (doc.visibilityState === "hidden") return;
     if (!booted) { bootVisible(); tick(); return; }
-    applyPendingTheme();
     const localeChanged = pendingLocale;
     if (localeChanged) { pendingLocale = false; chromeKey = ""; previewKey = ""; }
     syncRefreshBusy();
@@ -1351,7 +1333,6 @@
   window.addEventListener("blur", () => { const active = doc.activeElement; if (active && active !== doc.body && active.blur) active.blur(); });
 
   if (host) {
-    if (host.onTheme) host.onTheme((/** @type {any} */ theme) => { if (theme && theme.mode) setThemeMode(theme.mode); });
     if (host.onLocale) host.onLocale((/** @type {unknown} */ next) => {
       if (!next) return;
       locale = String(next);
@@ -1363,8 +1344,6 @@
       chrome();
       syncSearchDom();
     });
-    if (host.theme && host.theme.mode) setThemeMode(host.theme.mode);
-    else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) setThemeMode("dark");
     if (host.onMessage) host.onMessage(receive);
     // Auto refresh is the panel's own clock: a message wakes the script, which is never kept running.
     window.setInterval(() => { if (state.auto && !busy && doc.visibilityState !== "hidden") refresh(); }, 60000);

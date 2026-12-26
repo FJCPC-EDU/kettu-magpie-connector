@@ -100,7 +100,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.21.13";
+const PLUGIN_VERSION = "0.21.14";
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
 const STATUS_READ_TIMEOUT_MS = 5000;
 const STATUS_BUDGET_MS = 8000;

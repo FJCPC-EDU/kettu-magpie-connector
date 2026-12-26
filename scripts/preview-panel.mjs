@@ -163,26 +163,31 @@ const fixture = {
   }
 };
 
-// Kettu's own theme tokens plus the font tokens panel.html reads; the panel's layered palette is
-// defined in panel.html itself and switches on data-theme.
+// Kettu's own theme tokens, as Kettu sets them on a custom page's root element and switches live
+// with light / dark. The page paints no background or palette of its own: it stays transparent over
+// --bg-app and reads the rest of these tokens. Values come from Kettu 0.1.109's default themes.
 const THEMES = {
   light: {
-    "--bg-app": "#f2f4f7", "--bg-surface": "#ffffff", "--bg-subtle": "#f7f8fa", "--bg-hover": "#edf0f4",
-    "--border-default": "#e3e7ed", "--border-subtle": "#edf0f4",
-    "--text-primary": "#14171c", "--text-secondary": "#4a5261", "--text-tertiary": "#7a8494",
-    "--primary-from": "#ff8a3d", "--primary-to": "#e2440a", "--focus": "#3b82f6",
-    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px",
+    "--bg-app": "#ffffff", "--bg-surface": "#ffffff", "--bg-subtle": "#f4f4f5", "--bg-hover": "rgb(0 0 0 / 4%)", "--bg-raised": "#ffffff",
+    "--border-default": "rgb(0 0 0 / 10%)", "--border-subtle": "rgb(0 0 0 / 6%)", "--border-strong": "rgb(0 0 0 / 16%)",
+    "--text-primary": "#383838", "--text-secondary": "#5c5c5c", "--text-tertiary": "#686868",
+    "--focus": "#0060e2", "--primary-from": "rgb(0 96 226 / 9%)", "--primary-hover-from": "rgb(0 96 226 / 14%)", "--primary-foreground": "#0a59cc",
+    "--success": "#2e7550", "--success-tint": "#eaf1ed", "--warning": "#936600", "--warning-tint": "#f9f6f0",
+    "--danger": "#ac3b2d", "--danger-tint": "#faf3f2", "--attention": "#c2410c", "--attention-dot": "#fa5615", "--merged": "#6f4c8e", "--agent-teal": "#2f8f83",
+    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--ui-scale": "1",
     "--font-sans": "system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif",
-    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace", "--ui-scale": "1"
+    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace"
   },
   dark: {
-    "--bg-app": "#0e0f12", "--bg-surface": "#15171a", "--bg-subtle": "#1b1e22", "--bg-hover": "#22262b",
-    "--border-default": "#252a30", "--border-subtle": "#1f2328",
-    "--text-primary": "#f2f4f7", "--text-secondary": "#b4bcc8", "--text-tertiary": "#808a98",
-    "--primary-from": "#ff8a3d", "--primary-to": "#e2440a", "--focus": "#4c8dff",
-    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px",
+    "--bg-app": "#141416", "--bg-surface": "#212124", "--bg-subtle": "#2a2a2d", "--bg-hover": "rgb(255 255 255 / 6%)", "--bg-raised": "#2a2a2d",
+    "--border-default": "rgb(255 255 255 / 12%)", "--border-subtle": "rgb(255 255 255 / 8%)", "--border-strong": "rgb(255 255 255 / 18%)",
+    "--text-primary": "#d0d0d0", "--text-secondary": "#ababad", "--text-tertiary": "#98989b",
+    "--focus": "#5b9aff", "--primary-from": "rgb(91 154 255 / 16%)", "--primary-hover-from": "rgb(91 154 255 / 23%)", "--primary-foreground": "#a3c6ff",
+    "--success": "#6fbf8f", "--success-tint": "#1e2a2d", "--warning": "#d9b463", "--warning-tint": "#272b2d",
+    "--danger": "#ea8a7d", "--danger-tint": "#28282f", "--attention": "#fb8a55", "--attention-dot": "#fa6e28", "--merged": "#b798d4", "--agent-teal": "#45a99a",
+    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--ui-scale": "1",
     "--font-sans": "system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif",
-    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace", "--ui-scale": "1"
+    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace"
   }
 };
 
@@ -195,6 +200,7 @@ const stub = `
   const themeMode = params.get("theme") === "dark" ? "dark" : "light";
   const locale = params.get("lang") === "en" ? "en" : "zh-CN";
   const zh = !/^en/i.test(locale);
+  // As in Kettu: the root carries data-theme and the theme tokens; the host paints --bg-app behind the page.
   document.documentElement.dataset.theme = themeMode;
   document.documentElement.lang = locale;
   document.documentElement.style.colorScheme = themeMode;

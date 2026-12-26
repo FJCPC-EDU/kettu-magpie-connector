@@ -9,61 +9,67 @@
   and the left sidebar page draw it. It runs in Kettu's closed frame: no network, no Kettu calls.
   Everything it shows comes from the plugin's script through `kettu.postMessage` / `kettu.onMessage`;
   it never holds a gateway key. One header switches the six modules; every module shares the same
-  layered surface tokens, KPI tiles, pills and meters. Dark uses near-black neutral layers, light
-  clean white/grey layers; the status ramp stays green/yellow/orange/red so the four quota tiers
-  match the composer bars and stay readable for colour-blind readers.
+  layered surface tokens, KPI tiles, pills and meters. The page paints no background or palette of its
+  own: Kettu sets its theme tokens on the root element (--bg-app, --bg-surface, --bg-subtle, --bg-hover,
+  --border-default, --text-*, --focus, --primary-*, --success, --warning, --attention, --danger, ...)
+  and switches them live with light / dark. The transparent body lets --bg-app show across the whole
+  window; the status ramp stays green/yellow/orange/red so the four quota tiers match the composer
+  bars and stay readable for colour-blind readers.
 -->
 <style>
 :root {
-  color-scheme: light dark;
-  /* Status ramp: green / yellow / orange / red, from the remaining usability of a window. */
-  --ok: #2a9d5c; --warn: #d4a106; --high: #e26a12; --bad: #dc3f3a;
-  --canvas: #f2f4f7; --surface: #ffffff; --raised: #f7f8fa; --hover: #edf0f4;
-  --line: #e3e7ed; --line-strong: #cfd5de;
-  --ink: #14171c; --ink2: #4a5261; --ink3: #7a8494; --ink4: #9aa3b2;
-  --accent: #3b82f6; --accent-strong: #2563eb; --accent-soft: rgba(59, 130, 246, .12); --accent-line: rgba(59, 130, 246, .38);
-  --on-accent: #ffffff;
-  --cat-1: #2563eb; --cat-2: #7c3aed; --cat-3: #0d9488; --cat-4: #ea580c; --cat-5: #db2777; --cat-6: #b45309;
-  --ok-soft: rgba(42, 157, 92, .13); --warn-soft: rgba(212, 161, 6, .16); --high-soft: rgba(226, 106, 18, .14); --bad-soft: rgba(220, 63, 58, .12);
+  /* Kettu paints its theme tokens on the page root and updates them when the theme changes. Every
+     alias below reads those tokens; the fallbacks are Kettu's light values for a plain browser. */
+  --page: var(--bg-app, #ffffff);
+  --surface: var(--bg-surface, #ffffff);
+  --raised: var(--bg-subtle, #f4f4f5);
+  --hover: var(--bg-hover, rgba(0, 0, 0, .04));
+  --line: var(--border-default, rgba(0, 0, 0, .1));
+  --line-strong: var(--border-strong, rgba(0, 0, 0, .16));
+  --ink: var(--text-primary, #383838);
+  --ink2: var(--text-secondary, #5c5c5c);
+  --ink3: var(--text-tertiary, #686868);
+  --ink4: var(--text-placeholder, #686868);
+  --accent: var(--focus, #0060e2);
+  --accent-strong: var(--primary-foreground, #0a59cc);
+  --accent-soft: var(--primary-from, rgba(0, 96, 226, .09));
+  --accent-line: color-mix(in srgb, var(--accent) 42%, transparent);
+  /* Status ramp: Kettu's success / warning / attention / danger, from the used share of a window. */
+  --ok: var(--success, #2e7550); --warn: var(--warning, #936600); --high: var(--attention, #c2410c); --bad: var(--danger, #ac3b2d);
+  --ok-soft: var(--success-tint, #eaf1ed); --warn-soft: var(--warning-tint, #f9f6f0); --bad-soft: var(--danger-tint, #faf3f2);
+  --high-soft: color-mix(in srgb, var(--high) 14%, transparent);
+  /* Data palette for charts, legends and capability pills, also read from Kettu's tokens. */
+  --cat-1: var(--focus, #0060e2); --cat-2: var(--merged, #6f4c8e); --cat-3: var(--agent-teal, #2f8f83);
+  --cat-4: var(--attention, #c2410c); --cat-5: color-mix(in srgb, var(--danger, #ac3b2d) 55%, var(--merged, #6f4c8e)); --cat-6: var(--warning, #936600);
   --gap: 12px; --pad: 14px; --r-lg: 14px; --r-md: 10px; --r-sm: 7px;
   --ui-font: var(--font-sans, system-ui); --ui-mono: var(--font-mono, ui-monospace);
-  --focus: var(--accent);
-}
-:root[data-theme="dark"] { --ok: #3fbf86; --warn: #d9b463; --high: #f5904c; --bad: #e5605a; }
-:root[data-theme="dark"] {
-  --canvas: #0e0f12; --surface: #15171a; --raised: #1b1e22; --hover: #22262b;
-  --line: #252a30; --line-strong: #333a43;
-  --ink: #f2f4f7; --ink2: #b4bcc8; --ink3: #808a98; --ink4: #636d7b;
-  --accent: #4c8dff; --accent-strong: #77a7ff; --accent-soft: rgba(76, 141, 255, .16); --accent-line: rgba(76, 141, 255, .45);
-  --cat-1: #4c8dff; --cat-2: #a78bfa; --cat-3: #2dd4bf; --cat-4: #fb923c; --cat-5: #f472b6; --cat-6: #fbbf24;
-  --ok-soft: rgba(63, 191, 134, .15); --warn-soft: rgba(217, 180, 99, .16); --high-soft: rgba(245, 144, 76, .16); --bad-soft: rgba(229, 96, 90, .16);
-  --focus: var(--accent);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { margin: 0; min-height: 100%; }
+html, body { margin: 0; height: 100%; min-height: 100vh; }
+html { background: var(--page); }
 body {
-  background: var(--canvas); color: var(--ink);
+  background: transparent; color: var(--ink);
   font-family: var(--ui-font, system-ui), system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   font-size: calc(13px * var(--ui-scale, 1)); line-height: 1.5; -webkit-font-smoothing: antialiased;
 }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--focus, #0060e2); outline-offset: 1px; }
 .spacer { flex: 1; }
 .mono { font-family: var(--ui-mono, ui-monospace), ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .92em; }
-[data-tone="ok"] { --tone: var(--ok); --tone-soft: var(--ok-soft); }
-[data-tone="warn"] { --tone: var(--warn); --tone-soft: var(--warn-soft); }
-[data-tone="high"] { --tone: var(--high); --tone-soft: var(--high-soft); }
-[data-tone="bad"] { --tone: var(--bad); --tone-soft: var(--bad-soft); }
-[data-tone="info"] { --tone: var(--accent); --tone-soft: var(--accent-soft); }
-[data-tone="none"], [data-tone="plain"] { --tone: var(--ink3); --tone-soft: var(--raised); }
+[data-tone="ok"] { --tone: var(--ok); }
+[data-tone="warn"] { --tone: var(--warn); }
+[data-tone="high"] { --tone: var(--high); }
+[data-tone="bad"] { --tone: var(--bad); }
+[data-tone="info"] { --tone: var(--accent); }
+[data-tone="none"], [data-tone="plain"] { --tone: var(--ink3); }
 .ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .provider-mark { width: 16px; height: 16px; flex: none; fill: currentColor; stroke: none; }
 .app { max-width: 1120px; margin: 0 auto; }
 
 /* Header: brand tile, update time, refresh and the segmented module switcher stay on top. */
-.top { position: sticky; top: 0; z-index: 3; background: var(--canvas); border-bottom: 1px solid var(--line); padding: 10px var(--pad) 9px; }
+.top { position: sticky; top: 0; z-index: 3; background: var(--page); border-bottom: 1px solid var(--line); padding: 10px var(--pad) 9px; }
 .top__row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 8px; background: linear-gradient(135deg, #ff8a3d, #e2440a); }
 .brand svg { width: 17px; height: 17px; fill: #fff; }
@@ -321,8 +327,8 @@ button.card__head:focus-visible { outline-offset: -2px; }
 .inject__note { color: var(--ink3); font-size: 11px; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); color: var(--ink); font-size: 12.5px; line-height: 1.45; }
 .btn:hover { background: var(--hover); }
-.btn--primary { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.btn--primary:hover { background: var(--accent-strong); }
+.btn--primary { border-color: transparent; background: var(--primary-from, rgba(0, 96, 226, .09)); color: var(--primary-foreground, #0a59cc); font-weight: 600; }
+.btn--primary:hover { background: var(--primary-hover-from, rgba(0, 96, 226, .14)); }
 .btn[disabled] { opacity: .5; cursor: default; }
 
 /* Detail pages: SKILL.md source, MCP fields and tool list, memory text. */

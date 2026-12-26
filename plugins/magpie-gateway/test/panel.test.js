@@ -546,8 +546,7 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
   assert.match(html, /\.card\[data-accounts="true"\]\[data-open="false"\] \.sub \{ display: none; \}/, "provider accounts start collapsed while their total bars stay visible");
   assert.doesNotMatch(html, /table-wrap|collapsed-line/, "the table view and folded-panel styles are gone");
   assert.doesNotMatch(page, /stateMark|quotaTable|tableRows|t\("state_|t\("table"|t\("bars"/, "the quota page has only bars, without state words or a view toggle");
-  assert.match(html, /--ok: #2a9d5c; --warn: #d4a106; --high: #e26a12; --bad: #dc3f3a;/);
-  assert.match(html, /:root\[data-theme="dark"\] \{ --ok: #3fbf86; --warn: #d9b463; --high: #f5904c; --bad: #e5605a; \}/);
+  assert.match(html, /--ok: var\(--success, #2e7550\); --warn: var\(--warning, #936600\); --high: var\(--attention, #c2410c\); --bad: var\(--danger, #ac3b2d\);/);
   assert.equal(logic.includes("筛选"), false, "the panel says 查找, not 筛选");
   assert.equal(logic.includes("Filter"), false, "and Search, not Filter, in English");
   const zhModel = model.createModel("zh-CN");
@@ -560,13 +559,41 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
   assert.match(zhModel.t("noMatchHint"), /清除查找/);
 });
 
-test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page incrementally", () => {
+test("P-016 the page follows Kettu's theme tokens, fills the window and patches incrementally", () => {
   const html = fs.readFileSync(path.join(UI, "panel.html"), "utf8");
   const page = fs.readFileSync(path.join(UI, "panel.js"), "utf8");
-  // Layered dark canvas -> surface -> raised -> hover with hairline borders, clean light layers, blue accent.
-  for (const token of ["--canvas: #0e0f12", "--surface: #15171a", "--raised: #1b1e22", "--hover: #22262b", "--line: #252a30", "--accent: #4c8dff", "--accent: #3b82f6", "--surface: #ffffff", "--canvas: #f2f4f7"]) {
-    assert.ok(html.includes(token), `panel.html defines ${token}`);
+  // No self-made light / dark palette: every surface, border, text, accent and state colour aliases a
+  // Kettu theme token (set on the root element) with a light fallback for a plain browser.
+  for (const token of [
+    "--page: var(--bg-app, #ffffff)", "--surface: var(--bg-surface, #ffffff)", "--raised: var(--bg-subtle, #f4f4f5)",
+    "--hover: var(--bg-hover, rgba(0, 0, 0, .04))", "--line: var(--border-default, rgba(0, 0, 0, .1))",
+    "--line-strong: var(--border-strong, rgba(0, 0, 0, .16))", "--ink: var(--text-primary, #383838)",
+    "--ink2: var(--text-secondary, #5c5c5c)", "--ink3: var(--text-tertiary, #686868)", "--ink4: var(--text-placeholder, #686868)",
+    "--accent: var(--focus, #0060e2)", "--accent-strong: var(--primary-foreground, #0a59cc)", "--accent-soft: var(--primary-from, rgba(0, 96, 226, .09))",
+    "--ok: var(--success, #2e7550)", "--warn: var(--warning, #936600)", "--high: var(--attention, #c2410c)", "--bad: var(--danger, #ac3b2d)",
+    "--ok-soft: var(--success-tint, #eaf1ed)", "--warn-soft: var(--warning-tint, #f9f6f0)", "--bad-soft: var(--danger-tint, #faf3f2)"
+  ]) {
+    assert.ok(html.includes(token), `panel.html aliases ${token}`);
   }
+  // No self-made palette or theme switch anywhere: the page paints no own canvas, keeps no dark
+  // override and does not look at the colour scheme itself (Kettu updates the root variables live).
+  for (const stale of ["#0e0f12", "#15171a", "#1b1e22", "#22262b", "#252a30", "#f2f4f7", "#f7f8fa", "#edf0f4", "#e3e7ed", "#4c8dff", "#3b82f6", "#2a9d5c", "#d4a106", "#e26a12", "#dc3f3a", "#3fbf86", "#f5904c", "#e5605a", "var(--canvas)", "--on-accent"]) {
+    assert.equal(html.includes(stale), false, `panel.html no longer defines the old palette value ${stale}`);
+  }
+  assert.doesNotMatch(html, /:root\[data-theme/, "panel.html has no dark theme override block");
+  assert.doesNotMatch(html, /prefers-color-scheme|color-scheme\s*:/, "panel.html leaves the colour scheme to Kettu");
+  assert.doesNotMatch(page, /data-theme|prefers-color-scheme|matchMedia|onTheme|pendingTheme/, "panel.js does not override or listen for the theme; Kettu updates the root tokens");
+  // The whole window is filled: body is transparent over --bg-app, and both html and body are full height.
+  assert.match(html, /html, body \{ margin: 0; height: 100%; min-height: 100vh; \}/);
+  assert.match(html, /html \{ background: var\(--page\); \}/);
+  assert.match(html, /body \{\s*background: transparent;/);
+  assert.doesNotMatch(html, /\bbody\s*\{[^}]*background:\s*var\(/, "body paints no background colour of its own");
+  assert.match(html, /\.app \{ max-width: 1120px; margin: 0 auto; \}/, "the content column stays centred within 1120px");
+  // Cards, tiles, pills and tooltips keep their semantic surfaces on Kettu's tokens.
+  assert.match(html, /\.card \{[^}]*background: var\(--surface\);/);
+  assert.match(html, /\.tile \{[^}]*background: var\(--surface\);/);
+  assert.match(html, /\.chip \{[^}]*background: var\(--raised\);/);
+  assert.match(html, /\.top \{[^}]*background: var\(--page\);/);
   assert.match(html, /\.tile__value \{[^}]*font-size: 27px;[^}]*font-variant-numeric: tabular-nums;/);
   assert.match(html, /--r-lg: 14px; --r-md: 10px; --r-sm: 7px;/);
   assert.match(html, /\.spark__|\.tile__spark\b/, "KPI tiles carry mini charts");
@@ -597,7 +624,7 @@ test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page 
   assert.match(page, /sentRoute\.search && normQuery\(msg\.query\) !== normQuery\(sentRoute\.query\)/);
   assert.match(page, /function refresh\(\) \{\s*if \(doc\.visibilityState === "hidden"\) return;/);
   assert.match(page, /if \(doc\.visibilityState !== "hidden"\) bootVisible\(\);/, "a hidden start waits for the first visible frame");
-  assert.match(page, /if \(doc\.visibilityState === "hidden"\) \{ pendingTheme = String\(mode\); return; \}/);
+  assert.doesNotMatch(page, /pendingTheme|setThemeMode|applyThemeMode/, "theme is pure CSS from Kettu's root tokens, so no script state waits for it");
   assert.match(page, /if \(doc\.visibilityState === "hidden" \|\| !booted\) \{ pendingLocale = true; return; \}/);
   assert.match(page, /busy = false;\s*refreshBusy = false;[\s\S]*?if \(doc\.visibilityState === "hidden"\) \{ deferred = true; return; \}[\s\S]*?syncRefreshBusy\(\);/, "in-flight data settles before any visible DOM sync");
   assert.match(html, /\.model-list\b|content-visibility: auto/, "long catalogues switch to a dense, paint-light list");
@@ -618,12 +645,12 @@ test("P-017 a page that starts hidden sends no ready and draws nothing until it 
   const page = bootPanel({ visibility: "hidden", theme: "dark" });
   assert.equal(page.readies().length, 0, "no ready is sent while hidden");
   assert.equal(page.doc.stats.mutations, 0, "the hidden page performs no DOM writes");
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the initial theme waits for the first visible frame");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the page adds no theme attribute of its own; Kettu's tokens style it");
   assert.equal(page.doc.getElementById("tabs").childNodes.length, 0);
   assert.equal(page.doc.getElementById("main").childNodes.length, 0);
   page.show();
   assert.equal(page.readies().length, 1, "ready is sent once on first show");
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the host theme mode never becomes an attribute of the page");
   assert.equal(page.doc.getElementById("tabs").childNodes.length, 6);
   assert.equal(page.doc.getElementById("main").childNodes.length, 1);
   assert.ok(page.doc.stats.mutations > 0);
@@ -633,7 +660,7 @@ test("P-017 a page that starts hidden sends no ready and draws nothing until it 
   assert.equal(page.doc.stats.mutations, 0, "a repeated visible signal redraws nothing");
 });
 
-test("P-018 a hidden page sends no debounced search and applies theme, locale, search and busy once on resume", () => {
+test("P-018 a hidden page sends no debounced search and applies locale, search and busy once on resume", () => {
   const page = bootPanel();
   page.sendPanel(panelMessage("skill", "", { sources: [{ name: "acme", count: 1 }] }));
   const input = page.type("alpha");
@@ -648,12 +675,12 @@ test("P-018 a hidden page sends no debounced search and applies theme, locale, s
   page.emitTheme("dark");
   page.emitLocale("en");
   page.sendStatus({ type: "status", status: { text: "Status", value: "50%", tone: "success", tier: "ok", progress: 50, detail: "detail" }, state: panelState("skill") });
-  assert.equal(page.doc.stats.mutations, 0, "theme, locale and status writes wait while hidden");
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(page.doc.stats.mutations, 0, "locale, status and theme signals write nothing while hidden");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "a theme change is only new CSS variables from the host, never a DOM write");
   assert.equal(page.doc.documentElement.getAttribute("lang"), "zh-CN");
   page.doc.resetMutations();
   page.show();
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "dark", "the last theme applies on resume");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "resume keeps the page free of a theme attribute");
   assert.equal(page.doc.documentElement.getAttribute("lang"), "en", "the last locale applies on resume");
   assert.equal(page.routes().length, 1, "the suppressed search is sent exactly once");
   assert.equal(page.routes()[0].query, "alpha");
@@ -890,7 +917,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.13");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.21.14");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
   } finally {
     delete globalThis.kettu;

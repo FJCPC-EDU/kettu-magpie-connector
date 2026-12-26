@@ -1376,7 +1376,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(value("MCP 服务").value, "2 个");
   assert.equal(value("记忆（最近）").value, "2 条");
   assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
-  assert.equal(value("插件版本").value, "0.21.13");
+  assert.equal(value("插件版本").value, "0.21.14");
   assert.equal(value("插件版本").mono, true);
   assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
   assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
@@ -1393,7 +1393,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
-  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.21.13");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.21.14");
   assert.equal("actions" in english, false);
   const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");
