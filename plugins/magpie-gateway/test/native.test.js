@@ -249,6 +249,33 @@ test("N-006 a failed gateway read is explained by the companion's keyless probe 
   assert.equal(JSON.stringify(view).includes("test-key"), false);
 });
 
+test("Late quota reads cannot change export data, refresh time or cache expiry", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T01:02:59Z") });
+  const { api, host } = makeHarness();
+  const pending = Promise.withResolvers();
+  let reads = 0;
+  host.network.request = async () => {
+    const used = [10, 90, 33][reads++];
+    if (used === 10) await pending.promise;
+    const data = [{ provider: "sample", windows: [{ name: "week", used, remaining: 100 - used, resetsAt: "2026-12-21T00:00:00Z" }] }];
+    return { status: 200, headers: {}, body: JSON.stringify({ data }) };
+  };
+  const older = api.quotasStatus({ fresh: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const newest = await api.quotasStatus({ fresh: true });
+  assert.equal(newest.status.progress, 10);
+  t.mock.timers.tick(2000);
+  pending.resolve();
+  const late = await older;
+  assert.equal(late.status.progress, 10);
+  assert.equal(late.status.detail.split(" · ")[0], newest.status.detail.split(" · ")[0]);
+  const report = async () => JSON.parse((await api.exportPayload("quotas", { format: "json" })).text).groups[0].bars[0].used;
+  assert.equal(await report(), 90);
+  assert.equal(reads, 2);
+  t.mock.timers.tick(58000);
+  assert.equal(await report(), 33, "late completion did not extend the newer cache lifetime");
+});
+
 test("Single-account Markdown shows the read state with exactly one set of bars", async () => {
   for (const [state, suffix, bars] of [[{ error: "offline" }, "（读取失败）", 0], [{ readError: "offline" }, "（缓存）", 1], [{}, "", 1]]) {
     const { api, host } = makeHarness();
@@ -259,6 +286,49 @@ test("Single-account Markdown shows the read state with exactly one set of bars"
     assert.equal((report.text.match(/已用/g) || []).length, bars);
     assert.equal(report.bytes, Buffer.byteLength(report.text));
   }
+});
+
+test("MCP export and search use the same Hub snapshot even if it expires during the Skill read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+  for (const op of ["json", "md", "search", "list"]) {
+    const { api, host } = makeHarness();
+    let reads = 0;
+    const slow = Promise.withResolvers();
+    const original = host.network.request;
+    host.network.request = async req => {
+      if (req.path.endsWith("/hub") && ++reads > 1) return { status: 503, headers: {}, body: "{}" };
+      if (req.path.endsWith("/skills")) await slow.promise;
+      return original(req);
+    };
+    await api.mcpTools();
+    t.mock.timers.tick(59900);
+    if (op === "list") await api.viewAction("dashboard-list", "module-mcp");
+    const result = op === "search" ? api.panelData({ module: "mcp", query: "get_me" })
+      : op === "list" ? api.viewData("dashboard-list", { mcpQuery: "get_me" }) : api.exportPayload("mcp", { format: op });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(250);
+    slow.resolve();
+    const value = await result;
+    assert.equal(reads, 1, op);
+    if (op === "search") assert.deepEqual(value.servers[0].matched, ["github__get_me"]);
+    else if (op === "list") assert.match(value.rows.find(row => row.id === "mcp:github").subtitle, /github__get_me/);
+    else if (op === "json") assert.equal(JSON.parse(value.text).servers[0].tools[0].name, "github__get_me");
+    else assert.match(value.text, /github__get_me/);
+  }
+});
+
+test("JSON usage export does not format a Markdown table", async (t) => {
+  const { api, host } = makeHarness();
+  const models = Array.from({ length: 300 }, (_, i) => ({ ...USAGE.models[0], name: `model-${i}`, calls: i }));
+  host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ ...USAGE, models }) });
+  const formatting = t.mock.method(Number.prototype, "toFixed");
+  const result = await api.exportPayload("usage", { format: "json" });
+  assert.equal(formatting.mock.callCount(), 0);
+  formatting.mock.restore();
+  const exported = JSON.parse(result.text).usage.models;
+  assert.equal(exported.length, 300);
+  assert.equal(exported[0].name, "model-0");
+  assert.match((await api.exportPayload("usage")).text, /model-299/);
 });
 
 test("Export preparation counts UTF-8 bytes once", async (t) => {

@@ -842,7 +842,7 @@
       kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "port-result" }, String(portResult.port) + " · " + said + extra));
     }
     // Export / Import (only on modules that hold data).
-    const canExport = ["quotas", "usage", "models", "skill", "mcp", "memory"].includes(state.module);
+    const canExport = data?.ok && data.module === state.module && MODULES.includes(state.module);
     if (canExport && !detail) {
       kids.push(v("div", { style: actionsStyle, key: "export-actions" },
         v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "md" }, t("nativeExportMd")),
@@ -866,7 +866,7 @@
     if (!data.ok) {
       const said = model.errorText(data.code);
       const text = [data.code === "MEMORY_PARTIAL" ? t("memoryPartial") : data.hint || said.text || "", said.code].filter(Boolean).join(" · ");
-      return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) })], crumb: "" };
+      return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) }), nativeCardV()], crumb: "" };
     }
     const view = data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
     if (data.partial) view.body.unshift(v("p", { role: "status", key: "partial" }, t("memoryPartial")));
@@ -1421,7 +1421,7 @@
   /** Export the current module to a file through the companion (the script asks where and writes it). */
   /** @param {"md"|"json"} format */
   function exportNative(format) {
-    if (nativeBusy || data?.module !== state.module) return;
+    if (nativeBusy || !data?.ok || data.module !== state.module) return;
     const module = state.module;
     nativeBusy = true;
     nativeInfo = { ...nativeInfo, lastExport: null, exportNote: "" };

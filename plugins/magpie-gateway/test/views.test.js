@@ -1495,6 +1495,79 @@ test("V-036 the status view refreshes its caches without inner actions and names
   assert.match(view.fields.find((field) => field.label === "记忆（最近）").value, /任何电脑可用记忆/);
 });
 
+test("Refreshing status invalidates a pending snapshot even when the old read finishes last", async () => {
+  const { api, host } = makeViewHarness();
+  const original = host.network.request, delayed = Promise.withResolvers();
+  let reads = 0;
+  host.network.request = async req => {
+    if (req.path !== "/v1/models") return original(req);
+    const count = ++reads;
+    if (count === 1) await delayed.promise;
+    return { status: 200, headers: {}, body: JSON.stringify({ data: Array.from({ length: count }, (_, i) => ({ id: `model-${i}` })) }) };
+  };
+  const count = async () => (await api.viewData("status")).fields.find(field => field.label === "模型数").value;
+  const first = count();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  await api.viewAction("status", "refresh");
+  assert.equal(await count(), "2 个");
+  delayed.resolve();
+  assert.equal(await first, "2 个");
+  assert.equal((await api.inspectState()).modelCount, 2, "the shared model directory cannot roll back either");
+  assert.equal(await count(), "2 个");
+  assert.equal(reads, 2);
+});
+
+test("The status deadline includes initial and per-request credential reads", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const slowFirst of [true, false]) {
+    const gate = Promise.withResolvers();
+    let calls = 0;
+    const { api, requests } = makeViewHarness({ credentials: { async read() {
+      if (++calls > 1 || slowFirst) await gate.promise;
+      return { authorization: "Bearer test-key" };
+    } } });
+    const pending = api.viewData("status", {}, { deadline: Date.now() + 25 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(slowFirst ? calls === 1 : calls > 1);
+    t.mock.timers.tick(25);
+    const view = await pending;
+    assert.equal(view.badges[0].tone, "danger");
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 0, "releasing credentials after expiry cannot start gateway work");
+  }
+});
+
+test("view.data bounds runtime and injection setup by the same eight-second deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const file = require.resolve("../sh.kettu/main.js");
+  for (const delayed of ["origin", "inject"]) {
+    const handlers = new Map(), gate = Promise.withResolvers(), work = [];
+    globalThis.kettu = {
+      on(name, fn) { handlers.set(name, fn); },
+      async call(name, key) {
+        if ((name === "settings.get" || name === "storage.get") && key === delayed) await gate.promise;
+        if (key === "commands") return { at: new Date().toISOString() };
+        if (key === "origin") return "http://192.0.2.10:3430";
+        if (["network.fetch", "native.start", "settings.secret"].includes(name)) work.push(name);
+        return null;
+      }
+    };
+    delete require.cache[file];
+    try {
+      require(file);
+      const result = handlers.get("view.data")({ view: "status", locale: "en" });
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(8000);
+      assert.match((await result).subtitle, /timed out/);
+      gate.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(work, []);
+    } finally { delete globalThis.kettu; delete require.cache[file]; require(file); }
+  }
+});
+
 test("M11 status distinguishes selected, registered and unknown legacy protocols", async () => {
   const { api } = makeViewHarness();
   const status = async (last, lastProtocol) => (await api.viewData("status", {}, { inject: { protocol: "chat", last, lastProtocol } })).fields.find(f => f.label === "模型注入").value;

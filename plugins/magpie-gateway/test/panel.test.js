@@ -774,6 +774,27 @@ test("A module switch removes stale injection and export controls while Memory l
   assert.match(page.doc.querySelector("main").textContent, /current memory/);
 });
 
+test("Gateway errors keep Retry and local diagnostics, but do not offer stale exports", () => {
+  const page = bootPanel();
+  const seq = page.readies()[0].seq;
+  const button = act => page.doc.querySelector(`button[data-act="${act}"]`);
+  page.sendPanel(panelMessage("quotas", "", { seq, ok: false, code: "GATEWAY_UNAVAILABLE" }));
+  assert.ok(button("retry"));
+  assert.equal(page.doc.querySelector(".native-card"), null);
+  page.sendPanel({ type: "nativeStatus", seq, native: { available: true, health: { reachable: false } } });
+  assert.match(page.doc.querySelector(".native-card").textContent, /网关不可达/);
+  assert.equal(button("native-export"), null);
+  page.doc.querySelector(".native__num").value = "3425";
+  page.fire(button("native-port-check"), "click", { bubbles: true });
+  assert.equal(page.posted.at(-1).op, "portCheck");
+  page.fire(button("retry"), "click", { bubbles: true });
+  const retry = page.refreshes().at(-1);
+  assert.equal(retry.route.module, "quotas");
+  page.sendPanel(panelMessage("quotas", "", { seq: retry.seq, groups: [] }));
+  assert.ok(button("native-export"));
+  assert.equal(button("retry"), null);
+});
+
 test("Refresh clears old health and ignores late diagnostics independently of navigation", () => {
   const page = bootPanel();
   const ready = page.readies()[0].seq;

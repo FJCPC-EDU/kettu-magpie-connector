@@ -109,6 +109,15 @@ const STATUS_BUDGET_MS = 8000;
 const STATUS_REFRESH_SECONDS = 60;
 /** How long the plugin page reuses the summaries it just read when Kettu asks again at once. */
 const STATUS_SNAPSHOT_MS = 10000;
+/** @template T @param {number} deadline @param {() => Promise<T>} read @returns {Promise<T|null>} */
+async function beforeDeadline(deadline, read) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return null;
+  let timer;
+  try {
+    return await Promise.race([read(), new Promise((resolve) => { timer = setTimeout(() => resolve(null), remaining); })]);
+  } finally { clearTimeout(timer); }
+}
 const QUOTA_STATUS_SLOT = "quota-status";
 const ISLAND_SLOT = "quota-island";
 const PANEL_KEY = "panel";
@@ -1142,9 +1151,10 @@ function createPluginApi(options = {}) {
   let lastSkillSource = "";
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
   /** When the latest successful quota reading was fetched, for the status tooltip's refresh time. */
-  let quotaReadAt = 0;
+  let quotaReadAt = 0, quotaSequence = 0, quotaRevision = 0;
+  let statusRevision = 0;
   /** The last summaries the plugin page read, reused for a moment and if a later read does not finish in time. */
-  /** @type {{ at: number, sections: Result }|null} */ let statusLast = null;
+  /** @type {{ at: number, revision: number, sections: Result }|null} */ let statusLast = null;
   /** @type {"usd"|"cny"} */ let currencyMode = "usd";
   const fxState = { rate: 0, at: 0, tried: 0 };
   /** USD → CNY rate, fetched lazily only when costs are shown in yuan. @returns {Promise<number>} */
@@ -1166,6 +1176,7 @@ function createPluginApi(options = {}) {
     quotas: { status: "unknown" }, usage: { status: "unknown" }
   };
   /** @type {Set<string>} */ const models = new Set();
+  let modelSequence = 0, modelRevision = 0;
   /** @type {Set<AbortController>} */ const controllers = new Set();
   /** @returns {Result|null} */ const disabled = () => enabled ? null : fail("PLUGIN_DISABLED", "Plugin is disabled");
   /** @returns {Promise<Result>} */
@@ -1208,10 +1219,13 @@ function createPluginApi(options = {}) {
     const origin = originOf(input.origin === undefined ? defaultOrigin : input.origin);
     // Tools cannot select a different origin; only the configured setting grants access.
     if (origin !== originOf(defaultOrigin)) return fail("CONFIG_INVALID", "Origin differs from the configured origin");
+    if (input.deadline !== undefined && Date.now() >= input.deadline) return fail("GATEWAY_UNAVAILABLE", "Read deadline expired");
     if (input.credentialed !== false) {
       const value = await credential(); if (value.code) return value;
       req.headers.Authorization = value.authorization;
     }
+    const remaining = input.deadline === undefined ? 60000 : input.deadline - Date.now();
+    if (remaining <= 0) return fail("GATEWAY_UNAVAILABLE", "Read deadline expired");
     if (!host.network) return fail("GATEWAY_UNAVAILABLE", "Network adapter unavailable; retry after configuration", { origin });
     initialized = true;
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -1220,7 +1234,7 @@ function createPluginApi(options = {}) {
     if (input.signal) { if (input.signal.aborted) return fail("GATEWAY_UNAVAILABLE", "Call cancelled", { origin }); input.signal.addEventListener("abort", abort); }
     let timer;
     try {
-      const timeout = Math.min(Math.max(input.timeoutMs || 20000, 1), 60000);
+      const timeout = Math.min(Math.max(input.timeoutMs || 20000, 1), 60000, remaining);
       req.timeoutMs = timeout;
       const response = await Promise.race([
         host.network.request(req),
@@ -1272,27 +1286,33 @@ function createPluginApi(options = {}) {
    * @param {Input} [input] @returns {Promise<Result>} */
   async function readQuotas(input = {}) {
     const off = disabled(); if (off) return off;
-    return cached("quotas", input.fresh ? 0 : CACHE_MS, async () => {
-      const result = await request({ path: "/v1/magpie/quotas?kept=1", timeoutMs: input.timeoutMs });
-      if (result.code) { states.quotas = { status: "error", code: result.code }; return result; }
-      if (!Array.isArray(result.data)) return fail("RESPONSE_INVALID", "Quota data must be an array");
-      /** @type {Result[]} */ const entries = [];
-      for (const item of result.data) {
-        if (!object(item)) return fail("RESPONSE_INVALID", "Invalid quota entry");
-        entries.push({
-          provider: str(item.provider), name: str(item.name), user: accountName(item.user), plan: str(item.plan), kind: str(item.kind),
-          balance: str(item.balance), error: str(item.error), readError: str(item.readError), asOf: str(item.asOf), readAt: str(item.readAt),
-          windows: (Array.isArray(item.windows) ? item.windows : []).filter(object).map((/** @type {Input} */ w) => ({
-            name: str(w.name), used: num(w.used), remaining: num(w.remaining), display: str(w.display), limit: num(w.limit),
-            amount: num(w.amount), unit: str(w.unit), aside: w.aside === true, resetsAt: str(w.resetsAt),
-            unlimited: w.unlimited === true, text: w.text === true, balance: str(w.balance)
-          }))
-        });
-      }
-      states.quotas = { status: "ok" };
-      quotaReadAt = Date.now();
-      return { version: 1, entries };
-    });
+    const hit = cache.get("quotas");
+    if (!input.fresh && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+    const revision = ++quotaSequence;
+    const result = await request({ path: "/v1/magpie/quotas?kept=1", timeoutMs: input.timeoutMs, deadline: input.deadline });
+    // A newer success wins even if the older request failed. Never restamp reused data.
+    if (revision < quotaRevision) return cache.get("quotas")?.value || fail("GATEWAY_UNAVAILABLE", "Quota read superseded");
+    if (result.code) { states.quotas = { status: "error", code: result.code }; return result; }
+    if (!Array.isArray(result.data)) return fail("RESPONSE_INVALID", "Quota data must be an array");
+    /** @type {Result[]} */ const entries = [];
+    for (const item of result.data) {
+      if (!object(item)) return fail("RESPONSE_INVALID", "Invalid quota entry");
+      entries.push({
+        provider: str(item.provider), name: str(item.name), user: accountName(item.user), plan: str(item.plan), kind: str(item.kind),
+        balance: str(item.balance), error: str(item.error), readError: str(item.readError), asOf: str(item.asOf), readAt: str(item.readAt),
+        windows: (Array.isArray(item.windows) ? item.windows : []).filter(object).map((/** @type {Input} */ w) => ({
+          name: str(w.name), used: num(w.used), remaining: num(w.remaining), display: str(w.display), limit: num(w.limit),
+          amount: num(w.amount), unit: str(w.unit), aside: w.aside === true, resetsAt: str(w.resetsAt),
+          unlimited: w.unlimited === true, text: w.text === true, balance: str(w.balance)
+        }))
+      });
+    }
+    states.quotas = { status: "ok" };
+    quotaRevision = revision;
+    quotaReadAt = Date.now();
+    const value = { version: 1, entries };
+    cache.set("quotas", { at: quotaReadAt, value });
+    return value;
   }
   /** Public tool output stays anonymous; display names are used only by the account-details view.
    * @param {Input} [input] @returns {Promise<Result>} */
@@ -1343,7 +1363,7 @@ function createPluginApi(options = {}) {
     const off = disabled(); if (off) return off;
     const limit = input.limit === undefined ? 10 : input.limit;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) return fail("INPUT_INVALID", "Invalid memory limit");
-    const result = await adapter("memory", "query", input.timeoutMs ? { query: "", limit, recent: true, timeoutMs: input.timeoutMs } : { query: "", limit, recent: true });
+    const result = await adapter("memory", "query", { query: "", limit, recent: true, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs, deadline: input.deadline } : {}) });
     if (result.code) return result;
     if (!Array.isArray(result.entries)) return fail("RESPONSE_INVALID", "Memory entries must be an array");
     states.memory = { status: "ok" };
@@ -1351,8 +1371,12 @@ function createPluginApi(options = {}) {
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listModels(input = {}) {
+    const revision = ++modelSequence;
     const result = await request({ ...input, path: "/v1/models" });
-    if (result.code) { states.models = { status: "error", code: result.code }; return result; }
+    if (result.code) {
+      if (revision > modelRevision) states.models = { status: "error", code: result.code };
+      return result;
+    }
     if (!Array.isArray(result.data)) return fail("RESPONSE_INVALID", "Model data must be an array");
     /** @type {Result[]} */ const output = [];
     const next = new Set();
@@ -1391,8 +1415,11 @@ function createPluginApi(options = {}) {
       if (typeof item.type === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(item.type)) row.type = item.type;
       output.push(row); next.add(item.id);
     }
-    models.clear(); for (const id of next) models.add(id);
-    states.models = { status: "ok" };
+    if (revision > modelRevision) {
+      modelRevision = revision;
+      models.clear(); for (const id of next) models.add(id);
+      states.models = { status: "ok" };
+    }
     return { version: 1, models: output };
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
@@ -1425,11 +1452,11 @@ function createPluginApi(options = {}) {
   }
   /** The tools the gateway's MCP hub offers, grouped by the server that provides them.
    * Only the read-only JSON-RPC `tools/list` is sent; no tool is ever called.
-   * @param {number} [timeoutMs] @returns {Promise<Result>} */
-  async function mcpTools(timeoutMs) {
+   * @param {number} [timeoutMs] @param {number} [deadline] @returns {Promise<Result>} */
+  async function mcpTools(timeoutMs, deadline) {
     const off = disabled(); if (off) return off;
     return cached("mcp-tools", CACHE_MS, async () => {
-      const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000 });
+      const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000, deadline });
       if (result.code) return result;
       const list = object(result.result) && Array.isArray(result.result.tools) ? result.result.tools : null;
       if (!list || (result.result.nextCursor != null && result.result.nextCursor !== "")) return fail("RESPONSE_INVALID", "MCP hub did not answer a complete tool list");
@@ -1518,7 +1545,7 @@ function createPluginApi(options = {}) {
     const revision = libraryRevision;
     const hit = cache.get("library");
     if (input.reuse && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-    const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs } : {});
+    const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs, deadline: input.deadline } : {});
     if (revision !== libraryRevision) return cache.get("library")?.value || fail("GATEWAY_UNAVAILABLE", "Library refresh superseded");
     if (result.code) { states.resources = { status: result.code === "UNSUPPORTED" ? "unavailable" : "error", code: result.code }; return result; }
     if (!Array.isArray(result.resources)) return fail("RESPONSE_INVALID", "Expected resource list");
@@ -1532,6 +1559,8 @@ function createPluginApi(options = {}) {
     if (rejected.length) return fail("RESOURCE_PATH_REJECTED", "Unsafe resource entries rejected", { resources, rejected: rejected.length });
     states.resources = { status: "ok" };
     const catalog = { version: 1, resources, ...(result.hubError ? { hubError: result.hubError } : {}) };
+    // Keep the exact server/tool snapshot together without expanding list_resources output.
+    if (result.hub) Object.defineProperty(catalog, "hub", { value: result.hub });
     if (!input.resources && !result.hubError) cache.set("library", { at: Date.now(), value: catalog });
     return catalog;
   }
@@ -1957,7 +1986,7 @@ function createPluginApi(options = {}) {
       fields.push({ label: "配置", value: "当前插件只读；请在 Magpie 管理端设置 MCP" });
     }
     const isMcp = type === "mcp";
-    const tools = isMcp ? await mcpTools() : null;
+    const tools = isMcp ? result.hub || await mcpTools() : null;
     const toolsFor = tools && !tools.code && object(tools.tools) && Array.isArray(tools.tools[name]) ? tools.tools[name] : null;
     if (isMcp) {
       const calls = await mcpCallCounts([name]);
@@ -2072,8 +2101,9 @@ function createPluginApi(options = {}) {
     const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
     /** @type {Map<string, string[]>} */ const matchedTools = new Map();
     if (query && !result.hubError) {
-      const tools = await mcpTools();
-      const toolList = tools.code || !object(tools.tools) ? null : tools.tools;
+      const tools = result.hub || await mcpTools();
+      if (tools.code) return problemView(tools, "mcp");
+      const toolList = tools.tools;
       for (const resource of allResources) {
         const list = toolList && Array.isArray(toolList[resource.name]) ? toolList[resource.name] : [];
         const names = matchingTools(list, query);
@@ -2386,8 +2416,9 @@ function createPluginApi(options = {}) {
       const result = options.library || await listResources({ fresh, reuse: true });
       if (result.code || result.hubError) return failed(result.code ? result : fail(result.hubError, "MCP Hub unavailable"));
       const servers = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
-      const tools = await mcpTools();
-      const toolList = tools.code || !object(tools.tools) ? {} : tools.tools;
+      const tools = result.hub || await mcpTools();
+      if (tools.code) return failed(tools);
+      const toolList = tools.tools;
       /** @param {string} server @returns {Result[]} */
       const toolsOf = (server) => (Array.isArray(toolList[server]) ? toolList[server] : []);
       /** @type {Map<string, string[]>} */ const matched = new Map();
@@ -2429,24 +2460,27 @@ function createPluginApi(options = {}) {
     if (id) {
       const entry = result.entries.find((/** @type {Result} */ item) => str(item.id) === id);
       if (!entry && result.partial) return failed(fail("MEMORY_PARTIAL", "Partial memory results"));
-      return entry ? { version: 1, ok: true, module, entry: panelMemoryEntry(entry, true) } : { version: 1, ok: false, module, code: "NOT_FOUND", hint: locale.startsWith("en") ? "This memory is no longer in Magpie" : "Magpie 里已经没有这条记忆" };
+      return entry ? { version: 1, ok: true, module, entry: panelMemoryEntry(entry, "detail") } : { version: 1, ok: false, module, code: "NOT_FOUND", hint: locale.startsWith("en") ? "This memory is no longer in Magpie" : "Magpie 里已经没有这条记忆" };
     }
     return { version: 1, ok: true, module, ...(result.partial ? { partial: true } : {}), entries: entries.map((/** @type {Result} */ entry) => panelMemoryEntry(entry)) };
   }
   /** One memory as the panel draws it: the reason as the title, the text below, and its badges.
    * A list entry carries a short excerpt; a detail entry the whole text.
-   * @param {Result} entry @param {boolean} [full] @returns {Result} */
-  function panelMemoryEntry(entry, full = false) {
+   * @param {Result} entry @param {"list"|"detail"|"export"} [target] @returns {Result} */
+  function panelMemoryEntry(entry, target = "list") {
+    const exporting = target === "export";
     const text = str(entry.text).trim();
     const why = str(entry.why).replace(/\s+/g, " ").trim();
     const firstLine = (text.split("\n")[0] || "").trim();
     const tags = memoryUserTags(entry.tags);
+    const ordinary = tags.filter((tag) => tag.toLowerCase() !== MEMORY_SOURCE_TAG);
     return {
       id: str(entry.id), title: cutText(why || firstLine || "记忆", 200),
-      text: cutText(text, full ? 20000 : 400), why: cutText(why, 500),
+      text: exporting ? str(entry.text) : cutText(text, target === "detail" ? 20000 : 400),
+      why: exporting ? str(entry.why) : cutText(why, 500),
       kind: memoryKindLabel(entry.kind), layer: memoryLayerLabel(entry.tags, memoryProjectNames, memoryBotNames), layerTone: memoryLayerTone(entry.tags),
       source: tags.some((tag) => tag.toLowerCase() === MEMORY_SOURCE_TAG),
-      tags: tags.filter((tag) => tag.toLowerCase() !== MEMORY_SOURCE_TAG).slice(0, 12),
+      tags: exporting ? ordinary : ordinary.slice(0, 12),
       updated: entry.updated
     };
   }
@@ -2464,13 +2498,14 @@ function createPluginApi(options = {}) {
     const kept = searched ? state.query[/** @type {"skill"|"mcp"|"memory"} */ (module)] : "";
     const query = searched ? cutText(str(typeof request.query === "string" ? request.query : kept).replace(/\s+/g, " ").trim(), 100) : "";
     const fresh = options.fresh === true;
-    const quotas = await readQuotas({ fresh });
+    let quotas = await readQuotas({ fresh });
+    const revision = quotaRevision;
+    const other = module !== "quotas" && await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject, library: options.library, listed: options.listed });
+    if (revision !== quotaRevision) quotas = cache.get("quotas")?.value || fail("GATEWAY_UNAVAILABLE", "Quota read superseded");
     const groups = quotas.code ? [] : quotaPageGroups(quotas.entries, QUOTA_PAGE_ACCOUNTS);
     const resolved = resolvePanelState(raw, groups);
     const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: quotaReadAt });
-    const data = module === "quotas"
-      ? (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups })
-      : await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject, library: options.library, listed: options.listed });
+    const data = other || (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups });
     /** @type {Result} */ const message = { type: "panel", ...data, query, state: { ...resolved, module }, status: panelStatusValue({ code: quotas.code, status }), at: new Date().toISOString() };
     // Tier 3: the companion's LAN/proxy/gateway health (only when it answered; absent otherwise).
     if (object(options.native) && options.native.available === true) message.native = options.native;
@@ -2503,7 +2538,8 @@ function createPluginApi(options = {}) {
    * never force a refresh; a failed or slow read becomes a hint instead of an error page.
    * @param {Input} [options] @returns {Promise<Result>} */
   async function statusView(options = {}) {
-    const deadline = options.deadline || Date.now() + STATUS_BUDGET_MS;
+    const deadline = options.deadline ?? Date.now() + STATUS_BUDGET_MS;
+    const revision = ++statusRevision;
     const locale = str(options.locale) || "zh-CN";
     const zh = !/^en/i.test(locale);
     const t = (/** @type {string} */ cn, /** @type {string} */ en) => zh ? cn : en;
@@ -2552,8 +2588,9 @@ function createPluginApi(options = {}) {
       const request = buildRequest({});
       if (request.code) problem = str(request.code);
       else {
-        const value = await credential();
-        if (value.code) problem = str(value.code);
+        const value = await beforeDeadline(deadline, credential);
+        if (!value || Date.now() >= deadline) problem = "GATEWAY_UNAVAILABLE";
+        else if (value.code) problem = str(value.code);
       }
     }
     const unconfigured = problem === "CONFIG_INVALID" || problem === "CREDENTIALS_MISSING" || problem === "CREDENTIALS_INVALID";
@@ -2596,25 +2633,20 @@ function createPluginApi(options = {}) {
         : { ok: true, partial: !!memoryResult.partial, count: Array.isArray(memoryResult.entries) ? memoryResult.entries.length : 0 };
       return sections;
     };
-    if (options.includeNative && Date.now() < deadline) options.nativeRead = nativeStatus().catch(() => null);
+    if (options.includeNative && Date.now() < deadline) options.nativeRead = nativeStatus({ deadline }).catch(() => null);
     /** @type {Result} */ let sections;
     if (statusLast && Date.now() - statusLast.at < STATUS_SNAPSHOT_MS) sections = statusLast.sections;
     else {
-      const reads = Promise.all([
-        bounded(listModels({ timeoutMs: STATUS_READ_TIMEOUT_MS })),
-        bounded(readQuotas({ timeoutMs: STATUS_READ_TIMEOUT_MS })),
-        bounded(listResources({ timeoutMs: STATUS_READ_TIMEOUT_MS })),
-        bounded(recentMemory({ limit: 100, timeoutMs: STATUS_READ_TIMEOUT_MS }))
-      ]);
-      let timer;
-      const answers = await Promise.race([
-        reads,
-        new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now())); })
-      ]);
-      if (timer) clearTimeout(timer);
-      if (answers) {
+      const budget = { timeoutMs: STATUS_READ_TIMEOUT_MS, deadline };
+      const answers = await beforeDeadline(deadline, () => Promise.all([
+        bounded(listModels(budget)), bounded(readQuotas(budget)),
+        bounded(listResources(budget)), bounded(recentMemory({ limit: 100, ...budget }))
+      ]));
+      if (answers && revision === statusRevision) {
         sections = sectionsOf(answers);
-        statusLast = { at: Date.now(), sections };
+        statusLast = { at: Date.now(), revision, sections };
+      } else if (answers && (!statusLast || statusLast.revision < revision)) {
+        sections = sectionsOf(answers);
       } else {
         sections = statusLast ? statusLast.sections : {
           models: { ok: false, code: "GATEWAY_UNAVAILABLE" }, quotas: { ok: false, code: "GATEWAY_UNAVAILABLE" },
@@ -2700,6 +2732,10 @@ function createPluginApi(options = {}) {
       const zh = !/^en/i.test(str(request.locale) || "zh-CN");
       if (action === "refresh") {
         // Kettu then asks view.data again; drop the caches so this reading is fresh, without waiting here.
+        statusRevision++;
+        modelRevision = ++modelSequence;
+        quotaRevision = ++quotaSequence;
+        libraryRevision++;
         cache.delete("quotas");
         cache.delete("mcp-tools");
         cache.delete("library");
@@ -2800,14 +2836,14 @@ function createPluginApi(options = {}) {
   }
   // ---- Kettu pluggable memory backend: Magpie shared memory as the store ----
   /** @type {Map<string, { entry: Result, tags: string[] }>} */ const memoryCache = new Map();
-  /** Call a tool of Magpie's memory MCP server, naming this client Kettu. @param {string} tool @param {Input} args @param {number} [timeoutMs] @returns {Promise<Result>} */
-  async function memoryMcp(tool, args, timeoutMs) {
+  /** Call a tool of Magpie's memory MCP server, naming this client Kettu. @param {string} tool @param {Input} args @param {number} [timeoutMs] @param {number} [deadline] @returns {Promise<Result>} */
+  async function memoryMcp(tool, args, timeoutMs, deadline) {
     const off = disabled(); if (off) return off;
     const result = await fetchJson({
       path: "/mcp/magpie/memory", method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json", "X-Magpie-Mcp-Client": "Kettu" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
-      timeoutMs: timeoutMs || 15000
+      timeoutMs: timeoutMs || 15000, deadline
     });
     if (result.code) return result;
     if (object(result.error)) return fail("MEMORY_TOOL_ERROR", "Magpie memory answered an error");
@@ -2818,7 +2854,7 @@ function createPluginApi(options = {}) {
     if (!text) return fail("RESPONSE_INVALID", "Memory MCP call returned no text");
     return { text, structured: object(result.result.structuredContent) ? result.result.structuredContent : undefined };
   }
-  /** @param {{ query?: string, limit?: number, tags?: string[] }} input @param {number} [timeoutMs] @returns {Promise<Result>} */
+  /** @param {{ query?: string, limit?: number, tags?: string[], deadline?: number }} input @param {number} [timeoutMs] @returns {Promise<Result>} */
   async function memorySearch(input, timeoutMs) {
     const requested = Math.min(50, Math.max(1, Number(input.limit) || 10));
     let limit = requested;
@@ -2826,7 +2862,7 @@ function createPluginApi(options = {}) {
       /** @type {Input} */ const args = { limit };
       if (input.query) args.query = input.query;
       if (input.tags && input.tags.length) args.tags = input.tags;
-      const result = await memoryMcp("memory_search", args, timeoutMs);
+      const result = await memoryMcp("memory_search", args, timeoutMs, input.deadline);
       if (result.code) {
         // A page of full memory lines can pass the plugin's 256 KiB response cap;
         // ask for fewer lines so large memories still list instead of failing.
@@ -2967,7 +3003,9 @@ function createPluginApi(options = {}) {
     const result = await memorySearch(layer.tag ? { query, limit: 20, tags: [layer.tag] } : { query, limit: 20 });
     if (result.code) throw memoryReadError(result);
     const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
-    return found ? cacheMemoryEntry(found) : null;
+    if (found) return cacheMemoryEntry(found);
+    if (result.partial) throw new Error("Incomplete memory lookup: the search returned only a partial page");
+    return null;
   }
   /** @param {unknown} scope @param {unknown} id @returns {Promise<Result|null>} */
   async function memoryGet(scope, id) {
@@ -3128,7 +3166,7 @@ function createPluginApi(options = {}) {
     if (!native || typeof native.request !== "function") return out;
     const [lan, proxy, health] = await Promise.all([
       nativeCall("lan", { internet: options.internet === true }, NATIVE_TIMEOUT_MS),
-      nativeCall("proxy", {}, NATIVE_TIMEOUT_MS), nativeGatewayHealth()
+      nativeCall("proxy", {}, NATIVE_TIMEOUT_MS), nativeGatewayHealth(options.deadline)
     ]);
     if (lan) {
       out.available = true;
@@ -3151,10 +3189,10 @@ function createPluginApi(options = {}) {
   }
   /** A keyless HTTP response shows reachability, not necessarily a Magpie gateway. */
   /** @returns {Promise<Result|null>} */
-  async function nativeGatewayHealth() {
+  async function nativeGatewayHealth(deadline = Infinity) {
     const origin = originOf(defaultOrigin);
-    if (!origin || buildRequest({}).code || (await credential()).code) return null;
-    const health = await nativeCall("gatewayProbe", { origin }, NATIVE_TIMEOUT_MS + 1000);
+    if (!origin || buildRequest({}).code || (await credential()).code || Date.now() >= deadline) return null;
+    const health = await nativeCall("gatewayProbe", { origin }, Math.min(NATIVE_TIMEOUT_MS + 1000, deadline - Date.now()));
     if (!health) return null;
     return { origin, reachable: health.reachable === true, status: num(health.status) || 0, magpie: health.magpie === true, latencyMs: num(health.latencyMs) || 0, reason: cutText(str(health.reason), 40) };
   }
@@ -3242,19 +3280,21 @@ function createPluginApi(options = {}) {
       const result = await getUsage({ fresh: input.fresh === true });
       if (result.code) return result;
       const usage = result.usage;
+      if (form === "json") return offer("usage", { at: new Date().toISOString(), usage });
       const lines = ["# Magpie 今日用量", "", `统计时间：${new Date().toISOString()}`, "", `- 调用：${fmtInt(usage.calls)} 次`, `- 错误：${fmtInt(usage.errors)} 次`, `- 花费：$${Number(usage.cost).toFixed(2)}`, `- 积分：${fmtAmount(usage.credits)}`, `- Token：输入 ${fmtAmount(usage.input)}，输出 ${fmtAmount(usage.output)}，缓存读取 ${fmtAmount(usage.cache_read)}，缓存写入 ${fmtAmount(usage.cache_write)}`, "", "## 按模型", "", "| 模型 | 供应商 | 调用 | 花费 | 积分 | 输入 | 输出 |", "| --- | --- | --- | --- | --- | --- | --- |"];
       for (const model of [...usage.models].sort((a, b) => b.calls - a.calls)) lines.push(`| ${line(model.name)} | ${line(model.provider)} | ${fmtInt(model.calls)} | $${Number(model.cost).toFixed(2)} | ${fmtAmount(model.credits)} | ${fmtInt(model.input)} | ${fmtInt(model.output)} |`);
-      return offer("usage", form === "json" ? { at: new Date().toISOString(), usage } : lines.join("\n"));
+      return offer("usage", lines.join("\n"));
     }
     if (id === "models") {
       const result = await listModels();
       if (result.code) return result;
+      if (form === "json") return offer("models", { at: new Date().toISOString(), models: result.models });
       const lines = ["# Magpie 模型目录", "", `导出时间：${new Date().toISOString()}`, ""];
       for (const model of result.models) {
         const extra = [model.owned_by ? `供应商 ${line(model.owned_by)}` : "", model.context_window ? `上下文 ${fmtTokens(model.context_window)}` : "", model.max_output_tokens ? `输出 ${fmtTokens(model.max_output_tokens)}` : "", modelCapabilities(model)].filter(Boolean).join(" · ");
         lines.push(`- \`${line(model.id)}\`${model.name && model.name !== model.id ? `（${line(model.name)}）` : ""}${extra ? ` — ${extra}` : ""}`);
       }
-      return offer("models", form === "json" ? { at: new Date().toISOString(), models: result.models } : lines.join("\n"));
+      return offer("models", lines.join("\n"));
     }
     if (id === "skill") {
       const name = str(input.name).trim();
@@ -3266,17 +3306,20 @@ function createPluginApi(options = {}) {
       const result = await listResources({ fresh: input.fresh === true });
       if (result.code) return result;
       const skills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill");
+      if (form === "json") return offer("skills", { at: new Date().toISOString(), skills: skills.map((/** @type {Result} */ s) => ({ name: str(s.name), source: skillSourceKey(s), description: str(s.description), version: str(s.version), repo: str(s.repo) })) });
       const lines = ["# Magpie Skill", "", `导出时间：${new Date().toISOString()}`, ""];
       for (const skill of skills) lines.push(`- ${line(skill.name)}${skillSourceKey(skill) ? `（${line(skillSourceKey(skill))}）` : ""}${skill.description ? `：${line(skill.description)}` : ""}`);
-      return offer("skills", form === "json" ? { at: new Date().toISOString(), skills: skills.map((/** @type {Result} */ s) => ({ name: str(s.name), source: skillSourceKey(s), description: str(s.description), version: str(s.version), repo: str(s.repo) })) } : lines.join("\n"));
+      return offer("skills", lines.join("\n"));
     }
     if (id === "mcp") {
       const result = await listResources({ fresh: input.fresh === true });
       if (result.code) return result;
       if (result.hubError) return fail(result.hubError, "MCP Hub unavailable");
       const servers = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
-      const tools = await mcpTools();
-      const toolList = tools.code || !object(tools.tools) ? {} : tools.tools;
+      const tools = result.hub || await mcpTools();
+      if (tools.code) return tools;
+      const toolList = tools.tools;
+      if (form === "json") return offer("mcp", { at: new Date().toISOString(), servers: servers.map((/** @type {Result} */ s) => ({ name: str(s.name), description: str(s.description), transport: str(s.transport), tools: Array.isArray(toolList[str(s.name)]) ? toolList[str(s.name)] : [] })) });
       const lines = ["# Magpie MCP 服务", "", `导出时间：${new Date().toISOString()}`, ""];
       for (const server of servers) {
         const list = Array.isArray(toolList[str(server.name)]) ? toolList[str(server.name)] : [];
@@ -3285,18 +3328,20 @@ function createPluginApi(options = {}) {
         for (const tool of list) lines.push(`- \`${line(tool.name)}\`${tool.description ? `：${line(tool.description)}` : ""}`);
         lines.push("");
       }
-      return offer("mcp", form === "json" ? { at: new Date().toISOString(), servers: servers.map((/** @type {Result} */ s) => ({ name: str(s.name), description: str(s.description), transport: str(s.transport), tools: Array.isArray(toolList[str(s.name)]) ? toolList[str(s.name)] : [] })) } : lines.join("\n"));
+      return offer("mcp", lines.join("\n"));
     }
     const result = await recentMemory({ limit: 100 });
     if (result.code) return result;
-    const entries = result.entries.map((/** @type {Result} */ entry) => panelMemoryEntry(entry, true));
+    const entries = result.entries.map((/** @type {Result} */ entry) => panelMemoryEntry(entry, "export"));
+    const partial = !!result.partial;
+    if (form === "json") return { ...offer("memory", { at: new Date().toISOString(), entries, partial }), partial };
     const lines = ["# Magpie 记忆", "", `导出时间：${new Date().toISOString()}`, ""];
     if (result.partial) lines.push("> 仅导出部分记忆 / Partial memory export", "");
     for (const entry of entries) {
       lines.push(`## ${line(entry.title)}`, `- 类型：${line(entry.kind)}`, `- 层：${line(entry.layer)}`, `- 更新时间：${fmtTime(entry.updated)}${entry.tags && entry.tags.length ? `\n- 标签：${entry.tags.map(line).join(" ")}` : ""}`, "", str(entry.text), "");
       if (entry.why) lines.push(`原因：${entry.why}`, "");
     }
-    return { ...offer("memory", form === "json" ? { at: new Date().toISOString(), entries, partial: !!result.partial } : lines.join("\n")), partial: !!result.partial };
+    return { ...offer("memory", lines.join("\n")), partial };
   }
   /** Save an export the user clicked Export for: the companion writes it to the export folder chosen
    * in settings, or the program's default folder (Downloads, else home).  The path is returned so
@@ -3339,6 +3384,7 @@ function createPluginApi(options = {}) {
 
   return {
     memoryBackend, memorySearch,
+    get quotaRevision() { return quotaRevision; },
     loadCredentials: async () => { const off = disabled(); if (off) return off; const value = await credential(); return value.code ? value : { version: 1, ok: true }; },
     buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, skillAttachment, queryMemory, writeMemory, mcpTools, mcpToolCall, callMcp, listMcpTools,
     listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, commandCatalog, injectModels,
@@ -3369,10 +3415,11 @@ function createGatewayAdapters(api) {
       /** @param {Input} [input] @returns {Promise<Result>} */
       list: async (input = {}) => {
         const timeoutMs = Math.min(Math.max(Number(input && input.timeoutMs) || 10000, 1000), 30000);
+        const { deadline } = input;
         const [skills, instructions, tools] = await Promise.all([
-          api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs }),
-          api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs }),
-          api.mcpTools(timeoutMs)
+          api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs, deadline }),
+          api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs, deadline }),
+          api.mcpTools(timeoutMs, deadline)
         ]);
         if (skills.code) return skills;
         if (!Array.isArray(skills.skills) || skills.skills.some((/** @type {unknown} */ s) => !object(s) || !str(s.name).trim())) return fail("RESPONSE_INVALID", "Expected a list of named skills");
@@ -3385,7 +3432,7 @@ function createGatewayAdapters(api) {
         if (!tools.code && object(tools.tools)) {
           for (const server of Object.keys(tools.tools).sort()) add("mcp", server, { toolCount: Array.isArray(tools.tools[server]) ? tools.tools[server].length : 0 });
         }
-        return { resources, ...(tools.code ? { hubError: tools.code } : {}) };
+        return { resources, ...(tools.code ? { hubError: tools.code } : { hub: tools }) };
       },
       /** @param {Input} input @returns {Promise<Result>} */
       readSkill: async (input) => {
@@ -3403,7 +3450,7 @@ function createGatewayAdapters(api) {
       /** @param {Input} input @returns {Promise<Result>} */
       query: async (input) => {
         const wanted = Math.max(1, Number(input && input.limit) || 10);
-        const result = await api.memorySearch({ query: str(input.query), limit: wanted }, input.timeoutMs);
+        const result = await api.memorySearch({ query: str(input.query), limit: wanted, deadline: input.deadline }, input.timeoutMs);
         if (result.code) return result;
         const entries = panelMemories(result.entries);
         if (input && input.recent === true) entries.sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")));
@@ -3775,8 +3822,8 @@ if (typeof kettu !== "undefined") {
   let panelWrites = Promise.resolve();
   let preferenceRevision = 0;
   async function panelStored() {
-    try { return (await runtime()).panelState(await kettu.call("storage.get", PANEL_KEY)); }
-    catch { return {}; }
+    // A missing key has defaults. A rejected read must never become a writable empty snapshot.
+    return panelState(await kettu.call("storage.get", PANEL_KEY));
   }
   /** @param {Input} changes @param {string} [module] @param {string} [query] */
   function updatePanel(changes, module, query) {
@@ -3799,7 +3846,7 @@ if (typeof kettu !== "undefined") {
       const state = await panelStored();
       answer = { ...await (await runtime()).quotasStatus({ state, locale }), state: resolvePanelState(state, null) };
     }
-    return { revision, state: answer.state, status: panelStatusValue(answer) };
+    return { revision, reading: api?.quotaRevision, state: answer.state, status: panelStatusValue(answer) };
   }
   /** The injection switches and last results, kept apart from the panel's own switches. */
   async function injectStored() {
@@ -3824,14 +3871,27 @@ if (typeof kettu !== "undefined") {
     injectionWrites = write.then(() => {}, () => {});
     return write;
   }
-  /** Pushes the composer status line to Kettu's status bar.
-   * @param {unknown} status */
-  async function pushStatusSlots(status) {
-    try { await kettu.call("ui.setItem", QUOTA_STATUS_SLOT, status || null, status ? { refreshSeconds: 15 } : undefined); } catch {}
+  // A late postMessage or slot write must not publish an older reading or preference.
+  let slotWrites = Promise.resolve();
+  /** @param {unknown} status @param {number} version @param {number|undefined} reading */
+  function pushStatusSlots(status, version, reading) {
+    slotWrites = slotWrites.then(async () => {
+      if (version !== preferenceRevision || (status && reading !== api?.quotaRevision)) return;
+      try { await kettu.call("ui.setItem", QUOTA_STATUS_SLOT, status || null, status ? { refreshSeconds: 15 } : undefined); } catch {}
+    });
+    return slotWrites;
   }
-  /** One injection: fetch the gateway's models and register (or update) Kettu's provider for it.
-   * @param {"manual"|"auto"|"fetch"} reason @param {string} [locale] @returns {Promise<Result>} */
-  async function runInjection(reason, locale = "zh-CN") {
+  // Registration replaces one provider. Order the whole job, not preference edits or read-only fetches.
+  let registrations = Promise.resolve();
+  /** @param {"manual"|"auto"|"fetch"} reason @param {string} [locale] */
+  function runInjection(reason, locale = "zh-CN") {
+    if (reason === "fetch") return injectOnce(reason, locale);
+    const job = registrations.then(() => injectOnce(reason, locale));
+    registrations = job.then(() => {}, () => {});
+    return job;
+  }
+  /** @param {"manual"|"auto"|"fetch"} reason @param {string} locale @returns {Promise<Result>} */
+  async function injectOnce(reason, locale) {
     const state = await injectStored();
     if (reason === "auto" && state.autoMinutes <= 0) return { ok: true, skipped: true, state };
     const runtimeApi = await runtime();
@@ -3941,13 +4001,21 @@ if (typeof kettu !== "undefined") {
     const view = request && typeof request.view === "string" ? request.view : "";
     if (!allViews.includes(view)) return undefined;
     /** @type {Input} */ const options = { locale: str(request && request.locale) || "zh-CN" };
-    if (view === STATUS_VIEW) {
-      options.deadline = Date.now() + STATUS_BUDGET_MS;
-      options.includeNative = true;
-      try { options.inject = await injectStored(); } catch { options.injectUnavailable = true; }
-    }
-    try { return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}, options); }
-    catch (error) { return failedView(viewKinds[view] || "list", String(error)); }
+    try {
+      if (view === STATUS_VIEW) {
+        const deadline = Date.now() + STATUS_BUDGET_MS;
+        const setup = await beforeDeadline(deadline, () => Promise.all([runtime(), injectStored().catch(() => null)]));
+        if (!setup || Date.now() >= deadline) {
+          const en = /^en/i.test(options.locale);
+          const subtitle = en ? "Status unavailable: settings timed out" : "设置读取超时，暂时无法获取状态";
+          return { title: "Magpie", icon: "info", refreshSeconds: STATUS_REFRESH_SECONDS, subtitle,
+            badges: [{ text: en ? "Unavailable" : "暂不可用", tone: "warning" }], fields: [{ label: en ? "Status" : "运行状态", value: subtitle }] };
+        }
+        const [runtimeApi, inject] = setup;
+        return await runtimeApi.viewData(view, {}, { ...options, deadline, includeNative: true, inject, injectUnavailable: !inject });
+      }
+      return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}, options);
+    } catch (error) { return failedView(viewKinds[view] || "list", String(error)); }
   });
   kettu.on("view.action", async (/** @type {Input} */ request) => {
     const view = request && typeof request.view === "string" ? request.view : "";
@@ -3998,8 +4066,9 @@ if (typeof kettu !== "undefined") {
         const seen = await runtimeApi.quotasStatus({ state, locale });
         if (version !== preferenceRevision) return { saved: true };
         const status = panelStatusValue(seen);
+        const reading = runtimeApi.quotaRevision;
         try { await kettu.call("ui.postMessage", { type: "status", status, state: resolvePanelState(state, null) }, { frame: request.frame }); } catch {}
-        if (version === preferenceRevision) await pushStatusSlots(status);
+        await pushStatusSlots(status, version, reading);
         return { saved: true };
       }
       if (message.type !== "ready" && message.type !== "route" && message.type !== "refresh") return { ignored: true };
@@ -4023,7 +4092,7 @@ if (typeof kettu !== "undefined") {
           if (native.available) return kettu.call("ui.postMessage", { type: "nativeStatus", seq: message.seq, native }, { frame: request.frame });
         }).catch(() => {});
       }
-      if (current.revision === preferenceRevision) await pushStatusSlots(current.status);
+      await pushStatusSlots(current.status, current.revision, current.reading);
       if (message.type === "ready") syncCommands(false).catch(() => {});
       else if (library) syncCommands(true, library, revision).catch(() => {});
       return { sent: true };
@@ -4071,11 +4140,8 @@ if (typeof kettu !== "undefined") {
       const { status: item } = await currentStatus(locale);
       return item ? { ...item, refreshSeconds: 15 } : null;
     } catch {
-      return {
-        text: /^en/i.test(locale) ? "Magpie quotas" : "Magpie 额度",
-        value: /^en/i.test(locale) ? "Unavailable" : "读取失败",
-        tone: "danger", refreshSeconds: 15
-      };
+      // Gateway errors have their own status item. Do not assume visibility if preferences are unreadable.
+      return null;
     }
   });
   /** Recent sessions that already got the project memory tag hint, when storage could not keep it. */

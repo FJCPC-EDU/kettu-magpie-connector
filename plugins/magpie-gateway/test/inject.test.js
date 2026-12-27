@@ -192,13 +192,15 @@ test("Shared bindings order catalog writes and apply current quota preferences a
   const storage = new Map([["commands", { at: new Date().toISOString() }]]);
   const tick = () => new Promise(resolve => setImmediate(resolve));
   let skills = [], hub = { tools: [] }, listGate, addGate, quotaGate;
+  let quotaUsed = 12, failPanelRead = false, panelWrites = 0;
   globalThis.kettu = {
     on(name, fn) { handlers.set(name, fn); },
     async call(name, arg, value) {
       if (name === "settings.get") return ORIGIN;
       if (name === "settings.secret") return "test-key";
+      if (name === "storage.get" && arg === "panel" && failPanelRead) throw new Error("read unavailable");
       if (name === "storage.get") return storage.get(arg);
-      if (name === "storage.set") { storage.set(arg, value); return; }
+      if (name === "storage.set") { if (arg === "panel") panelWrites++; storage.set(arg, value); return; }
       if (name === "ui.postMessage") { posted.push(arg); return 1; }
       if (name === "ui.setItem") { slots.push(value); return; }
       if (name === "extensions.list") { await listGate; return [...installed.values()]; }
@@ -206,10 +208,11 @@ test("Shared bindings order catalog writes and apply current quota preferences a
       if (name === "extensions.remove") { edits.push("-" + arg.name); installed.delete(arg.name); return; }
       if (name === "network.fetch") {
         const path = new URL(arg).pathname;
+        const used = quotaUsed;
         if (path.endsWith("/quotas")) await quotaGate;
         const body = path.endsWith("/skills") ? { skills: await skills }
           : path.endsWith("/hub") ? { jsonrpc: "2.0", id: 1, result: await hub }
-          : path.endsWith("/quotas") ? { data: [{ provider: "sample", name: "Sample", windows: [{ used: 12, remaining: 88, name: "week" }] }] } : {};
+          : path.endsWith("/quotas") ? { data: [{ provider: "sample", name: "Sample", windows: [{ used, remaining: 100 - used, name: "week" }] }] } : {};
         return { status: 200, headers: {}, body: JSON.stringify(body) };
       }
       if (name === "native.start") throw new Error("mock has no companion");
@@ -304,6 +307,39 @@ test("Shared bindings order catalog writes and apply current quota preferences a
     if (changes.pinned === "none") assert.equal(response.status, null);
     else assert.equal(response.status.value, "used 12%");
   }
+
+  const slowQuota = Promise.withResolvers();
+  quotaGate = slowQuota.promise;
+  quotaUsed = 10;
+  const first = refresh("quotas");
+  await tick();
+  quotaGate = null;
+  quotaUsed = 90;
+  await refresh("quotas", "b");
+  assert.equal(slots.at(-1).value, "used 90%");
+  slowQuota.resolve();
+  await first;
+  assert.equal(posted.at(-1).groups[0].bars[0].used, 90);
+  assert.equal(slots.at(-1).value, "used 90%");
+  const slot = () => handlers.get("slot.item")({ slot: "statusbar.item", id: "quota-status", locale: "en" });
+  quotaUsed = 33;
+  assert.equal((await slot()).value, "used 90%");
+
+  await page({ type: "state", state: { pinned: "none", mode: "used", currency: "cny" } });
+  const previous = storage.get("panel"), writesBefore = panelWrites;
+  failPanelRead = true;
+  assert.deepEqual(await page({ type: "route", route: { module: "models" } }), { failed: true });
+  assert.equal(panelWrites, writesBefore);
+  assert.deepEqual(storage.get("panel"), previous);
+  assert.equal(slots.at(-1), null);
+  assert.equal(await slot(), null, "a failed read cannot assume the slot is visible");
+  failPanelRead = false;
+  await page({ type: "route", route: { module: "quotas" } });
+  assert.deepEqual(storage.get("panel"), { ...previous, module: "quotas" });
+  assert.equal(await slot(), null);
+  storage.delete("panel");
+  assert.deepEqual(await page({ type: "route", route: { module: "quotas" } }), { sent: true });
+  assert.equal(storage.get("panel").module, "quotas");
 });
 
 test("I-008 the Kettu binding injects providers, schedules auto injection, maps commands and answers the status bar", async () => {
@@ -319,7 +355,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
   const cancelled = [];
   let networkCalls = 0;
   const paths = [];
-  let blockRegister, failCall, hubTimeout = false;
+  let blockRegister, failCall, hubTimeout = false, modelReply = MODELS;
   let skillResponse = { skills: [{ name: "ponytail", description: "Keep it small", repo: "acme/skills" }] };
   const emit = (name, payload) => Promise.all([...(listeners.get(name) || [])].map((listener) => listener(payload)));
   globalThis.kettu = {
@@ -349,7 +385,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
         let rpc = null;
         if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }] }
-          : p === "/v1/models" ? MODELS
+          : p === "/v1/models" ? await modelReply
           : p === "/v1/magpie/admin/library/skills" ? skillResponse
           : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
           : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call" ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ok" }] } } : HUB_TOOLS)
@@ -533,6 +569,26 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(storage.get("panel").pinned, "none");
     assert.equal(posted.at(-1)[0].state.pinned, "none");
     assert.equal(setItems.length, pushes, "late injection cannot re-show the slot");
+
+    // The automatic job is still reading its catalog. Only registrations share its queue.
+    await page({ type: "inject", op: "auto", minutes: 15 });
+    const oldModels = Promise.withResolvers();
+    modelReply = oldModels.promise;
+    const start = registered.length;
+    const auto = emit("background.wake", { name: "magpie-auto-inject" });
+    await new Promise(resolve => setImmediate(resolve));
+    modelReply = { data: [{ id: "new-model" }] };
+    await page({ type: "inject", op: "protocol", protocol: "gemini" });
+    const manual = page({ type: "inject", op: "inject" });
+    await page({ type: "inject", op: "read" });
+    assert.equal(storage.get("inject").protocol, "gemini");
+    assert.equal(storage.get("inject").fetched.count, 1);
+    assert.equal(registered.length, start, "manual registration waits but fetch and preferences do not");
+    oldModels.resolve({ data: [{ id: "old-model" }] });
+    await Promise.all([auto, manual]);
+    assert.deepEqual(registered.slice(start).map(r => [r.protocol, r.models[0].id]), [["chat", "old-model"], ["gemini", "new-model"]]);
+    assert.equal(storage.get("inject").lastProtocol, "gemini");
+    assert.equal(storage.get("inject").last.reason, "manual");
 
     for (skillResponse of [{}, { skills: {} }, { skills: [{}] }, { skills: [] }]) {
       await page({ type: "refresh", route: { module: "skill" } });

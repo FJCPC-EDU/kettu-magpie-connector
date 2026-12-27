@@ -512,6 +512,22 @@ test("M04 normalized concurrent creates cannot move the first record across laye
   assert.deepEqual(h.memories.get(one.entry.id).tags, ["kettu"]);
 });
 
+test("A cached ID missing from a full first-line search is inconclusive, not deleted", async () => {
+  const h = makeMemoryHarness([{ id: "m_old", text: "Project handbook\nneedle" },
+    ...Array.from({ length: 50 }, (_, i) => ({ id: `m_pin${i}`, text: `Project handbook\n${i}`, pinned: true }))]);
+  const scope = { layer: "global" }, backend = h.api.memoryBackend;
+  assert.equal((await backend.list(scope, { query: "needle" })).items[0].id, "m_old");
+  await assert.rejects(backend.get(scope, "m_old"), /incomplete/i);
+  await assert.rejects(backend.delete(scope, "m_old"), /incomplete/i);
+  assert.equal(calls(h, "memory_forget").length, 0);
+  assert.equal(h.memories.get("m_old").status, "active");
+  for (let i = 19; i < 50; i++) h.memories.get(`m_pin${i}`).text = `other ${i}`;
+  assert.equal((await backend.get(scope, "m_old")).id, "m_old", "ID on a full 20-row search page still resolves");
+  h.memories.delete("m_old");
+  assert.equal(await backend.get(scope, "m_old"), null);
+  assert.deepEqual(await backend.delete(scope, "m_old"), { ok: true, deleted: false });
+});
+
 test("M05 a failed lookup beyond the first page never becomes not_found", async () => {
   let fail = false;
   const h = makeMemoryHarness([{ id: "m_old", text: "old" }], { fail: req => fail && JSON.parse(req.body).params.arguments.query ? { status: 503, headers: {}, body: "{}" } : null });
@@ -524,6 +540,26 @@ test("M05 a failed lookup beyond the first page never becomes not_found", async 
   assert.equal(calls(h, "memory_forget").length, 0);
 });
 
+test("Memory exports keep ordinary tags and reasons beyond panel display limits", async () => {
+  const tags = Array.from({ length: 13 }, (_, i) => `tag-${i + 1}`);
+  const why = "x".repeat(500) + "终";
+  const h = makeMemoryHarness([{ id: "m_meta", text: "handbook", why, tags: ["kettu", "kettu-project-alpha", ...tags] }]);
+  Object.assign(h.host, core.createGatewayAdapters(h.api));
+  const { entry } = await h.api.panelData({ module: "memory", id: "m_meta" });
+  assert.equal(entry.tags.length, 12);
+  assert.equal(entry.why.length, 500);
+  const json = await h.api.exportPayload("memory", { format: "json" });
+  const report = JSON.parse(json.text);
+  assert.equal(json.partial, false);
+  assert.equal(report.partial, false);
+  assert.equal(report.entries[0].source, true);
+  assert.deepEqual(report.entries[0].tags, tags);
+  assert.equal(report.entries[0].why, why);
+  const md = await h.api.exportPayload("memory");
+  assert.equal(md.text.split("\n").find(s => s.startsWith("- 标签：")), "- 标签：" + tags.join(" "));
+  assert.ok(md.text.includes("原因：" + why));
+});
+
 test("M06 panel, query and both export formats label reduced memory pages", async () => {
   const h = makeMemoryHarness(Array.from({ length: 50 }, (_, i) => ({ id: `m_big${i}`, text: "字".repeat(2000) })));
   Object.assign(h.host, core.createGatewayAdapters(h.api));
@@ -532,7 +568,9 @@ test("M06 panel, query and both export formats label reduced memory pages", asyn
   assert.equal(data.partial, true);
   assert.equal((await h.api.queryMemory({ query: "字", limit: 50 })).partial, true);
   assert.match((await h.api.exportPayload("memory")).text, /仅导出部分/);
-  assert.equal(JSON.parse((await h.api.exportPayload("memory", { format: "json" })).text).partial, true);
+  const json = await h.api.exportPayload("memory", { format: "json" });
+  assert.equal(json.partial, true);
+  assert.equal(JSON.parse(json.text).partial, true);
   await h.api.viewAction("dashboard-list", "module-memory");
   assert.match((await h.api.viewData("dashboard-list")).scope.join(" "), /部分/);
 });
