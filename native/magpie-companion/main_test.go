@@ -290,6 +290,35 @@ func TestCopy(t *testing.T) {
 	}
 }
 
+func TestParseHTTPOriginPorts(t *testing.T) {
+	for _, tc := range []struct {
+		origin, address, host string
+		port                  int
+	}{
+		{"http://[::1]", "[::1]:80", "::1", 80},
+		{"http://[::1]:80", "[::1]:80", "::1", 80},
+		{"https://[::1]/", "[::1]:443", "::1", 443},
+		{"https://[::1]:443", "[::1]:443", "::1", 443},
+		{"https://[2001:db8::2]:8443", "[2001:db8::2]:8443", "2001:db8::2", 8443},
+		{"https://example.test", "example.test:443", "example.test", 443},
+		{"http://127.0.0.1:3425", "127.0.0.1:3425", "127.0.0.1", 3425},
+	} {
+		scheme, address, host, port, ok := parseHttpOrigin(tc.origin)
+		if !ok || !strings.HasPrefix(tc.origin, scheme+"://") || address != tc.address || host != tc.host || port != tc.port {
+			t.Errorf("%s: %q %q %q %d %v", tc.origin, scheme, address, host, port, ok)
+		}
+	}
+	for _, origin := range []string{
+		"http://[::1", "http://::1]", "http://::1", "http://[]", "http://[host]", "https://[127.0.0.1]",
+		"http://[::1]:", "http://[::1]:0", "http://[::1]:65536", "http://[::1]:+80", "http://[::1]:bad",
+		"http://[::1]/path", "https://[::1]?q", "http://user@[::1]", "http://[fe80::1%zone]", "ftp://[::1]",
+	} {
+		if _, _, _, _, ok := parseHttpOrigin(origin); ok {
+			t.Errorf("accepted %q", origin)
+		}
+	}
+}
+
 func TestGatewayProbeHttp(t *testing.T) {
 	// A local HTTP server plays the Magpie gateway: /v1/models without a key answers 401 naming Magpie.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

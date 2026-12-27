@@ -1150,8 +1150,6 @@ function createPluginApi(options = {}) {
   /** @type {Map<string, string>} */ const memoryBotNames = new Map();
   let lastSkillSource = "";
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
-  /** When the latest successful quota reading was fetched, for the status tooltip's refresh time. */
-  let quotaReadAt = 0, quotaSequence = 0, quotaRevision = 0;
   let statusRevision = 0;
   /** The last summaries the plugin page read, reused for a moment and if a later read does not finish in time. */
   /** @type {{ at: number, revision: number, sections: Result }|null} */ let statusLast = null;
@@ -1261,14 +1259,30 @@ function createPluginApi(options = {}) {
     return parseResponse(response.response.body);
   }
   /** @type {Map<string, { at: number, value: Result }>} */ const cache = new Map();
-  let libraryRevision = 0;
+  // Only a successful read or explicit invalidation supersedes earlier reads of the same key.
+  let readSequence = 0;
+  /** @type {Map<string, number>} */ const revisions = new Map();
+  /** @param {string[]} keys */
+  function invalidate(...keys) {
+    for (const key of keys) { revisions.set(key, ++readSequence); cache.delete(key); }
+  }
   /** @param {string} key @param {number} ttl @param {() => Promise<Result>} load @returns {Promise<Result>} */
   async function cached(key, ttl, load) {
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < ttl) return hit.value;
-    const revision = libraryRevision;
+    if (ttl && hit && Date.now() - hit.at < ttl) return hit.value;
+    const revision = ++readSequence;
     const value = await load();
-    if (!value.code && (key !== "mcp-tools" || revision === libraryRevision)) cache.set(key, { at: Date.now(), value });
+    if (revision < (revisions.get(key) || 0)) {
+      // The library commits its whole batch separately. Never splice a different Hub response into it.
+      if (key === "mcp-tools") return value;
+      return cache.get(key)?.value || fail("GATEWAY_UNAVAILABLE", "Read superseded");
+    }
+    const section = key === "library" ? "resources" : key;
+    if (states[section]) states[section] = value.code ? { status: value.code === "UNSUPPORTED" ? "unavailable" : "error", code: value.code } : { status: "ok" };
+    if (!value.code && !value.hubError) {
+      revisions.set(key, revision);
+      cache.set(key, { at: Date.now(), value });
+    }
     return value;
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
@@ -1286,13 +1300,12 @@ function createPluginApi(options = {}) {
    * @param {Input} [input] @returns {Promise<Result>} */
   async function readQuotas(input = {}) {
     const off = disabled(); if (off) return off;
-    const hit = cache.get("quotas");
-    if (!input.fresh && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-    const revision = ++quotaSequence;
+    return cached("quotas", input.fresh ? 0 : CACHE_MS, () => loadQuotas(input));
+  }
+  /** @param {Input} input @returns {Promise<Result>} */
+  async function loadQuotas(input) {
     const result = await request({ path: "/v1/magpie/quotas?kept=1", timeoutMs: input.timeoutMs, deadline: input.deadline });
-    // A newer success wins even if the older request failed. Never restamp reused data.
-    if (revision < quotaRevision) return cache.get("quotas")?.value || fail("GATEWAY_UNAVAILABLE", "Quota read superseded");
-    if (result.code) { states.quotas = { status: "error", code: result.code }; return result; }
+    if (result.code) return result;
     if (!Array.isArray(result.data)) return fail("RESPONSE_INVALID", "Quota data must be an array");
     /** @type {Result[]} */ const entries = [];
     for (const item of result.data) {
@@ -1307,12 +1320,7 @@ function createPluginApi(options = {}) {
         }))
       });
     }
-    states.quotas = { status: "ok" };
-    quotaRevision = revision;
-    quotaReadAt = Date.now();
-    const value = { version: 1, entries };
-    cache.set("quotas", { at: quotaReadAt, value });
-    return value;
+    return { version: 1, entries };
   }
   /** Public tool output stays anonymous; display names are used only by the account-details view.
    * @param {Input} [input] @returns {Promise<Result>} */
@@ -1330,7 +1338,7 @@ function createPluginApi(options = {}) {
     const off = disabled(); if (off) return off;
     return cached("usage", input.fresh ? 0 : CACHE_MS, async () => {
       const result = await fetchJson({ path: "/v1/magpie/usage?period=today", timeoutMs: input.timeoutMs });
-      if (result.code) { states.usage = { status: "error", code: result.code }; return result; }
+      if (result.code) return result;
       const pick = (/** @type {unknown} */ list) => (Array.isArray(list) ? list : []).filter(object).map((/** @type {Input} */ item) => ({
         name: str(item.name) || str(item.model) || str(item.id), provider: str(item.provider), calls: num(item.calls) ?? 0, errors: num(item.errors) ?? 0, cost: num(item.cost) ?? 0,
         credits: num(item.credits) ?? 0, input: num(item.input) ?? 0, output: num(item.output) ?? 0,
@@ -1347,7 +1355,6 @@ function createPluginApi(options = {}) {
           for (const field of ["calls", "errors", "cost", "credits", "input", "output", "cacheRead", "cacheWrite", "reasoning"]) heldValues[field] += modelValues[field];
         } else folded.set(key, { ...model });
       }
-      states.usage = { status: "ok" };
       return { version: 1, usage: {
         period: str(result.period), since: str(result.since), calls: num(result.calls) ?? 0, errors: num(result.errors) ?? 0,
         retried: num(result.retried) ?? 0, canceled: num(result.canceled) ?? 0, input: num(result.input) ?? 0, output: num(result.output) ?? 0,
@@ -1541,13 +1548,14 @@ function createPluginApi(options = {}) {
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listResources(input = {}) {
     const off = disabled(); if (off) return off;
-    if (input.fresh) { libraryRevision++; cache.delete("mcp-tools"); cache.delete("library"); callCounts.clear(); }
-    const revision = libraryRevision;
-    const hit = cache.get("library");
-    if (input.reuse && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+    if (input.fresh) { invalidate("mcp-tools", "library"); callCounts.clear(); }
+    if (input.resources) return loadResources(input);
+    return cached("library", input.reuse ? CACHE_MS : 0, () => loadResources(input));
+  }
+  /** @param {Input} input @returns {Promise<Result>} */
+  async function loadResources(input) {
     const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs, deadline: input.deadline } : {});
-    if (revision !== libraryRevision) return cache.get("library")?.value || fail("GATEWAY_UNAVAILABLE", "Library refresh superseded");
-    if (result.code) { states.resources = { status: result.code === "UNSUPPORTED" ? "unavailable" : "error", code: result.code }; return result; }
+    if (result.code) return result;
     if (!Array.isArray(result.resources)) return fail("RESPONSE_INVALID", "Expected resource list");
     const rejected = result.resources.filter(unsafeResource);
     const resources = result.resources.filter((/** @type {unknown} */ r) => !unsafeResource(r)).map((/** @type {Result} */ r) => {
@@ -1557,11 +1565,9 @@ function createPluginApi(options = {}) {
       return row;
     });
     if (rejected.length) return fail("RESOURCE_PATH_REJECTED", "Unsafe resource entries rejected", { resources, rejected: rejected.length });
-    states.resources = { status: "ok" };
     const catalog = { version: 1, resources, ...(result.hubError ? { hubError: result.hubError } : {}) };
     // Keep the exact server/tool snapshot together without expanding list_resources output.
     if (result.hub) Object.defineProperty(catalog, "hub", { value: result.hub });
-    if (!input.resources && !result.hubError) cache.set("library", { at: Date.now(), value: catalog });
     return catalog;
   }
   /** @param {string} name @param {Input} [input] @returns {Promise<Result>} */
@@ -2499,12 +2505,12 @@ function createPluginApi(options = {}) {
     const query = searched ? cutText(str(typeof request.query === "string" ? request.query : kept).replace(/\s+/g, " ").trim(), 100) : "";
     const fresh = options.fresh === true;
     let quotas = await readQuotas({ fresh });
-    const revision = quotaRevision;
+    const revision = revisions.get("quotas");
     const other = module !== "quotas" && await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject, library: options.library, listed: options.listed });
-    if (revision !== quotaRevision) quotas = cache.get("quotas")?.value || fail("GATEWAY_UNAVAILABLE", "Quota read superseded");
+    if (revision !== revisions.get("quotas")) quotas = cache.get("quotas")?.value || fail("GATEWAY_UNAVAILABLE", "Quota read superseded");
     const groups = quotas.code ? [] : quotaPageGroups(quotas.entries, QUOTA_PAGE_ACCOUNTS);
     const resolved = resolvePanelState(raw, groups);
-    const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: quotaReadAt });
+    const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: cache.get("quotas")?.at });
     const data = other || (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups });
     /** @type {Result} */ const message = { type: "panel", ...data, query, state: { ...resolved, module }, status: panelStatusValue({ code: quotas.code, status }), at: new Date().toISOString() };
     // Tier 3: the companion's LAN/proxy/gateway health (only when it answered; absent otherwise).
@@ -2530,7 +2536,7 @@ function createPluginApi(options = {}) {
     const groups = quotaPageGroups(result.entries, 0);
     const resolved = resolvePanelState(rawState, groups);
     if (resolved.pinned === "none") return { version: 1, ok: true, status: null, pinned: resolved.pinned };
-    const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale, readAt: quotaReadAt });
+    const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale: input.locale, readAt: cache.get("quotas")?.at });
     return { version: 1, ok: true, pinned: resolved.pinned, status };
   }
   /** The plugin page: a native detail view telling whether the gateway is reachable, its address,
@@ -2638,36 +2644,43 @@ function createPluginApi(options = {}) {
     if (statusLast && Date.now() - statusLast.at < STATUS_SNAPSHOT_MS) sections = statusLast.sections;
     else {
       const budget = { timeoutMs: STATUS_READ_TIMEOUT_MS, deadline };
-      const answers = await beforeDeadline(deadline, () => Promise.all([
-        bounded(listModels(budget)), bounded(readQuotas(budget)),
-        bounded(listResources(budget)), bounded(recentMemory({ limit: 100, ...budget }))
-      ]));
-      if (answers && revision === statusRevision) {
+      const keys = ["models", "quotas", "resources", "memory"];
+      const answers = keys.map(() => fail("STATUS_TIMEOUT", "Status read timed out"));
+      // One timer bounds the whole pass. A late read cannot change the returned snapshot.
+      await beforeDeadline(deadline, () => Promise.all([
+        listModels(budget), readQuotas(budget), listResources(budget), recentMemory({ limit: 100, ...budget })
+      ].map(async (read, i) => {
+        const result = await bounded(read);
+        if (Date.now() < deadline) answers[i] = result;
+      })));
+      if (statusLast && statusLast.revision > revision) sections = statusLast.sections;
+      else {
         sections = sectionsOf(answers);
-        statusLast = { at: Date.now(), revision, sections };
-      } else if (answers && (!statusLast || statusLast.revision < revision)) {
-        sections = sectionsOf(answers);
-      } else {
-        sections = statusLast ? statusLast.sections : {
-          models: { ok: false, code: "GATEWAY_UNAVAILABLE" }, quotas: { ok: false, code: "GATEWAY_UNAVAILABLE" },
-          resources: { ok: false, code: "GATEWAY_UNAVAILABLE" }, memory: { ok: false, code: "GATEWAY_UNAVAILABLE" }
-        };
+        const unfinished = keys.filter(key => sections[key].code === "STATUS_TIMEOUT");
+        for (const key of unfinished) {
+          const prior = statusLast?.sections[key];
+          if (prior?.ok) sections[key] = { ...prior, cached: true };
+        }
+        if (!unfinished.length && revision === statusRevision) statusLast = { at: Date.now(), revision, sections };
       }
     }
-    const connected = [sections.models, sections.quotas, sections.resources, sections.memory].some((item) => item.ok === true);
+    const connected = Object.values(sections).some(item => item.ok && !item.cached);
     const code = str(sections.models.code || sections.quotas.code || sections.resources.code || sections.memory.code || "GATEWAY_UNAVAILABLE");
     /** @param {string} kind @param {Result} section @returns {string} */
-    const failedText = (kind, section) => t(`读取失败：${section.code}（${hintFor(section.code, kind)}）`, `Unavailable: ${section.code} (${hintFor(section.code, kind)})`);
+    const failedText = (kind, section) => section.code === "STATUS_TIMEOUT" ? t("读取超时", "Timed out")
+      : t(`读取失败：${section.code}（${hintFor(section.code, kind)}）`, `Unavailable: ${section.code} (${hintFor(section.code, kind)})`);
+    /** @param {Result} section */
+    const cachedNote = section => section.cached ? t("（上次读数）", " (cached)") : "";
     /** @type {Result[]} */ const badges = [connected ? { text: t("已连接", "Connected"), tone: "success" } : { text: t("连接失败", "Connection failed"), tone: "danger" }];
     if (injectBadge) badges.push(injectBadge);
     const fields = [
       field(t("运行状态", "Status"), connected ? t("已连接", "Connected") : t(`连接失败（${code}）`, `Connection failed (${code})`)),
       field(t("网关地址", "Gateway address"), origin, true),
-      field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) : failedText("quotas", sections.quotas)),
-      field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) : failedText("models", sections.models)),
-      field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) : failedText("resources", sections.resources)),
-      field(t("MCP 服务", "MCP servers"), sections.resources.hubError ? failedText("resources", { code: sections.resources.hubError }) : sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) : failedText("resources", sections.resources)),
-      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) + (sections.memory.partial ? t("（部分）", " (partial)") : "") : failedText("memory", sections.memory)),
+      field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) + cachedNote(sections.quotas) : failedText("quotas", sections.quotas)),
+      field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) + cachedNote(sections.models) : failedText("models", sections.models)),
+      field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) + cachedNote(sections.resources) : failedText("resources", sections.resources)),
+      field(t("MCP 服务", "MCP servers"), sections.resources.hubError ? failedText("resources", { code: sections.resources.hubError }) : sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) + cachedNote(sections.resources) : failedText("resources", sections.resources)),
+      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) + (sections.memory.partial ? t("（部分）", " (partial)") : "") + cachedNote(sections.memory) : failedText("memory", sections.memory)),
       field(t("模型注入", "Model injection"), injectionText),
       field(t("插件版本", "Plugin version"), version, true)
     ];
@@ -2734,11 +2747,7 @@ function createPluginApi(options = {}) {
         // Kettu then asks view.data again; drop the caches so this reading is fresh, without waiting here.
         statusRevision++;
         modelRevision = ++modelSequence;
-        quotaRevision = ++quotaSequence;
-        libraryRevision++;
-        cache.delete("quotas");
-        cache.delete("mcp-tools");
-        cache.delete("library");
+        invalidate("quotas", "mcp-tools", "library");
         statusLast = null;
         if (nativeRetryHook) nativeRetryHook();
         return { notice: zh ? "状态已刷新" : "Status refreshed" };
@@ -3384,7 +3393,7 @@ function createPluginApi(options = {}) {
 
   return {
     memoryBackend, memorySearch,
-    get quotaRevision() { return quotaRevision; },
+    get quotaRevision() { return revisions.get("quotas") || 0; },
     loadCredentials: async () => { const off = disabled(); if (off) return off; const value = await credential(); return value.code ? value : { version: 1, ok: true }; },
     buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, skillAttachment, queryMemory, writeMemory, mcpTools, mcpToolCall, callMcp, listMcpTools,
     listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, commandCatalog, injectModels,

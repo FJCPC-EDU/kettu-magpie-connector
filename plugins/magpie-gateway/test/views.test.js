@@ -1518,6 +1518,38 @@ test("Refreshing status invalidates a pending snapshot even when the old read fi
   assert.equal(reads, 2);
 });
 
+test("One stalled status section preserves completed reads and only falls back for the missing section", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const withPrior of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const gate = Promise.withResolvers();
+    const field = (view, label) => view.fields.find(row => row.label === label).value;
+    if (withPrior) {
+      host.memory.query = async () => ({ entries: [{}] });
+      assert.equal(field(await api.viewData("status"), "记忆（最近）"), "1 条");
+      t.mock.timers.tick(11000);
+    }
+    const original = host.network.request;
+    host.network.request = req => req.path === "/v1/models"
+      ? { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) } : original(req);
+    host.memory.query = () => gate.promise;
+    const pending = api.viewData("status", {}, { deadline: Date.now() + 25 });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25);
+    const view = await pending;
+    assert.equal(view.badges[0].text, "已连接");
+    assert.equal(field(view, "模型数"), "2 个");
+    assert.match(field(view, "额度读数"), /5 个账号/);
+    assert.match(field(view, "Skill"), /1 个 Skill/);
+    assert.equal(field(view, "记忆（最近）"), withPrior ? "1 条（上次读数）" : "读取超时");
+    host.memory.query = async () => ({ entries: [{}, {}] });
+    assert.equal(field(await api.viewData("status"), "记忆（最近）"), "2 条", "timeout did not renew the old snapshot");
+    gate.resolve({ entries: [{}, {}, {}] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(field(await api.viewData("status"), "记忆（最近）"), "2 条", "late completion cannot replace the new snapshot");
+  }
+});
+
 test("The status deadline includes initial and per-request credential reads", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
   for (const slowFirst of [true, false]) {

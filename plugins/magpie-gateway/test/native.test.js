@@ -249,6 +249,39 @@ test("N-006 a failed gateway read is explained by the companion's keyless probe 
   assert.equal(JSON.stringify(view).includes("test-key"), false);
 });
 
+test("Usage caches the newest successful read without restamping a late response", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+  for (const scenario of ["refresh", "cold", "old-first", "new-failed", "old-failed"]) {
+    const { api, host } = makeHarness();
+    const gates = [Promise.withResolvers(), Promise.withResolvers()];
+    let reads = 0;
+    host.network.request = async () => {
+      const index = reads++;
+      if (index < 2) await gates[index].promise;
+      const failed = index === 0 && scenario === "old-failed" || index === 1 && scenario === "new-failed";
+      return { status: failed ? 503 : 200, headers: {}, body: JSON.stringify({ ...USAGE, calls: (index + 1) * 10 }) };
+    };
+    const old = api.getUsage();
+    const newer = api.getUsage({ fresh: scenario !== "cold" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 2);
+    if (scenario === "old-first") { gates[0].resolve(); assert.equal((await old).usage.calls, 10); }
+    gates[1].resolve();
+    if (scenario === "new-failed") assert.ok((await newer).code);
+    else assert.equal((await newer).usage.calls, 20);
+    t.mock.timers.tick(2000);
+    gates[0].resolve();
+    const expected = scenario === "new-failed" ? 10 : 20;
+    if (scenario !== "old-first") assert.equal((await old).usage.calls, expected);
+    const json = JSON.parse((await api.exportPayload("usage", { format: "json" })).text);
+    assert.equal(json.usage.calls, expected, scenario);
+    assert.ok((await api.exportPayload("usage")).text.includes(`- 调用：${expected} 次`));
+    assert.equal(reads, 2);
+    t.mock.timers.tick(scenario === "new-failed" ? 60000 : 58000);
+    assert.equal((await api.getUsage()).usage.calls, 30, "TTL starts at the winning success");
+  }
+});
+
 test("Late quota reads cannot change export data, refresh time or cache expiry", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T01:02:59Z") });
   const { api, host } = makeHarness();
@@ -285,6 +318,44 @@ test("Single-account Markdown shows the read state with exactly one set of bars"
     assert.deepEqual(report.text.split("\n").filter(line => line.startsWith("- 账号")), ["- 账号 only-account" + suffix]);
     assert.equal((report.text.match(/已用/g) || []).length, bars);
     assert.equal(report.bytes, Buffer.byteLength(report.text));
+  }
+});
+
+test("Cold Skill reads keep the winning directory and its own Hub snapshot together", async () => {
+  for (const scenario of ["new-first", "old-first", "new-failed", "forced"]) {
+    const { api, host } = makeHarness();
+    const gates = [Promise.withResolvers(), Promise.withResolvers()];
+    let skillReads = 0, hubReads = 0;
+    host.network.request = async req => {
+      const reply = (body, status = 200) => ({ status, headers: {}, body: JSON.stringify(body) });
+      if (req.path.endsWith("/skills")) {
+        const i = skillReads++;
+        await gates[i].promise;
+        return reply({ skills: [{ name: `skill${i}`, repo: `repo/${i}` }] }, i === 1 && scenario === "new-failed" ? 503 : 200);
+      }
+      if (req.path.endsWith("/hub")) {
+        const i = hubReads++;
+        await gates[i].promise;
+        return reply({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: `server${i}__read` }] } });
+      }
+      return reply({});
+    };
+    const first = api.panelData({ module: "skill" });
+    const second = api.panelData({ module: "skill" }, { fresh: scenario === "forced" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([skillReads, hubReads], [2, 2]);
+    if (scenario === "old-first") { gates[0].resolve(); assert.ok((await first).ok); }
+    gates[1].resolve();
+    assert.equal((await second).ok, scenario !== "new-failed");
+    gates[0].resolve();
+    await first;
+    const winner = scenario === "new-failed" ? 0 : 1;
+    const search = await api.panelData({ module: "skill", query: `skill${winner}` });
+    assert.equal(search.sources.length, 1, scenario);
+    const mcp = await api.panelData({ module: "mcp", query: "read" });
+    assert.deepEqual(mcp.servers.map(server => server.matched), [[`server${winner}__read`]], scenario);
+    if (winner === 1) assert.deepEqual(Object.keys((await api.mcpTools()).tools), ["server1"]);
+    assert.deepEqual([skillReads, hubReads], [2, 2]);
   }
 });
 

@@ -756,6 +756,49 @@ test("Copy distinguishes refusal, unconfirmed replies and timeout in both locale
   }
 });
 
+test("A Models refresh waits for registration and shows success or failure without duplicate writes", () => {
+  for (const ok of [true, false]) {
+    const page = bootPanel({ locale: "en" });
+    const models = (seq, last) => page.sendPanel(panelMessage("models", "", { seq, models: [], inject: { protocol: "chat", last } }));
+    models(page.readies()[0].seq, null);
+    const click = selector => page.fire(page.doc.querySelector(selector), "click", { bubbles: true });
+    const button = '[data-op="inject"]';
+    click(button);
+    const action = page.posted.at(-1);
+    assert.equal(action.type, "inject");
+    click("#refresh");
+    click("#refresh");
+    click(button);
+    assert.equal(page.refreshes().length, 0);
+    assert.equal(page.posted.filter(item => item.type === "inject").length, 1);
+    assert.equal(page.doc.querySelector(button).disabled, true);
+    const last = { ok, count: ok ? 3 : 0, error: ok ? "" : "fixture refusal", at: "2026-12-25T10:00:00Z" };
+    models(action.seq, last);
+    const report = () => page.doc.querySelector(".inject").textContent;
+    assert.match(report(), ok ? /Injected 3 models/ : /fixture refusal/);
+    assert.equal(page.refreshes().length, 1, "repeated clicks coalesce after the write");
+    models(page.refreshes()[0].seq, last);
+    assert.match(report(), ok ? /Injected 3 models/ : /fixture refusal/);
+    assert.equal(page.doc.querySelector(button).disabled, false);
+  }
+});
+
+test("Leaving Models drops the queued refresh and a late write cannot navigate back", () => {
+  const page = bootPanel();
+  const click = selector => page.fire(page.doc.querySelector(selector), "click", { bubbles: true });
+  const models = seq => page.sendPanel(panelMessage("models", "", { seq, models: [] }));
+  models(page.readies()[0].seq);
+  click('[data-op="inject"]');
+  const action = page.posted.at(-1);
+  click("#refresh");
+  click('.tab[data-module="memory"]');
+  page.sendPanel(panelMessage("memory", "", { seq: page.routes().at(-1).seq, entries: [{ id: "m", text: "stay here" }] }));
+  models(action.seq);
+  assert.equal(page.refreshes().length, 0);
+  assert.match(page.doc.querySelector("main").textContent, /stay here/);
+  assert.equal(page.doc.querySelector(".inject"), null);
+});
+
 test("A module switch removes stale injection and export controls while Memory loads", () => {
   const page = bootPanel();
   page.sendPanel(panelMessage("models", "", { models: [], inject: { protocol: "chat" }, native: { available: true } }));
@@ -1084,6 +1127,24 @@ test("MCP counts share a deadline across all workers and retain early results", 
   assert.equal(servers.length, 12);
   assert.equal(servers.find(s => s.name === "server0").calls, 7);
   assert.equal(servers.filter(s => s.calls === null).length, 11);
+  for (const locale of ["zh-CN", "en"]) {
+    const page = bootPanel({ locale });
+    const zh = locale === "zh-CN";
+    const tile = () => page.doc.querySelectorAll(".tile")[2].textContent;
+    const show = rows => page.sendPanel(panelMessage("mcp", "", { servers: rows }));
+    show(servers);
+    assert.equal(tile(), zh ? "调用（部分）7" : "Calls (partial)7");
+    const rows = page.doc.querySelector("main").textContent;
+    assert.ok(rows.includes(zh ? "今日调用 7 次" : "7 calls today"));
+    assert.ok(rows.includes(zh ? "今日调用无法统计" : "Today's calls unavailable"));
+    show(servers.map(s => ({ ...s, calls: null })));
+    assert.equal(tile(), zh ? "调用—" : "Calls—");
+    show(servers.map(s => ({ ...s, calls: 0 })));
+    assert.equal(tile(), zh ? "调用0" : "Calls0");
+    assert.ok(page.doc.querySelector("main").textContent.includes(zh ? "今日调用 0 次" : "0 calls today"));
+    show(servers.map(s => ({ ...s, calls: s.calls ?? 1 })));
+    assert.equal(tile(), zh ? "调用18" : "Calls18");
+  }
   t.mock.timers.tick(30000);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(started, Array(5).fill(10000), "no later batch starts");

@@ -49,7 +49,7 @@
   /** A locale change that arrived while hidden, applied once on resume. */
   let pendingLocale = false;
   let composing = false;
-  let injectBusy = false;
+  let injectSeq = 0, refreshAfterInject = false;
   /** Tier 3: the companion's answers (LAN/proxy/gateway health) delivered independently after the first panel reply. */
   let nativeInfo = null;
   /** Pending panel-initiated companion requests (port check, export, import, copy). */
@@ -599,6 +599,7 @@
     return 1;
   }
   function injectCardV() {
+    const injectBusy = injectSeq !== 0;
     const info = data && data.inject && typeof data.inject === "object" ? data.inject : { protocol: "anthropic", autoMinutes: 0, last: null, fetched: null };
     const protocol = info.protocol || "anthropic";
     const kids = [v("div", { class: "inject__head" }, v("span", { class: "inject__title" }, t("injectTitle")), v("span", { class: "inject__intro" }, t("injectIntro")))];
@@ -746,18 +747,21 @@
       return { tiles: [], body, crumb: server.name };
     }
     const servers = (data && data.servers) || [];
-    const tools = servers.reduce((sum, item) => sum + (Number(item.toolCount) || 0), 0);
-    const calls = servers.reduce((sum, item) => sum + (Number(item.calls) || 0), 0);
+    let tools = 0, calls = 0, known = 0;
+    for (const server of servers) {
+      tools += Number(server.toolCount) || 0;
+      if (Number.isFinite(server.calls)) { calls += server.calls; known++; }
+    }
     const tiles = [
       tileV({ key: "servers", label: t("servers"), value: servers.length, icon: ICONS.plug }),
       tileV({ key: "tools", label: t("tools"), value: tools, icon: ICONS.tool }),
-      tileV({ key: "calls", label: t("calls"), value: M.count(calls), icon: ICONS.activity })
+      tileV({ key: "calls", label: t(known && known < servers.length ? "callsPartial" : "calls"), value: servers.length && !known ? "—" : M.count(calls), icon: ICONS.activity })
     ];
     if (!servers.length) return { tiles, body: [data && data.query ? noMatch() : emptyState(t("emptyServers"), t("emptyServersText"))] };
     const list = servers.map((server) => {
       const badges = [
         chipV("info", t("toolCount", { n: server.toolCount })),
-        chipV(server.calls === null ? "plain" : "ok", server.calls === null ? t("callsUnknown") : t("todayCalls", { n: M.count(server.calls) }))
+        Number.isFinite(server.calls) ? chipV("ok", t("todayCalls", { n: M.count(server.calls) })) : chipV("plain", t("callsUnknown"))
       ];
       if (server.transport) badges.push(chipV("plain", server.transport.toUpperCase()));
       const meta = server.matched && server.matched.length ? t("matchedTools", { names: server.matched.join("、") }) : server.description || t("noDescription");
@@ -1123,6 +1127,8 @@
   /** Open another module or one of its details. @param {Record<string, any>} next @param {Record<string, any>} [switches] */
   function go(next, switches) {
     const module = moduleOf(next.module);
+    if (injectSeq && module === "models" && state.module === module) { refreshAfterInject = true; return; }
+    if (module !== "models") refreshAfterInject = false;
     window.clearTimeout(searchTimer);
     searchTimer = 0;
     pendingSearch = false;
@@ -1143,6 +1149,9 @@
   function back() { go({ module: state.module }); }
   function refresh() {
     if (doc.visibilityState === "hidden") return;
+    // A same-page read must not supersede the pending registration result.
+    if (injectSeq && state.module === "models") { refreshAfterInject = true; return; }
+    refreshAfterInject = false;
     busy = true;
     refreshBusy = true;
     syncRefreshBusy();
@@ -1176,11 +1185,11 @@
   }
   /** @param {Record<string, any>} action */
   function injectOp(action) {
-    if (injectBusy || data?.module !== "models" || state.module !== "models") return;
-    injectBusy = true;
+    if (injectSeq || data?.module !== "models" || state.module !== "models") return;
+    injectSeq = ++routeSeq;
     hideTip();
     renderMain();
-    send({ type: "inject", seq: ++routeSeq, ...action });
+    send({ type: "inject", seq: injectSeq, ...action });
   }
   function submitAuto(input) {
     const value = Math.floor(Number(input.value));
@@ -1276,7 +1285,17 @@
       if (waiting) waiting(msg);
       return;
     }
-    if (msg.type !== "panel" || (msg.seq !== undefined && msg.seq !== routeSeq)) return;
+    if (msg.type !== "panel") return;
+    if (injectSeq && msg.seq === injectSeq) {
+      injectSeq = 0;
+      if (msg.seq !== routeSeq) {
+        // The user may have left Models and returned while the write was in flight.
+        if (state.module === "models") { refreshAfterInject = true; refresh(); }
+        return;
+      }
+      if (!msg.ok) refreshAfterInject = false;
+    }
+    if (msg.seq !== undefined && msg.seq !== routeSeq) return;
     // A reply for an older route (another module, an older query, or a detail after a list) must not take over.
     if (sentRoute) {
       if (msg.module !== sentRoute.module) return;
@@ -1291,7 +1310,6 @@
     const pressed = active && active.getAttribute ? active.getAttribute("data-value") : null;
     data = msg;
     if (msg.native && typeof msg.native === "object" && msg.native.available === true) nativeInfo = msg.native;
-    injectBusy = false;
     status = msg.status && typeof msg.status === "object" ? msg.status : null;
     busy = false;
     refreshBusy = false;
@@ -1319,6 +1337,7 @@
     renderAll();
     chrome();
     syncSearchDom();
+    if (refreshAfterInject && !injectSeq) refresh();
     // Keyed nodes are reused, so focus usually stays; restore it only when the node was replaced.
     if (hadFocus && doc.activeElement !== active) {
       const again = [...$("main").querySelectorAll("[data-key]")].find((el) => el.getAttribute("data-key") === hadFocus);
@@ -1374,6 +1393,7 @@
       renderPreview();
       syncChrome();
     } else syncSearchDom();
+    if (refreshAfterInject && !injectSeq) refresh();
     tick();
   }
   function onVisibilityChange() {

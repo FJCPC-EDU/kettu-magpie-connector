@@ -397,29 +397,24 @@ func parseHttpOrigin(raw string) (scheme, hostPort, host string, port int, ok bo
 	if value == "" || strings.ContainsAny(value, "/?#@ \t\r\n") {
 		return "", "", "", 0, false
 	}
-	host = value
-	port = 80
-	if scheme == "https" {
-		port = 443
-	}
-	if h, p, err := net.SplitHostPort(value); err == nil {
-		host = strings.Trim(h, "[]")
-		n, perr := strconv.Atoi(p)
-		if perr != nil || n < 1 || n > 65535 {
-			return "", "", "", 0, false
-		}
-		port = n
-	} else if strings.Contains(value, ":") && !strings.Contains(value, "]:") {
-		// Unbracketed IPv6 or host:badport.
-		if ip := net.ParseIP(value); ip != nil {
-			host = value
+	// Supply the scheme default before splitting so IPv6 brackets are handled identically.
+	bracketed := strings.HasPrefix(value, "[")
+	if !strings.Contains(value, ":") || (bracketed && strings.HasSuffix(value, "]")) {
+		if scheme == "https" {
+			value += ":443"
 		} else {
-			return "", "", "", 0, false
+			value += ":80"
 		}
-	} else {
-		host = strings.Trim(value, "[]")
 	}
-	if host == "" || (!isLoopbackHost(host) && net.ParseIP(host) == nil && !hostPattern.MatchString(host)) {
+	host, rawPort, err := net.SplitHostPort(value)
+	if err != nil || host == "" || (bracketed && (!strings.Contains(host, ":") || net.ParseIP(host) == nil)) {
+		return "", "", "", 0, false
+	}
+	port, err = strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 || strings.HasPrefix(rawPort, "+") {
+		return "", "", "", 0, false
+	}
+	if !bracketed && !hostPattern.MatchString(host) {
 		return "", "", "", 0, false
 	}
 	return scheme, net.JoinHostPort(host, strconv.Itoa(port)), host, port, true
