@@ -1348,6 +1348,32 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(a.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
     assert.match(a.doc.getElementById("tiles").textContent, /¥153\.00/);
 
+    change(b, "#pin-select", { value: "auto" });
+    await deliver(b, "pinned");
+    change(b, "#refresh");
+    const heldQuotas = await capture(b);
+    change(a, '.tab[data-module="quotas"]');
+    await deliver(a);
+    change(a, "#pin-select", { value: "none" });
+    await deliver(a, "pinned");
+    rejectPanelWrite = true;
+    change(b, "#pin-select", { value: "provider:codex" });
+    const confirmedFailure = await capture(b, "pinned");
+    assert.deepEqual(confirmedFailure.state, { pinned: "none" });
+    assert.ok(confirmedFailure.prefRevision > heldQuotas.prefRevision);
+    b.sendPanel(confirmedFailure);
+    assert.equal(pin(b), "none");
+    const renders = { ...heldQuotas, at: "2026-12-28T08:15:00Z" };
+    const beforeRender = b.doc.getElementById("updated").textContent;
+    b.sendPanel(renders);
+    assert.equal(pin(b), "none", "held route data cannot replace the saved field from the failed write");
+    assert.notEqual(b.doc.getElementById("updated").textContent, beforeRender, "the held reply still renders route data");
+    rejectPanelRead = true;
+    change(b, "#pin-select", { value: "auto" });
+    await deliver(b, "pinned");
+    assert.equal(pin(b), "none", "a null rollback can use the value previously confirmed by a failed write");
+    assert.equal(storage.get("panel").pinned, "none");
+
     storage.delete("panel");
     const first = bootPanel();
     await deliver(first);

@@ -2671,8 +2671,8 @@ function createPluginApi(options = {}) {
       for (const key of Object.keys(sections)) {
         const own = invalidated ? timeout : readSections[key];
         const good = statusGood.get(key);
-        const section = !invalidated && good && good.revision > revision ? good.section
-          : own.ok ? own : newer?.[key] ?? own;
+        const preferNewer = !invalidated && good && good.revision > revision && (!good.section.cached || !own.ok || own.cached);
+        const section = preferNewer ? good.section : own.ok ? own : newer?.[key] ?? own;
         sections[key] = section.code === "STATUS_TIMEOUT" && good ? { ...good.section, cached: true } : section;
       }
       if (revision === statusRevision) statusLast = { at: Date.now(), revision, sections, complete };
@@ -3330,29 +3330,23 @@ function createPluginApi(options = {}) {
         if (result.code) return result;
         return offer("skill-" + exportBaseName(name), result.content);
       }
-      const result = await listResources({ fresh: input.fresh === true });
+      const result = await adapter("library", "listSkills", { timeoutMs: 10000 });
       if (result.code) return result;
-      const skills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill");
+      const skills = result.resources;
       if (form === "json") return offer("skills", { at: new Date().toISOString(), skills: skills.map((/** @type {Result} */ s) => ({ name: str(s.name), source: skillSourceKey(s), description: str(s.description), version: str(s.version), repo: str(s.repo) })) });
       const lines = ["# Magpie Skill", "", `导出时间：${new Date().toISOString()}`, ""];
       for (const skill of skills) lines.push(`- ${line(skill.name)}${skillSourceKey(skill) ? `（${line(skillSourceKey(skill))}）` : ""}${skill.description ? `：${line(skill.description)}` : ""}`);
       return offer("skills", lines.join("\n"));
     }
     if (id === "mcp") {
-      const result = await listResources({ fresh: input.fresh === true });
+      const result = await mcpTools(10000, undefined, input.fresh === true);
       if (result.code) return result;
-      if (result.hubError) return fail(result.hubError, "MCP Hub unavailable");
-      const servers = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
-      const tools = result.hub || await mcpTools();
-      if (tools.code) return tools;
-      const toolList = tools.tools;
-      if (form === "json") return offer("mcp", { at: new Date().toISOString(), servers: servers.map((/** @type {Result} */ s) => ({ name: str(s.name), description: str(s.description), transport: str(s.transport), tools: Array.isArray(toolList[str(s.name)]) ? toolList[str(s.name)] : [] })) });
+      const servers = Object.keys(result.tools).sort().map(name => ({ name, description: "", transport: "", tools: result.tools[name] }));
+      if (form === "json") return offer("mcp", { at: new Date().toISOString(), servers });
       const lines = ["# Magpie MCP 服务", "", `导出时间：${new Date().toISOString()}`, ""];
       for (const server of servers) {
-        const list = Array.isArray(toolList[str(server.name)]) ? toolList[str(server.name)] : [];
-        lines.push(`## ${line(server.name)}${server.transport ? `（${line(str(server.transport).toUpperCase())}）` : ""}`);
-        if (server.description) lines.push(line(server.description));
-        for (const tool of list) lines.push(`- \`${line(tool.name)}\`${tool.description ? `：${line(tool.description)}` : ""}`);
+        lines.push(`## ${line(server.name)}`);
+        for (const tool of server.tools) lines.push(`- \`${line(tool.name)}\`${tool.description ? `：${line(tool.description)}` : ""}`);
         lines.push("");
       }
       return offer("mcp", lines.join("\n"));

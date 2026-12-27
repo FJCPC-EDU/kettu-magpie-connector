@@ -33,6 +33,8 @@
   let prefSeq = 0, appliedPrefs = -1, prefError = 0;
   /** @type {Map<string, { seq: number, pending: boolean }>} */ const prefEdits = new Map();
   const confirmedPrefs = { ...state };
+  // A rejected write can confirm an individual field without advancing the rest of the snapshot.
+  /** @type {Map<string, number>} */ const rollbackRevisions = new Map();
   let confirmedStatus = null, confirmedRate = 0;
   // Costs use the last acknowledged currency/rate pair while a switch is pending.
   let usageCurrency = "usd", usageRate = 0;
@@ -1181,10 +1183,11 @@
     const seq = msg.prefSeq || 0;
     const revision = msg.prefRevision ?? 0;
     if (revision >= appliedPrefs) {
-      const currency = msg.state?.currency;
-      if (currency && currency !== confirmedPrefs.currency) confirmedRate = 0;
-      if (currency && Number.isFinite(msg.rate) && msg.rate > 0) confirmedRate = msg.rate;
-      Object.assign(confirmedPrefs, msg.state);
+      for (const [key, value] of Object.entries(msg.state || {})) {
+        if (revision < (rollbackRevisions.get(key) ?? -1)) continue;
+        rollbackRevisions.delete(key);
+        confirmPreference(key, value, msg.rate);
+      }
       if (msg.state) appliedPrefs = revision;
       confirmedStatus = msg.status && typeof msg.status === "object" ? msg.status : null;
     }
@@ -1194,13 +1197,21 @@
       if (edit.seq <= seq && msg.state && key in msg.state) edit.pending = false;
       else delete value[key];
     }
-    if (!prefEdits.get("pinned")?.pending && !prefEdits.get("mode")?.pending) status = confirmedStatus;
+    if (!prefEdits.get("pinned")?.pending && !prefEdits.get("mode")?.pending) status = value.pinned === "none" ? null : confirmedStatus;
     const { mode, onlyWarn, opened } = state;
     const oldCurrency = usageCurrency, oldRate = usageRate, hadError = prefError;
     if (prefError && msg.state && seq > prefError) prefError = 0;
     applySwitches(value, confirmedRate);
     return hadError !== prefError || (state.module === "usage" ? oldCurrency !== usageCurrency || oldRate !== usageRate : state.module === "quotas" &&
       (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
+  }
+  /** @param {string} key @param {any} value @param {number} [rate] */
+  function confirmPreference(key, value, rate) {
+    if (key === "currency") {
+      if (value !== confirmedPrefs.currency) confirmedRate = 0;
+      if (Number.isFinite(rate) && rate > 0) confirmedRate = rate;
+    }
+    confirmedPrefs[key] = value;
   }
   /** @param {Record<string, any>} value @param {number} rate */
   function applySwitches(value, rate) {
@@ -1307,19 +1318,24 @@
     if (msg.type === "prefError") {
       if (!Number.isSafeInteger(msg.prefSeq)) return;
       const failed = Object.entries(msg.state || {});
+      const revision = msg.prefRevision ?? -1;
+      for (const [key, value] of failed) {
+        if (value == null || revision < Math.max(appliedPrefs, rollbackRevisions.get(key) ?? -1)) continue;
+        confirmPreference(key, value);
+        rollbackRevisions.set(key, revision);
+      }
       const current = failed.filter(([key]) => prefEdits.get(key)?.seq === msg.prefSeq);
       if (!current.length && (failed.length || msg.seq !== routeSeq)) return;
-      const rollback = Object.fromEntries(current.flatMap(([key, value]) => {
-        const edit = prefEdits.get(key);
-        if (!edit?.pending) return [];
-        edit.pending = false;
-        return [[key, value == null || msg.prefRevision < appliedPrefs ? confirmedPrefs[key] : value]];
+      const rollback = Object.fromEntries(current.map(([key]) => {
+        prefEdits.get(key).pending = false;
+        return [key, confirmedPrefs[key]];
       }));
-      applySwitches(rollback, rollback.currency === confirmedPrefs.currency ? confirmedRate : 0);
+      applySwitches(rollback, confirmedRate);
+      if (rollback.pinned === "none") status = null;
       if (msg.seq === routeSeq) { busy = false; refreshBusy = false; }
       prefError = Math.max(prefError, msg.prefSeq);
       if (doc.visibilityState === "hidden") deferred = true;
-      else { syncRefreshBusy(); renderMain(); syncChrome(); }
+      else { syncRefreshBusy(); renderAll(); }
       return;
     }
     if (msg.type === "status") {

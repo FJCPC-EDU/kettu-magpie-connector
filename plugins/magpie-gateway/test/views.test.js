@@ -1518,6 +1518,55 @@ test("Refreshing status invalidates a pending snapshot even when the old read fi
   assert.equal(reads, 2);
 });
 
+test("Overlapping Status prefers live quota counts over cache hits and honors Refresh", async () => {
+  for (const scenario of ["cached", "live", "refreshed"]) {
+    const { api: statusApi, host } = makeViewHarness();
+    const modelsGate = Promise.withResolvers(), firstQuota = Promise.withResolvers(), secondQuota = Promise.withResolvers();
+    let models = 0, quotas = 0;
+    const unavailable = { status: 503, headers: {}, body: "{}" };
+    host.network.request = async req => {
+      if (req.path === "/v1/models" && ++models === 1) await modelsGate.promise;
+      if (!req.path.startsWith("/v1/magpie/quotas")) return unavailable;
+      const n = ++quotas;
+      if (scenario === "live") await (n === 1 ? firstQuota : secondQuota).promise;
+      if (scenario === "refreshed" && n === 2) return unavailable;
+      return { status: 200, headers: {}, body: JSON.stringify({ data: QUOTAS.data.slice(0, n).map((entry, i) => ({ ...entry, provider: `provider-${i}` })) }) };
+    };
+    const read = () => statusApi.viewData("status", {}, { locale: "en" });
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const field = view => view.fields.find(item => item.label === "Quota readings").value;
+    const older = read();
+    await tick();
+    assert.equal(quotas, 1);
+    if (scenario === "refreshed") await statusApi.viewAction("status", "refresh");
+    const next = read();
+    await tick();
+    if (scenario === "live") {
+      assert.equal(quotas, 2);
+      firstQuota.resolve();
+      await tick();
+      secondQuota.resolve();
+    }
+    const newer = await next;
+    modelsGate.resolve();
+    const view = await older;
+    if (scenario === "cached") {
+      assert.equal(quotas, 1);
+      assert.equal(field(newer), "1 provider · 1 account (cached)");
+      assert.equal(newer.badges[0].text, "Connection failed", "cached quota alone does not prove connectivity");
+      assert.equal(field(view), "1 provider · 1 account");
+      assert.equal(view.badges[0].text, "Connected", "quota is the only live success in the first read");
+    } else if (scenario === "live") {
+      assert.equal(field(newer), "2 providers · 2 accounts");
+      assert.equal(field(view), field(newer), "a newer live count still wins");
+      assert.equal(view.badges[0].text, "Connected");
+    } else {
+      assert.match(field(view), /Unavailable: GATEWAY_SERVER_ERROR/);
+      assert.equal(view.badges[0].text, "Connection failed", "explicit Refresh discards the pre-refresh live count");
+    }
+  }
+});
+
 test("A newer Models failure does not hide an overlapping in-budget success unless refreshed", async () => {
   for (const invalidate of [false, true]) {
     const { api, host } = makeViewHarness();

@@ -388,6 +388,40 @@ test("MCP export and search use the same Hub snapshot even if it expires during 
   }
 });
 
+test("Skill and MCP exports read only their sources, respect refresh, and leave catalog safety intact", async () => {
+  const { api, host, requests } = makeHarness();
+  const original = host.network.request;
+  const paths = [];
+  let label = "before", outage = false;
+  host.network.request = req => {
+    paths.push(req.path);
+    if (req.path.endsWith("/instructions") && outage) return { status: 503, headers: {}, body: "{}" };
+    const body = req.path.endsWith("/skills") ? { skills: [{ name: `skill-${label}`, repo: "fixture/catalog" }] }
+      : req.path.endsWith("/hub") ? { jsonrpc: "2.0", id: 1, result: { tools: [{ name: `${label}__read` }] } } : null;
+    return body ? { status: 200, headers: {}, body: JSON.stringify(body) } : original(req);
+  };
+  assert.equal((await api.panelData({ module: "skill" })).ok, true);
+  assert.equal((await api.panelData({ module: "mcp" })).ok, true);
+  outage = true;
+  label = "after";
+  paths.length = 0;
+  const skill = await api.exportPayload("skill", { format: "json" });
+  assert.equal(JSON.parse(skill.text).skills[0].name, "skill-after");
+  assert.deepEqual(paths.splice(0), ["/v1/magpie/admin/library/skills"]);
+  const mcp = await api.exportPayload("mcp", { format: "json" });
+  assert.equal(JSON.parse(mcp.text).servers[0].tools[0].name, "before__read");
+  assert.deepEqual(paths.splice(0), [], "MCP export can reuse the warm Hub cache");
+  const fresh = await api.exportPayload("mcp", { fresh: true });
+  assert.match(fresh.text, /after__read/);
+  assert.deepEqual(paths.splice(0), ["/mcp/magpie/hub"]);
+  label = "fresh-skill";
+  assert.match((await api.exportPayload("skill", { fresh: true })).text, /skill-fresh-skill/);
+  assert.deepEqual(paths.splice(0), ["/v1/magpie/admin/library/skills"]);
+  assert.ok(requests.every(req => !req.path.includes("/memory")));
+  assert.equal((await api.commandCatalog()).code, "GATEWAY_SERVER_ERROR");
+  assert.ok(paths.includes("/v1/magpie/admin/library/instructions"), "complete catalogs still read Instructions");
+});
+
 test("JSON usage export does not format a Markdown table", async (t) => {
   const { api, host } = makeHarness();
   const models = Array.from({ length: 300 }, (_, i) => ({ ...USAGE.models[0], name: `model-${i}`, calls: i }));
