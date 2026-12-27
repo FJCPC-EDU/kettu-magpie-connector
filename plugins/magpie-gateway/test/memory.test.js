@@ -391,6 +391,19 @@ test("M-010 cross-layer duplicate text is refused instead of merging into the wr
   assert.equal(calls(emoji, "memory_save").length, 0);
   assert.deepEqual(emoji.memories.get("m_emoji").tags, []);
 
+  for (const pinned of [49, 50]) {
+    const full = makeMemoryHarness([
+      { id: "m_old", text: "👍👍", tags: ["original"] },
+      ...Array.from({ length: pinned }, (_, i) => ({ id: `m_pin${i}`, text: `pin ${i}`, pinned: true }))
+    ]);
+    const result = await full.api.memoryBackend.create(ALPHA, { title: "👍👍" });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, pinned === 49 ? "duplicate" : "invalid_response");
+    assert.equal(calls(full, "memory_save").length, 0);
+    assert.deepEqual(full.memories.get("m_old").tags, ["original"]);
+    assert.equal((await full.api.memoryBackend.create(ALPHA, { title: "普通新记忆" })).ok, true);
+  }
+
   const same = await h.api.memoryBackend.create(ALPHA, { title: "t", description: "新原因", body: "项目里的话" }, {});
   assert.equal(same.ok, true, "the same text inside the same layer merges");
   assert.equal(same.entry.id, "m_proj");

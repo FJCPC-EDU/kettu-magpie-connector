@@ -200,6 +200,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
   let networkCalls = 0;
   const paths = [];
   let blockRegister, failCall, hubTimeout = false;
+  let skillResponse = { skills: [{ name: "ponytail", description: "Keep it small", repo: "acme/skills" }] };
   const emit = (name, payload) => Promise.all([...(listeners.get(name) || [])].map((listener) => listener(payload)));
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
@@ -229,7 +230,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
         if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }] }
           : p === "/v1/models" ? MODELS
-          : p === "/v1/magpie/admin/library/skills" ? { skills: [{ name: "ponytail", description: "Keep it small", repo: "acme/skills" }] }
+          : p === "/v1/magpie/admin/library/skills" ? skillResponse
           : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
           : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call" ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ok" }] } } : HUB_TOOLS)
           : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: rpc && rpc.id, result: { content: [{ type: "text", text: "[m_1] fact, everywhere, 2026-12-20T10:00+08:00: 记忆正文\n" }] } }
@@ -395,6 +396,36 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     await page({ type: "inject", op: "auto", minutes: 0 });
     assert.equal(storage.get("inject").autoMinutes, 0);
     assert.equal(JSON.stringify(storage).includes("test-key"), false);
+
+    await page({ type: "route", route: { module: "models" }, state: { pinned: "auto" } });
+    blockRegister = new Promise(resolve => { release = resolve; });
+    const previousRegistrations = registered.length;
+    const pending = page({ type: "inject", op: "inject", seq: 50 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(registered.length, previousRegistrations + 1);
+    await page({ type: "route", route: { module: "quotas" }, seq: 51 });
+    await page({ type: "state", state: { pinned: "none" } });
+    assert.equal(setItems.at(-1)[1], null);
+    const pushes = setItems.length;
+    release();
+    assert.deepEqual(await pending, { sent: true });
+    assert.equal(storage.get("panel").module, "quotas");
+    assert.equal(storage.get("panel").pinned, "none");
+    assert.equal(posted.at(-1)[0].state.pinned, "none");
+    assert.equal(setItems.length, pushes, "late injection cannot re-show the slot");
+
+    for (skillResponse of [{}, { skills: {} }, { skills: [{}] }, { skills: [] }]) {
+      await page({ type: "refresh", route: { module: "skill" } });
+      await new Promise(resolve => setImmediate(resolve));
+      if (skillResponse.skills?.length === 0) {
+        assert.deepEqual(removedCommands, [{ kind: "command", name: "ponytail" }]);
+        assert.equal(storage.get("commands").count, 2);
+      } else {
+        assert.equal(posted.at(-1)[0].code, "RESPONSE_INVALID");
+        assert.equal(removedCommands.length, 0);
+        assert.equal(storage.get("commands").count, 3);
+      }
+    }
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];

@@ -165,11 +165,7 @@ var realMachine = machine{
 		if err != nil {
 			return err
 		}
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			return err
-		}
-		return f.Close()
+		return writeNewExport(path, f, data)
 	},
 	readFile: func(path string) ([]byte, error) {
 		f, err := os.Open(path)
@@ -429,8 +425,7 @@ func parseHttpOrigin(raw string) (scheme, hostPort, host string, port int, ok bo
 	return scheme, net.JoinHostPort(host, strconv.Itoa(port)), host, port, true
 }
 
-// gatewayProbe checks an http Magpie origin with one unauthenticated GET /v1/models: a gateway
-// answers 401/403 mentioning Magpie or a key, or 200 with a model list.  It sends no key.
+// A model list or generic key challenge proves HTTP reachability, not gateway identity.
 func (c *companion) gatewayProbe(req request) (any, *rerr) {
 	scheme, hostPort, _, _, ok := parseHttpOrigin(req.Origin)
 	if !ok {
@@ -481,18 +476,8 @@ func (c *companion) gatewayProbe(req request) (any, *rerr) {
 	if status == 0 {
 		return gatewayResult{Reachable: true, LatencyMs: latency, Reason: "no-http-answer"}, nil
 	}
-	lower := strings.ToLower(text)
-	body := lower
-	if _, after, found := strings.Cut(lower, "\r\n\r\n"); found {
-		body = after
-	}
-	magpie := false
-	if status == 200 && strings.Contains(body, `"data"`) {
-		magpie = true
-	}
-	if (status == 401 || status == 403) && (strings.Contains(body, "magpie") || strings.Contains(body, "api key") || strings.Contains(body, "x-api-key")) {
-		magpie = true
-	}
+	_, body, _ := strings.Cut(text, "\r\n\r\n")
+	magpie := (status == 401 || status == 403) && strings.Contains(strings.ToLower(body), "magpie gateway")
 	return gatewayResult{Reachable: true, Status: status, Magpie: magpie, LatencyMs: latency}, nil
 }
 
@@ -641,6 +626,21 @@ func (c *companion) writeFile(req request) (any, *rerr) {
 		return map[string]any{"path": target, "bytes": len(data), "append": false}, nil
 	}
 	return nil, &rerr{Code: "WRITE_FAILED", Message: "no unused export name"}
+}
+
+// Called only after an exclusive create; existing files never enter this cleanup path.
+func writeNewExport(path string, f io.WriteCloser, data []byte) error {
+	n, err := f.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
 
 // readFile reads a bounded UTF-8 text file the user named in the plugin settings.

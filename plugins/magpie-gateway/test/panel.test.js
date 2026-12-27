@@ -962,6 +962,33 @@ test("M08/M18 MCP search reuses the directory and counts; match only the actual 
   assert.equal(state.requests.length, reads);
 });
 
+test("MCP counts share a deadline across all workers and retain early results", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const tools = Array.from({ length: 12 }, (_, i) => ({ name: `server${i}__read` }));
+  const started = [];
+  const { api } = makeHarness({ host: { network: { async request(req) {
+    const reply = body => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    if (req.path.endsWith("/hub")) return reply({ jsonrpc: "2.0", id: 1, result: { tools } });
+    if (req.path.endsWith("/skills")) return reply({ skills: [] });
+    if (!req.path.includes("/usage/requests")) return reply({});
+    started.push(Date.now());
+    if (req.path.endsWith("server0__")) return reply({ total: 7, rows: [{ req: "server0__read" }] });
+    return new Promise(() => {});
+  } } } });
+  const pending = api.panelData({ module: "mcp" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started.length, 5, "one fast result and four stalled workers");
+  t.mock.timers.tick(1500);
+  const { servers } = await pending;
+  assert.equal(Date.now(), 11500);
+  assert.equal(servers.length, 12);
+  assert.equal(servers.find(s => s.name === "server0").calls, 7);
+  assert.equal(servers.filter(s => s.calls === null).length, 11);
+  t.mock.timers.tick(30000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, Array(5).fill(10000), "no later batch starts");
+});
+
 test("M12 same-query list and A/B detail replies cannot replace the latest route", () => {
   const page = bootPanel();
   const list = { sources: [{ name: "a", count: 1 }, { name: "b", count: 1 }] };

@@ -297,6 +297,7 @@ func TestGatewayProbeHttp(t *testing.T) {
 		t.Skip("no local listener:", err)
 	}
 	defer ln.Close()
+	responses := make(chan string, 1)
 	go func() {
 		for {
 			conn, aerr := ln.Accept()
@@ -308,19 +309,31 @@ func TestGatewayProbeHttp(t *testing.T) {
 				buf := make([]byte, 2048)
 				_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 				_, _ = c.Read(buf)
-				_, _ = c.Write([]byte("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 52\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"no API key was sent: send a magpie gateway key\"}}"))
+				_, _ = io.WriteString(c, <-responses)
 			}(conn)
 		}
 	}()
 	origin := "http://" + ln.Addr().String()
 	c := newCompanion(realMachine)
-	data, failure := c.handle(request{Type: "gatewayProbe", Origin: origin})
-	if failure != nil {
-		t.Fatalf("unexpected error: %+v", failure)
-	}
-	res := data.(gatewayResult)
-	if !res.Reachable || res.Status != 401 || !res.Magpie {
-		t.Errorf("probe = %+v", res)
+	for _, tc := range []struct {
+		response string
+		status   int
+		magpie   bool
+	}{
+		{"401 Unauthorized\r\n\r\n" + `{"error":{"message":"no API key was sent: send a magpie gateway key"}}`, 401, true},
+		{"200 OK\r\n\r\n" + `{"data":[]}`, 200, false},
+		{"401 Unauthorized\r\n\r\n" + `{"message":"API key required"}`, 401, false},
+		{"403 Forbidden\r\n\r\n" + `{"message":"missing x-api-key"}`, 403, false},
+	} {
+		responses <- "HTTP/1.1 " + tc.response
+		data, failure := c.handle(request{Type: "gatewayProbe", Origin: origin})
+		if failure != nil {
+			t.Fatalf("unexpected error: %+v", failure)
+		}
+		res := data.(gatewayResult)
+		if !res.Reachable || res.Status != tc.status || res.Magpie != tc.magpie {
+			t.Fatalf("%s: probe = %+v", tc.response, res)
+		}
 	}
 	// A malformed origin is refused before any dial.
 	for _, bad := range []string{"ftp://x", "http://host/path", "http://", "http://a b", "http://x?y=1"} {
@@ -371,6 +384,43 @@ func TestServeRoundTripIdsAndUnknownTypes(t *testing.T) {
 func TestRegistryParseHelpers(t *testing.T) {
 	if !isLoopbackHost("localhost") || !isLoopbackHost("127.0.0.1") || !isLoopbackHost("::1") || isLoopbackHost("10.0.0.5") {
 		t.Error("loopback classification")
+	}
+}
+
+type failingExport struct {
+	*os.File
+	failClose bool
+}
+
+func (f failingExport) Write(p []byte) (int, error) {
+	if f.failClose {
+		return f.File.Write(p)
+	}
+	n, _ := f.File.Write(p[:1])
+	return n, io.ErrShortWrite
+}
+
+func (f failingExport) Close() error {
+	err := f.File.Close()
+	if f.failClose {
+		return errors.New("close failed")
+	}
+	return err
+}
+
+func TestFailedExportCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.md")
+	for _, closeFailure := range []bool{false, true} {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeNewExport(path, failingExport{f, closeFailure}, []byte("report")); err == nil {
+			t.Fatal("export failure not reported")
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed file remains: %v", err)
+		}
 	}
 }
 

@@ -237,10 +237,27 @@ test("N-006 a failed gateway read is explained by the companion's keyless probe 
   assert.ok(probe, "a reachable gateway with a refused key is named by the probe");
   assert.match(probe.value, /已响应/);
   assert.match(probe.value, /HTTP 401/);
+  for (const status of [200, 401]) {
+    const other = await api.viewData("status", {}, { native: { health: { reachable: true, status, magpie: false } } });
+    const hint = other.fields.find(f => f.label === "本机探测").value;
+    assert.match(hint, /未验证网关类型/);
+    assert.doesNotMatch(hint, /Magpie/);
+  }
   const tcp = await api.viewData("status", {}, { native: { health: { reachable: true, reason: "https-tcp-only" } } });
   assert.equal(tcp.fields.find(f => f.label === "本机探测").value, "仅 TCP 端口可连接，未验证网关类型");
   assert.equal(view.fields.find((f) => f.label === "本机局域网地址").value, "my-pc · 192.168.1.20");
   assert.equal(JSON.stringify(view).includes("test-key"), false);
+});
+
+test("Markdown export is not capped at the 600 accounts shown in the panel", async () => {
+  const { api, host } = makeHarness();
+  const data = Array.from({ length: 601 }, (_, i) => ({ ...QUOTAS.data[0], user: `account-${i}` }));
+  host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ data }) });
+  const report = await api.exportPayload("quotas");
+  assert.equal(report.code, undefined);
+  assert.equal(report.text.match(/^- 账号 /gm).length, 601);
+  assert.match(report.text, /account-600/);
+  assert.equal((await api.panelMessage({ module: "quotas" })).groups[0].items.length, 600);
 });
 
 test("N-007 exports cover every module as Markdown or JSON, bounded in size, with safe file names", async () => {
@@ -310,14 +327,14 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
   const storage = new Map();
   const posted = [];
   const calls = [];
-  let failingStart = false;
+  let failingStart = false, configured = false;
   const native = { running: false, starts: 0, sent: [] };
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
       calls.push([name, ...args]);
       if (name === "settings.get") return args[0] === "origin" ? "http://192.0.2.10:3430" : "";
-      if (name === "settings.secret") return "test-key";
+      if (name === "settings.secret") return configured ? "test-key" : "";
       if (name === "storage.get") return storage.has(args[0]) ? storage.get(args[0]) : null;
       if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
@@ -352,6 +369,12 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     const page = (message) => emit("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" }).then((list) => list.find((item) => item !== null && item !== undefined));
     // Before any panel opens the companion was never started: demand start only.
     assert.equal(native.starts, 0, "the script does not start the companion at load");
+    const status = () => emit("view.data", { view: "status", locale: "en" }).then(list => list.find(Boolean));
+    assert.equal((await status()).badges[0].text, "Not configured");
+    assert.equal(calls.some(([name]) => name === "network.fetch"), false);
+    assert.equal(native.sent.some(m => m.type === "gatewayProbe"), false);
+    assert.equal(native.starts, 0);
+    configured = true;
     // The panel's ready opens the panel; the script asks the companion for its status.
     await page({ type: "ready" });
     assert.equal(native.starts, 1, "started once on demand");
@@ -364,6 +387,10 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     assert.deepEqual(target, { frame });
     assert.equal(diagnostics.native.available, true);
     assert.equal(diagnostics.native.lan.ipv4, "192.168.1.20");
+    const probes = () => native.sent.filter(m => m.type === "gatewayProbe").length;
+    const before = probes();
+    assert.equal((await status()).badges[0].text, "Connected");
+    assert.equal(probes(), before + 1);
     // A reply for an unknown id is ignored; an unknown message type is ignored.
     await emit("native.message", { message: { type: "reply", id: "n999999", ok: true, data: { hostname: "evil" } } });
     await emit("native.message", { message: { type: "hello", program: "magpie-companion" } });
@@ -434,6 +461,40 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     delete globalThis.kettu;
     delete require.cache[file];
     require(file);
+  }
+});
+
+test("A sent export without confirmation reports once on timeout or exit and ignores late success", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const listeners = new Map(), writes = [], replies = [];
+  const frame = "c".repeat(32);
+  const file = require.resolve("../sh.kettu/main.js");
+  globalThis.kettu = {
+    on(name, fn) { listeners.set(name, fn); },
+    async call(name, arg) {
+      if (name === "settings.get") return arg === "origin" ? "http://192.0.2.10:3430" : "";
+      if (name === "settings.secret") return "test-key";
+      if (name === "network.fetch") return { status: 200, headers: {}, body: JSON.stringify(QUOTAS) };
+      if (name === "native.send") writes.push(arg);
+      if (name === "ui.postMessage") replies.push(arg);
+      return null;
+    }
+  };
+  delete require.cache[file];
+  t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
+  require(file);
+  for (const token of ["timeout", "exit"]) {
+    const pending = listeners.get("ui.message")({ view: "dashboard", frame, message: { type: "native", op: "export", module: "quotas", token } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.length, replies.length + 1);
+    const write = writes.at(-1);
+    assert.equal(write.type, "writeFile");
+    if (token === "exit") await listeners.get("native.exited")({ outcome: "down" });
+    else t.mock.timers.tick(9000);
+    assert.deepEqual(await pending, { sent: true });
+    await listeners.get("native.message")({ message: { type: "reply", id: write.id, ok: true, data: { path: write.name, bytes: 42 } } });
+    t.mock.timers.tick(10000);
+    assert.deepEqual(replies.filter(r => r.token === token).map(r => [r.ok, r.error]), [[false, "EXPORT_UNCONFIRMED"]]);
   }
 });
 
