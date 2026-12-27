@@ -191,7 +191,7 @@ test("Shared bindings order catalog writes and apply current quota preferences a
   const handlers = new Map(), installed = new Map(), edits = [], posted = [], slots = [];
   const storage = new Map([["commands", { at: new Date().toISOString() }]]);
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  let skills = [], hub = { tools: [] }, listGate, addGate, quotaGate;
+  let skills = [], hub = { tools: [] }, listGate, addGate, quotaGate, failInstructions = false;
   let quotaUsed = 12, failPanelRead = false, panelWrites = 0;
   globalThis.kettu = {
     on(name, fn) { handlers.set(name, fn); },
@@ -208,6 +208,7 @@ test("Shared bindings order catalog writes and apply current quota preferences a
       if (name === "extensions.remove") { edits.push("-" + arg.name); installed.delete(arg.name); return; }
       if (name === "network.fetch") {
         const path = new URL(arg).pathname;
+        if (failInstructions && path.endsWith("/instructions")) return { status: 503, headers: {}, body: "{}" };
         const used = quotaUsed;
         if (path.endsWith("/quotas")) await quotaGate;
         const body = path.endsWith("/skills") ? { skills: await skills }
@@ -238,6 +239,13 @@ test("Shared bindings order catalog writes and apply current quota preferences a
     assert.equal(installed.size, 2);
   }
   hub = { tools: [] };
+  failInstructions = true;
+  edits.length = 0;
+  await refresh();
+  assert.match(storage.get("commands").error, /GATEWAY_SERVER_ERROR/);
+  assert.deepEqual(edits, [], "an incomplete catalog cannot remove existing commands");
+  assert.equal(installed.size, 2);
+  failInstructions = false;
   await refresh();
   assert.equal(installed.size, 0);
   assert.equal(storage.get("commands").error, "");

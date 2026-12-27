@@ -1474,10 +1474,10 @@ function createPluginApi(options = {}) {
   }
   /** The tools the gateway's MCP hub offers, grouped by the server that provides them.
    * Only the read-only JSON-RPC `tools/list` is sent; no tool is ever called.
-   * @param {number} [timeoutMs] @param {number} [deadline] @returns {Promise<Result>} */
-  async function mcpTools(timeoutMs, deadline) {
+   * @param {number} [timeoutMs] @param {number} [deadline] @param {boolean} [fresh] @returns {Promise<Result>} */
+  async function mcpTools(timeoutMs, deadline, fresh = false) {
     const off = disabled(); if (off) return off;
-    return cached("mcp-tools", CACHE_MS, async () => {
+    return cached("mcp-tools", fresh ? 0 : CACHE_MS, async () => {
       const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000, deadline });
       if (result.code) return result;
       const list = object(result.result) && Array.isArray(result.result.tools) ? result.result.tools : null;
@@ -2637,57 +2637,48 @@ function createPluginApi(options = {}) {
     }
     /** @param {Promise<Result>} read @returns {Promise<Result>} */
     const bounded = (read) => Promise.resolve(read).catch(() => fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later"));
-    /** @param {string} key @param {Result} result @returns {Record<string, Result>} */
-    const sectionsOf = (key, result) => {
-      if (result.code) {
-        const failure = { ok: false, code: str(result.code) };
-        return key === "resources" ? { resources: failure, mcp: failure } : { [key]: failure };
-      }
-      if (key === "models") return { models: { ok: true, count: Array.isArray(result.models) ? result.models.length : models.size } };
-      if (key === "quotas") return { quotas: { ok: true, cached: !!result.cached, providers: new Set(result.entries.map((/** @type {Input} */ entry) => str(entry.provider) || str(entry.name))).size, accounts: result.entries.length } };
-      if (key === "memory") return { memory: { ok: true, partial: !!result.partial, count: Array.isArray(result.entries) ? result.entries.length : 0 } };
-      const list = Array.isArray(result.resources) ? result.resources : [];
-      const skills = list.filter((/** @type {Input} */ item) => item.type === "skill");
-      return {
-        resources: { ok: true, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size },
-        mcp: result.hubError ? { ok: false, code: str(result.hubError) }
-          : { ok: true, count: list.filter((/** @type {Input} */ item) => item.type === "mcp").length }
-      };
+    /** @param {string} key @param {Result} result @returns {Result} */
+    const sectionOf = (key, result) => {
+      if (result.code) return { ok: false, code: str(result.code) };
+      if (key === "models") return { ok: true, count: Array.isArray(result.models) ? result.models.length : models.size };
+      if (key === "quotas") return { ok: true, cached: !!result.cached, providers: new Set(result.entries.map((/** @type {Input} */ entry) => str(entry.provider) || str(entry.name))).size, accounts: result.entries.length };
+      if (key === "memory") return { ok: true, partial: !!result.partial, count: Array.isArray(result.entries) ? result.entries.length : 0 };
+      if (key === "mcp") return { ok: true, count: Object.keys(result.tools).length };
+      const skills = result.resources;
+      return { ok: true, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size };
     };
     if (options.includeNative && Date.now() < deadline) options.nativeRead = nativeStatus({ deadline }).catch(() => null);
     /** @type {Result} */ let sections;
     if (statusLast?.complete && Date.now() - statusLast.at < STATUS_SNAPSHOT_MS) sections = statusLast.sections;
     else {
       const budget = { timeoutMs: STATUS_READ_TIMEOUT_MS, deadline };
-      const keys = ["models", "quotas", "resources", "memory"];
       const timeout = { ok: false, code: "STATUS_TIMEOUT" };
       /** @type {Result} */ const readSections = { models: timeout, quotas: timeout, resources: timeout, mcp: timeout, memory: timeout };
       // Record each success before waiting for the other sections, within the same overall deadline.
-      await beforeDeadline(deadline, () => Promise.all([
-        listModels(budget), readQuotas(budget), listResources(budget), recentMemory({ limit: 100, ...budget })
-      ].map(async (read, i) => {
+      await beforeDeadline(deadline, () => Promise.all(Object.entries({
+        models: listModels(budget), quotas: readQuotas(budget), resources: adapter("library", "listSkills", budget),
+        mcp: mcpTools(budget.timeoutMs, deadline, true), memory: recentMemory({ limit: 100, ...budget })
+      }).map(async ([key, read]) => {
         const result = await bounded(read);
-        if (Date.now() >= deadline) return;
-        for (const [key, section] of Object.entries(sectionsOf(keys[i], result))) {
-          readSections[key] = section;
-          if (section.ok && revision > statusInvalidated && revision > (statusGood.get(key)?.revision ?? 0)) {
-            statusGood.set(key, { revision, section });
-          }
-        }
+        if (Date.now() >= deadline || revision <= statusInvalidated) return;
+        const section = readSections[key] = sectionOf(key, result);
+        if (section.ok && revision > (statusGood.get(key)?.revision ?? 0)) statusGood.set(key, { revision, section });
       })));
-      if (statusLast && statusLast.revision > revision) sections = statusLast.sections;
-      else {
-        sections = readSections;
-        const complete = Object.values(sections).every(section => section.ok);
-        for (const [key, section] of Object.entries(sections)) {
-          const good = statusGood.get(key);
-          if (section.code === "STATUS_TIMEOUT" && good) sections[key] = { ...good.section, cached: true };
-        }
-        if (revision === statusRevision) statusLast = { at: Date.now(), revision, sections, complete };
+      const newer = statusLast && statusLast.revision > revision ? statusLast.sections : null;
+      const invalidated = revision <= statusInvalidated;
+      const complete = Object.values(readSections).every(section => section.ok);
+      sections = { ...readSections };
+      for (const key of Object.keys(sections)) {
+        const own = invalidated ? timeout : readSections[key];
+        const good = statusGood.get(key);
+        const section = !invalidated && good && good.revision > revision ? good.section
+          : own.ok ? own : newer?.[key] ?? own;
+        sections[key] = section.code === "STATUS_TIMEOUT" && good ? { ...good.section, cached: true } : section;
       }
+      if (revision === statusRevision) statusLast = { at: Date.now(), revision, sections, complete };
     }
     const connected = Object.values(sections).some(item => item.ok && !item.cached);
-    const code = str(sections.models.code || sections.quotas.code || sections.resources.code || sections.memory.code || "GATEWAY_UNAVAILABLE");
+    const code = str(sections.models.code || sections.quotas.code || sections.resources.code || sections.mcp.code || sections.memory.code || "GATEWAY_UNAVAILABLE");
     /** @param {string} kind @param {Result} section @returns {string} */
     const failedText = (kind, section) => section.code === "STATUS_TIMEOUT" ? t("读取超时", "Timed out")
       : t(`读取失败：${section.code}（${hintFor(section.code, kind)}）`, `Unavailable: ${section.code} (${hintFor(section.code, kind)})`);
@@ -3444,25 +3435,34 @@ function stripSkillPreamble(text) {
  * @param {ReturnType<typeof createPluginApi>} api
  * @returns {{ library: Input, memory: Input }} */
 function createGatewayAdapters(api) {
+  /** @param {Input} [input] @returns {Promise<Result>} */
+  async function listSkills(input = {}) {
+    const result = await api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs: input.timeoutMs, deadline: input.deadline });
+    if (result.code) return result;
+    if (!Array.isArray(result.skills) || result.skills.some((/** @type {unknown} */ s) => !object(s) || !str(s.name).trim())) return fail("RESPONSE_INVALID", "Expected a list of named skills");
+    return { resources: result.skills.map((/** @type {Input} */ skill) => ({
+      type: "skill", name: skill.name, description: typeof skill.description === "string" ? skill.description : "",
+      version: skill.check && skill.check.commit ? String(skill.check.commit).slice(0, 12) : "", repo: typeof skill.repo === "string" ? skill.repo : ""
+    })) };
+  }
   return {
     library: {
       confirmed: true,
       documentation: "Magpie gateway key APIs: GET /v1/magpie/admin/library/skills, GET /v1/magpie/admin/library/instructions, POST /mcp/magpie/hub (tools/list, get_skill)",
+      listSkills,
       /** @param {Input} [input] @returns {Promise<Result>} */
       list: async (input = {}) => {
         const timeoutMs = Math.min(Math.max(Number(input && input.timeoutMs) || 10000, 1000), 30000);
         const { deadline } = input;
         const [skills, instructions, tools] = await Promise.all([
-          api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs, deadline }),
+          listSkills({ timeoutMs, deadline }),
           api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs, deadline }),
           api.mcpTools(timeoutMs, deadline)
         ]);
         if (skills.code) return skills;
-        if (!Array.isArray(skills.skills) || skills.skills.some((/** @type {unknown} */ s) => !object(s) || !str(s.name).trim())) return fail("RESPONSE_INVALID", "Expected a list of named skills");
         if (instructions.code) return instructions;
-        /** @type {Result[]} */ const resources = [];
+        /** @type {Result[]} */ const resources = skills.resources;
         const add = (/** @type {string} */ type, /** @type {unknown} */ name, /** @type {Input} */ extra = {}) => { if (typeof name === "string" && name.trim()) resources.push({ type, name, ...extra }); };
-        for (const skill of skills.skills) add("skill", skill.name, { description: typeof skill.description === "string" ? skill.description : "", version: skill.check && skill.check.commit ? String(skill.check.commit).slice(0, 12) : "", repo: typeof skill.repo === "string" ? skill.repo : "" });
         const sets = object(instructions.instructions) && Array.isArray(instructions.instructions.sets) ? instructions.instructions.sets : [];
         for (const set of sets) add("instruction", set.name || set.id, { description: "instruction set" });
         if (!tools.code && object(tools.tools)) {
@@ -3865,13 +3865,17 @@ if (typeof kettu !== "undefined") {
   function updatePanel(changes, module, query) {
     if (Object.keys(changes).length) preferenceRevision++;
     const write = panelWrites.then(async () => {
-      const stored = await panelStored();
-      const next = panelState({ ...stored, ...changes, ...(module ? { module, query: { ...stored.query, [module]: query || "" } } : {}) });
-      try { await kettu.call("storage.set", PANEL_KEY, next); }
-      catch {
-        return { state: stored, rollback: Object.fromEntries(Object.entries(stored).filter(([key]) => Object.prototype.hasOwnProperty.call(changes, key))) };
+      let stored = null;
+      try {
+        stored = await panelStored();
+        const next = panelState({ ...stored, ...changes, ...(module ? { module, query: { ...stored.query, [module]: query || "" } } : {}) });
+        await kettu.call("storage.set", PANEL_KEY, next);
+        return { state: next, rollback: null };
+      } catch {
+        /** @type {Result|null} */ const previous = stored && resolvePanelState(stored, null);
+        const rollback = Object.fromEntries(Object.keys(panelState(changes)).map(key => [key, previous ? previous[key] : null]));
+        return { state: stored, rollback };
       }
-      return { state: next, rollback: null };
     });
     panelWrites = write.then(() => {}, () => {});
     return write;
@@ -4099,7 +4103,7 @@ if (typeof kettu !== "undefined") {
         await panelWrites;
         const said = await runtimeApi.panelMessage(await panelStored(), { route: { module: "models" } }, locale, { fresh: true, inject: state, listed });
         const current = await currentStatus(locale, version, said);
-        await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq, prefSeq }, { frame: request.frame });
+        await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq, prefSeq, prefRevision: current.revision }, { frame: request.frame });
         return { sent: true };
       }
       if (message.type === "native") return await nativePanelOp(message, locale, request.frame);
@@ -4112,14 +4116,15 @@ if (typeof kettu !== "undefined") {
       const version = preferenceRevision;
       const { state: next, rollback } = await writing;
       if (rollback) {
-        try { await kettu.call("ui.postMessage", { type: "prefError", code: "PREF_WRITE_FAILED", state: rollback, seq: message.seq, prefSeq }, { frame: request.frame }); } catch {}
+        try { await kettu.call("ui.postMessage", { type: "prefError", code: "PREF_WRITE_FAILED", state: rollback, seq: message.seq, prefSeq, prefRevision: version }, { frame: request.frame }); } catch {}
         if (changing) return { failed: true };
       }
+      if (!next) return { failed: true };
       if (changing) {
         const seen = await runtimeApi.quotasStatus({ state: next, locale });
         const usage = message.module === "usage";
         const current = await currentStatus(locale, version, { ...seen, state: resolvePanelState(next, null) }, usage);
-        try { await kettu.call("ui.postMessage", { type: "status", status: current.status, state: current.state, ...(usage ? { rate: current.rate } : {}), prefSeq }, { frame: request.frame }); } catch {}
+        try { await kettu.call("ui.postMessage", { type: "status", status: current.status, state: current.state, ...(usage ? { rate: current.rate } : {}), prefSeq, prefRevision: current.revision }, { frame: request.frame }); } catch {}
         if (version === current.revision) await pushStatusSlots(current.status, version, current.reading);
         return { saved: true };
       }
@@ -4133,7 +4138,7 @@ if (typeof kettu !== "undefined") {
       const said = await runtimeApi.panelMessage(next, { route, query }, locale, { library, fresh: message.type === "refresh", inject, deferRate: true });
       const usage = said.ok && said.module === "usage";
       const current = await currentStatus(locale, version, said, usage);
-      await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, ...(usage ? { rate: current.rate } : {}), seq: message.seq, prefSeq }, { frame: request.frame });
+      await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, ...(usage ? { rate: current.rate } : {}), seq: message.seq, prefSeq, prefRevision: current.revision }, { frame: request.frame });
       if (message.type === "ready" || message.type === "refresh") {
         runtimeApi.nativeStatus().then((/** @type {Result} */ native) => {
           if (native.available) return kettu.call("ui.postMessage", { type: "nativeStatus", seq: message.seq, native }, { frame: request.frame });

@@ -29,9 +29,11 @@
   let query = "";
   // A page inside Kettu has asked for its data and is waiting; one opened elsewhere never gets any.
   let busy = host !== null;
-  // Switch writes do not invalidate in-flight route data. Order their snapshots separately.
-  let prefSeq = 0, appliedPrefs = 0, prefError = 0;
-  const pendingPrefs = new Map();
+  // Host revisions order snapshots; frame sequences acknowledge individual local edits.
+  let prefSeq = 0, appliedPrefs = -1, prefError = 0;
+  /** @type {Map<string, { seq: number, pending: boolean }>} */ const prefEdits = new Map();
+  const confirmedPrefs = { ...state };
+  let confirmedStatus = null, confirmedRate = 0;
   // Costs use the last acknowledged currency/rate pair while a switch is pending.
   let usageCurrency = "usd", usageRate = 0;
   /** A panel (or status) reply arrived while hidden and still waits for the visible flush. */
@@ -1104,7 +1106,7 @@
     if (!host) return;
     if (message.type !== "native") {
       message.prefSeq = ++prefSeq;
-      if (message.state) for (const key of Object.keys(message.state)) pendingPrefs.set(key, prefSeq);
+      if (message.state) for (const key of Object.keys(message.state)) prefEdits.set(key, { seq: prefSeq, pending: true });
     }
     try { host.postMessage(message); } catch {}
   }
@@ -1177,29 +1179,36 @@
   /** @param {Record<string, any>} msg */
   function applyPreferences(msg) {
     const seq = msg.prefSeq || 0;
-    if (seq < appliedPrefs) return false;
-    const value = { ...msg.state };
-    for (const [key, edit] of pendingPrefs) {
-      if (edit > seq) delete value[key];
-      else if (key in value) pendingPrefs.delete(key);
+    const revision = msg.prefRevision ?? 0;
+    if (revision >= appliedPrefs) {
+      const currency = msg.state?.currency;
+      if (currency && currency !== confirmedPrefs.currency) confirmedRate = 0;
+      if (currency && Number.isFinite(msg.rate) && msg.rate > 0) confirmedRate = msg.rate;
+      Object.assign(confirmedPrefs, msg.state);
+      if (msg.state) appliedPrefs = revision;
+      confirmedStatus = msg.status && typeof msg.status === "object" ? msg.status : null;
     }
-    if (msg.state) appliedPrefs = seq;
-    if (!pendingPrefs.has("pinned") && !pendingPrefs.has("mode")) status = msg.status && typeof msg.status === "object" ? msg.status : null;
+    const value = { ...confirmedPrefs };
+    for (const [key, edit] of prefEdits) {
+      if (!edit.pending) continue;
+      if (edit.seq <= seq && msg.state && key in msg.state) edit.pending = false;
+      else delete value[key];
+    }
+    if (!prefEdits.get("pinned")?.pending && !prefEdits.get("mode")?.pending) status = confirmedStatus;
     const { mode, onlyWarn, opened } = state;
     const oldCurrency = usageCurrency, oldRate = usageRate, hadError = prefError;
-    if (prefError && seq > prefError) prefError = 0;
-    if (value.currency === "usd" || (value.currency === "cny" && typeof msg.rate === "number" && msg.rate > 0)) {
-      usageCurrency = value.currency;
-      usageRate = msg.rate || 0;
-    }
-    applySwitches(value);
+    if (prefError && msg.state && seq > prefError) prefError = 0;
+    applySwitches(value, confirmedRate);
     return hadError !== prefError || (state.module === "usage" ? oldCurrency !== usageCurrency || oldRate !== usageRate : state.module === "quotas" &&
       (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
   }
-  /** @param {Record<string, any>} value */
-  function applySwitches(value) {
+  /** @param {Record<string, any>} value @param {number} rate */
+  function applySwitches(value, rate) {
     if (value.mode === "used" || value.mode === "remaining") state.mode = value.mode;
-    if (value.currency === "usd" || value.currency === "cny") state.currency = value.currency;
+    if (value.currency === "usd" || (value.currency === "cny" && rate > 0)) {
+      usageCurrency = state.currency = value.currency;
+      usageRate = rate;
+    } else if (value.currency === "cny") state.currency = state.module === "usage" ? usageCurrency : "cny";
     if (typeof value.auto === "boolean") state.auto = value.auto;
     if (typeof value.onlyWarn === "boolean") state.onlyWarn = value.onlyWarn;
     if (typeof value.pinned === "string") state.pinned = value.pinned;
@@ -1298,13 +1307,19 @@
     if (msg.type === "prefError") {
       if (!Number.isSafeInteger(msg.prefSeq)) return;
       const failed = Object.entries(msg.state || {});
-      const rollback = failed.filter(([key]) => pendingPrefs.get(key) === msg.prefSeq);
-      if (!rollback.length && (failed.length || msg.seq !== routeSeq)) return;
-      for (const [key] of rollback) pendingPrefs.delete(key);
-      applySwitches(Object.fromEntries(rollback));
+      const current = failed.filter(([key]) => prefEdits.get(key)?.seq === msg.prefSeq);
+      if (!current.length && (failed.length || msg.seq !== routeSeq)) return;
+      const rollback = Object.fromEntries(current.flatMap(([key, value]) => {
+        const edit = prefEdits.get(key);
+        if (!edit?.pending) return [];
+        edit.pending = false;
+        return [[key, value == null || msg.prefRevision < appliedPrefs ? confirmedPrefs[key] : value]];
+      }));
+      applySwitches(rollback, rollback.currency === confirmedPrefs.currency ? confirmedRate : 0);
+      if (msg.seq === routeSeq) { busy = false; refreshBusy = false; }
       prefError = Math.max(prefError, msg.prefSeq);
       if (doc.visibilityState === "hidden") deferred = true;
-      else { renderMain(); syncChrome(); }
+      else { syncRefreshBusy(); renderMain(); syncChrome(); }
       return;
     }
     if (msg.type === "status") {

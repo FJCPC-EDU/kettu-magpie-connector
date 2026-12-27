@@ -1518,6 +1518,78 @@ test("Refreshing status invalidates a pending snapshot even when the old read fi
   assert.equal(reads, 2);
 });
 
+test("A newer Models failure does not hide an overlapping in-budget success unless refreshed", async () => {
+  for (const invalidate of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    const original = host.network.request;
+    let modelReads = 0;
+    host.network.request = async req => {
+      if (req.path !== "/v1/models") return original(req);
+      if (++modelReads !== 1) return { status: 503, headers: {}, body: "{}" };
+      started.resolve();
+      await gate.promise;
+      return { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) };
+    };
+    const read = async () => (await api.viewData("status", {}, { locale: "en" })).fields.find(field => field.label === "Models").value;
+    const older = read();
+    await started.promise;
+    if (invalidate) await api.viewAction("status", "refresh");
+    const failure = await read();
+    assert.match(failure, /Unavailable: GATEWAY_SERVER_ERROR/);
+    gate.resolve();
+    assert.equal(await older, invalidate ? failure : "2");
+    assert.equal(await read(), failure, "the merged display must not cache a failed snapshot as complete");
+    assert.equal(modelReads, 3);
+  }
+});
+
+test("Status ignores failing or stalled Instructions without weakening the command catalog", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const unavailable = { status: 503, headers: {}, body: "{}" };
+  for (const stalled of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const original = host.network.request, gate = Promise.withResolvers();
+    let instructions = 0;
+    host.network.request = req => {
+      if (!req.path.endsWith("/instructions")) return original(req);
+      instructions++;
+      return stalled ? gate.promise : Promise.resolve(unavailable);
+    };
+    let settled = false;
+    const catalog = api.commandCatalog().then(result => { settled = true; return result; });
+    await new Promise(resolve => setImmediate(resolve));
+    const deadline = Date.now() + 25;
+    const status = api.viewData("status", {}, { locale: "en", deadline });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25);
+    const view = await status;
+    assert.equal(view.fields.find(field => field.label === "Skill").value, "1 source · 1 skill");
+    assert.equal(view.fields.find(field => field.label === "MCP servers").value, "2");
+    assert.equal(instructions, 1, "only the complete command catalog reads Instructions");
+    if (stalled) assert.equal(settled, false, "Status returns independently of the waiting catalog");
+    gate.resolve(unavailable);
+    assert.equal((await catalog).code, "GATEWAY_SERVER_ERROR");
+  }
+});
+
+test("Status preserves either catalog count when the other endpoint stalls", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const stall of ["/v1/magpie/admin/library/skills", "/mcp/magpie/hub"]) {
+    const { api, host } = makeViewHarness();
+    const original = host.network.request;
+    host.network.request = req => req.path === stall ? new Promise(() => {}) : original(req);
+    const deadline = Date.now() + 25;
+    const pending = api.viewData("status", {}, { locale: "en", deadline });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25);
+    const view = await pending;
+    const skillsStalled = stall.endsWith("/skills");
+    assert.equal(view.fields.find(field => field.label === "Skill").value, skillsStalled ? "Timed out" : "1 source · 1 skill");
+    assert.equal(view.fields.find(field => field.label === "MCP servers").value, skillsStalled ? "2" : "Timed out");
+  }
+});
+
 test("One stalled status section preserves completed reads and only falls back for the missing section", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
   for (const withPrior of [false, true]) {
@@ -1698,7 +1770,7 @@ test("A warm quota cache cannot establish a live connection or hide the repair h
     if (warm) assert.equal(quota, "4 providers · 5 accounts (cached)");
     else assert.match(quota, /Unavailable: GATEWAY_UNAVAILABLE/);
     assert.equal(calls.filter(path => path.includes("/quotas")).length, warm ? 0 : 1);
-    assert.equal(calls.length, warm ? 5 : 6);
+    assert.equal(calls.length, warm ? 4 : 5, "Status does not request Instructions");
     host.network.request = original;
     const live = await api.viewData("status");
     assert.equal(live.badges[0].text, "已连接");
