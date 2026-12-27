@@ -163,26 +163,31 @@ const fixture = {
   }
 };
 
-// Kettu's own theme tokens plus the font tokens panel.html reads; the panel's layered palette is
-// defined in panel.html itself and switches on data-theme.
+// Kettu's own theme tokens, as Kettu sets them on a custom page's root element and switches live
+// with light / dark. The page paints no background or palette of its own: it stays transparent over
+// --bg-app and reads the rest of these tokens. Values come from Kettu 0.1.109's default themes.
 const THEMES = {
   light: {
-    "--bg-app": "#f2f4f7", "--bg-surface": "#ffffff", "--bg-subtle": "#f7f8fa", "--bg-hover": "#edf0f4",
-    "--border-default": "#e3e7ed", "--border-subtle": "#edf0f4",
-    "--text-primary": "#14171c", "--text-secondary": "#4a5261", "--text-tertiary": "#7a8494",
-    "--primary-from": "#ff8a3d", "--primary-to": "#e2440a", "--focus": "#3b82f6",
-    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px",
+    "--bg-app": "#ffffff", "--bg-surface": "#ffffff", "--bg-subtle": "#f4f4f5", "--bg-hover": "rgb(0 0 0 / 4%)", "--bg-raised": "#ffffff",
+    "--border-default": "rgb(0 0 0 / 10%)", "--border-subtle": "rgb(0 0 0 / 6%)", "--border-strong": "rgb(0 0 0 / 16%)",
+    "--text-primary": "#383838", "--text-secondary": "#5c5c5c", "--text-tertiary": "#686868",
+    "--focus": "#0060e2", "--primary-from": "rgb(0 96 226 / 9%)", "--primary-hover-from": "rgb(0 96 226 / 14%)", "--primary-foreground": "#0a59cc",
+    "--success": "#2e7550", "--success-tint": "#eaf1ed", "--warning": "#936600", "--warning-tint": "#f9f6f0",
+    "--danger": "#ac3b2d", "--danger-tint": "#faf3f2", "--attention": "#c2410c", "--attention-dot": "#fa5615", "--merged": "#6f4c8e", "--agent-teal": "#2f8f83",
+    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--ui-scale": "1",
     "--font-sans": "system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif",
-    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace", "--ui-scale": "1"
+    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace"
   },
   dark: {
-    "--bg-app": "#0e0f12", "--bg-surface": "#15171a", "--bg-subtle": "#1b1e22", "--bg-hover": "#22262b",
-    "--border-default": "#252a30", "--border-subtle": "#1f2328",
-    "--text-primary": "#f2f4f7", "--text-secondary": "#b4bcc8", "--text-tertiary": "#808a98",
-    "--primary-from": "#ff8a3d", "--primary-to": "#e2440a", "--focus": "#4c8dff",
-    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px",
+    "--bg-app": "#141416", "--bg-surface": "#212124", "--bg-subtle": "#2a2a2d", "--bg-hover": "rgb(255 255 255 / 6%)", "--bg-raised": "#2a2a2d",
+    "--border-default": "rgb(255 255 255 / 12%)", "--border-subtle": "rgb(255 255 255 / 8%)", "--border-strong": "rgb(255 255 255 / 18%)",
+    "--text-primary": "#d0d0d0", "--text-secondary": "#ababad", "--text-tertiary": "#98989b",
+    "--focus": "#5b9aff", "--primary-from": "rgb(91 154 255 / 16%)", "--primary-hover-from": "rgb(91 154 255 / 23%)", "--primary-foreground": "#a3c6ff",
+    "--success": "#6fbf8f", "--success-tint": "#1e2a2d", "--warning": "#d9b463", "--warning-tint": "#272b2d",
+    "--danger": "#ea8a7d", "--danger-tint": "#28282f", "--attention": "#fb8a55", "--attention-dot": "#fa6e28", "--merged": "#b798d4", "--agent-teal": "#45a99a",
+    "--radius-sm": "7px", "--radius-md": "10px", "--radius-lg": "14px", "--ui-scale": "1",
     "--font-sans": "system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei UI', sans-serif",
-    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace", "--ui-scale": "1"
+    "--font-mono": "ui-monospace, 'Cascadia Mono', Consolas, monospace"
   }
 };
 
@@ -195,6 +200,7 @@ const stub = `
   const themeMode = params.get("theme") === "dark" ? "dark" : "light";
   const locale = params.get("lang") === "en" ? "en" : "zh-CN";
   const zh = !/^en/i.test(locale);
+  // As in Kettu: the root carries data-theme and the theme tokens; the host paints --bg-app behind the page.
   document.documentElement.dataset.theme = themeMode;
   document.documentElement.lang = locale;
   document.documentElement.style.colorScheme = themeMode;
@@ -237,16 +243,8 @@ const stub = `
   function toneOf(used) { return used >= 90 ? "danger" : used >= 70 ? "warning" : "success"; }
   function tierOf(used) { return used >= 90 ? "bad" : used >= 70 ? "high" : used >= 50 ? "warn" : "ok"; }
   function pctText(value) { return String(Number(value.toFixed(2))) + "%"; }
-  function detailWith(bar) {
-    const parts = [zh ? "刷新 " + clockHM(FIXTURE.at) : "Refreshed " + clockHM(FIXTURE.at)];
-    if (bar && bar.resetsAt) {
-      const left = distance(bar.resetsAt);
-      if (left) parts.push(left);
-    }
-    return parts.join(" · ");
-  }
   function buildStatus() {
-    if (state.pinned === "none") return [null, null];
+    if (state.pinned === "none") return null;
     const groups = FIXTURE.data.quotas.groups || [];
     let group = state.pinned.startsWith("provider:")
       ? groups.find((item) => "provider:" + (item.id || item.provider) === state.pinned) || null
@@ -260,32 +258,50 @@ const stub = `
       }
       group = groups[best >= 0 ? best : 0];
     }
-    if (!group) return [null, null];
+    if (!group) return null;
     const name = String(group.name || group.id || (zh ? "额度" : "Quota"));
     const bars = (group.bars || []).filter((bar) => usedOf(bar) !== null);
     if (!bars.length) {
-      if (group.balance) return [{ text: name, value: String(group.balance), tone: "success", tier: "ok", icon: "chart", provider: String(group.id || name), detail: detailWith(null) }, null];
-      return [{ text: name, value: zh ? "额度未知" : "Unknown", tone: group.errors ? "danger" : "neutral", icon: group.errors ? "alert" : "chart", detail: detailWith(null) }, null];
+      if (group.balance) return { text: name, value: String(group.balance), tone: "success", tier: "ok", provider: String(group.id || name) };
+      return { text: name, value: zh ? "额度未知" : "Unknown", tone: group.errors ? "danger" : "neutral" };
     }
-    const prefix = zh ? (state.mode === "used" ? "已用：" : "剩余：") : (state.mode === "used" ? "Used: " : "Remaining: ");
-    const picked = bars.length === 2 ? bars : bars.map((bar, index) => ({ bar, index, used: usedOf(bar) || 0 }))
+    const word = state.mode === "used" ? (zh ? "已用" : "used") : (zh ? "剩余" : "left");
+    const picked = bars.length <= 2 ? bars : bars.map((bar, index) => ({ bar, index, used: usedOf(bar) || 0 }))
       .sort((a, b) => b.used - a.used || a.index - b.index).slice(0, 2).sort((a, b) => a.index - b.index).map((entry) => entry.bar);
-    const maxUsed = picked.reduce((max, bar) => Math.max(max, usedOf(bar) || 0), 0);
+    const lead = picked.reduce((best, bar) => (usedOf(bar) || 0) > (usedOf(best) || 0) ? bar : best);
+    const maxUsed = usedOf(lead) || 0;
     const tone = toneOf(maxUsed), tier = tierOf(maxUsed);
-    const line = (bar, withLabel) => {
+    const labelOf = (bar) => bar.total ? (zh ? "总积分" : "Credits") : String(bar.name || "");
+    const shownOf = (bar) => {
       const used = usedOf(bar);
       const remaining = Number(bar.remaining);
-      const shown = state.mode === "used" ? used : (Number.isFinite(remaining) ? Math.max(0, Math.min(100, remaining)) : 100 - used);
-      const label = bar.total ? (zh ? "总积分" : "Total credits") : String(bar.name || "");
-      return {
-        text: withLabel && label ? name + " · " + label : name,
-        value: prefix + pctText(shown),
-        tone, tier, provider: String(group.id || name), icon: "chart",
-        progress: Math.round(shown), detail: detailWith(bar)
-      };
+      return state.mode === "used" ? used : (Number.isFinite(remaining) ? Math.max(0, Math.min(100, remaining)) : 100 - used);
     };
-    if (bars.length === 1) return [line(bars[0], false), null];
-    return [line(picked[0], true), line(picked[1], true)];
+    const amountOf = (bar) => pctText(shownOf(bar));
+    let value;
+    if (picked.length === 1) {
+      const bar = picked[0];
+      const label = labelOf(bar);
+      const tail = " " + word + " " + amountOf(bar);
+      value = bar.total && label ? label + tail : word + " " + amountOf(bar);
+      if (value.length > 24) value = tail.slice(1);
+    } else {
+      const entries = picked.map((bar) => ({ label: labelOf(bar), amount: amountOf(bar) }));
+      value = entries.map((entry) => entry.label + " " + word + " " + entry.amount).join(" · ");
+      if (value.length > 24) value = entries.map((entry) => entry.label + " " + entry.amount).join(" · ");
+      if (value.length > 24) value = entries.map((entry) => entry.label.slice(0, 4) + "… " + entry.amount).join(" · ");
+    }
+    const refresh = zh ? "刷新 " + clockHM(FIXTURE.at) : "Refreshed " + clockHM(FIXTURE.at);
+    const resetParts = picked.map((bar) => {
+      const left = bar.resetsAt ? distance(bar.resetsAt) : "";
+      if (!left) return "";
+      return picked.length > 1 ? labelOf(bar) + " " + left : left;
+    }).filter(Boolean);
+    const detail = resetParts.length ? [refresh, ...resetParts].join(" · ") : "";
+    return {
+      text: name, value: value.slice(0, 24), tone, tier, provider: String(group.id || name),
+      ...(detail ? { detail } : {}), progress: Math.round(shownOf(lead))
+    };
   }
 
   const SKILL_SOURCE_NAME = FIXTURE.data["skill-source"].source;
@@ -300,11 +316,11 @@ const stub = `
     } else {
       base = FIXTURE.data[key] || FIXTURE.data[state.module] || FIXTURE.data.quotas;
     }
-    const [status, statusSecond] = buildStatus();
+    const status = buildStatus();
     return {
       type: "panel", ...base, query: query || "",
       state: { ...state, module: base.module },
-      status, statusSecond, at: new Date().toISOString()
+      status, at: new Date().toISOString()
     };
   }
 
@@ -328,8 +344,8 @@ const stub = `
       if (typeof next.onlyWarn === "boolean") state.onlyWarn = next.onlyWarn;
       if (typeof next.pinned === "string") state.pinned = next.pinned;
       if (Array.isArray(next.opened)) state.opened = next.opened.filter((item) => typeof item === "string");
-      const [status, statusSecond] = buildStatus();
-      emit({ type: "status", status, statusSecond, state: { ...state } });
+      const status = buildStatus();
+      emit({ type: "status", status, state: { ...state } });
     } else if (message.type === "refresh") {
       if (detail && detail.source) emit(messageFor("skill-source", ""));
       else emit(messageFor(state.module, message.query || ""));

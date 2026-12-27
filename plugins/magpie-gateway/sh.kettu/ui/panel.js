@@ -23,8 +23,6 @@
   /** @type {Record<string, any>|null} */ let data = null;
   /** The compact item the composer shows, computed by the plugin's script. */
   /** @type {Record<string, any>|null} */ let status = null;
-  /** The second quota window's status line, when the pinned provider has two. */
-  /** @type {Record<string, any>|null} */ let status2 = null;
   let state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { skill: "", mcp: "", memory: "" } };
   /** What the list of the current module shows: null for its list. */
   /** @type {{ source: string, name: string, id: string }|null} */ let detail = null;
@@ -46,11 +44,18 @@
   /** @type {{ module: string, search: boolean, query: string|null }|null} */ let sentRoute = null;
   let refreshBusy = false;
   let booted = false;
-  /** Theme and locale changes that arrived while hidden, applied once on resume. */
-  /** @type {string|null} */ let pendingTheme = null;
+  /** A locale change that arrived while hidden, applied once on resume. */
   let pendingLocale = false;
   let composing = false;
   let injectBusy = false;
+  /** Tier 3: the companion's answers (LAN/proxy/gateway health) sent once with the first panel reply. */
+  let nativeInfo = null;
+  /** Pending panel-initiated companion requests (port check, export, import, copy). */
+  /** @type {Record<string, (reply: Record<string, any>) => void>} */ const nativeWaiting = {};
+  let nativeBusy = false;
+  /** Results kept for the "本機" card: port check and import preview. */
+  /** @type {Record<string, any>|null} */ let portResult = null;
+  /** @type {Record<string, any>|null} */ let importResult = null;
   /** @type {HTMLElement|null} */ let tipRow = null;
   /** @type {{ el: HTMLElement, meta: HTMLElement|null, bar: Record<string, any>, card: number }[]} */ let live = [];
   /** @type {Map<string, { bar: Record<string, any>, card: number }>} */ let meterInfo = new Map();
@@ -74,11 +79,7 @@
     return el;
   }
 
-  const STATUS_ICONS = {
-    chart: ["M3 13V8", "M8 13V3", "M13 13V6"],
-    alert: ["M8 3.8v4.6", "M8 11.4v.2"]
-  };
-  /** The Magpie logo the manifest slots use for the sidebar page, both composer lines and the macOS island. */
+  /** The Magpie logo the manifest slots use for the sidebar page, the composer line and the macOS island. */
   const MAGPIE_MARK = { viewBox: "0 0 44 44", paths: [{ d: "M1.49 5.61C1.36 5.78 1.21 6.46 1.2 6.87C1.2 6.91 1.2 7.02 1.2 7.11C1.19 7.44 1.29 8.03 1.4 8.33C1.43 8.42 1.5 8.6 1.53 8.73C1.6 8.93 1.67 9.07 1.86 9.39C2.17 9.93 2.29 10.11 2.34 10.18C2.39 10.23 2.5 10.39 2.6 10.53C2.84 10.88 3.01 11.11 3.18 11.3C3.25 11.37 3.46 11.62 3.64 11.83C3.81 12.06 4.07 12.37 4.22 12.53C4.71 13.1 5.22 13.68 5.41 13.89C5.96 14.48 6.51 15.09 6.67 15.29C6.76 15.41 6.91 15.59 7 15.67C7.28 15.98 7.71 16.51 7.9 16.79C7.95 16.85 7.99 16.91 8.01 16.91C8.05 16.93 8.26 17.24 8.23 17.27C8.21 17.28 8.17 17.25 8.02 17.08C7.94 16.99 7.89 16.93 7.59 16.66C7.52 16.6 7.41 16.48 7.35 16.39C7.22 16.24 6.77 15.75 6.29 15.25C6.17 15.12 6.02 14.96 5.96 14.9C5.9 14.84 5.77 14.7 5.67 14.6C5.56 14.5 5.39 14.31 5.28 14.19C5.16 14.08 4.91 13.8 4.71 13.59C4.52 13.38 4.26 13.1 4.16 12.98C4.05 12.86 3.88 12.68 3.78 12.57C3.54 12.34 3.03 11.8 2.75 11.51C1.89 10.56 0.87 9.65 0.71 9.68C0.63 9.7 0.57 9.82 0.56 10C0.56 10.09 0.56 10.24 0.55 10.34C0.56 10.44 0.55 10.6 0.55 10.68C0.56 10.76 0.56 10.92 0.57 11.03C0.56 11.15 0.6 11.4 0.63 11.61C0.87 12.97 1.41 13.79 2.78 14.92C3.01 15.11 3.28 15.34 3.39 15.42C3.48 15.51 3.64 15.63 3.73 15.69C4.19 16.02 6.45 17.89 6.98 18.39C7.41 18.78 7.48 18.86 7.54 18.95C7.56 19 7.65 19.08 7.72 19.12C7.79 19.16 7.88 19.23 7.92 19.29C7.95 19.33 8.03 19.45 8.11 19.53C8.18 19.62 8.26 19.7 8.26 19.72C8.29 19.74 8.27 19.74 8.21 19.73C8.17 19.71 8.1 19.65 8.06 19.58C8 19.53 7.9 19.44 7.82 19.38C7.74 19.34 7.64 19.26 7.62 19.21C7.59 19.16 7.48 19.05 7.37 18.97C7.26 18.88 6.97 18.63 6.72 18.42C6.03 17.81 4.51 16.65 3.56 16C3.34 15.86 3.03 15.64 2.87 15.52C2.61 15.34 1.55 14.67 0.98 14.33C0.7 14.15 0.6 14.15 0.56 14.29C0.5 14.56 0.76 15.94 0.9 16.13C0.92 16.16 0.97 16.24 1 16.3C1.23 16.86 1.91 17.68 2.65 18.29C2.88 18.47 4.01 19.22 4.64 19.61C6.2 20.55 6.57 20.81 7.37 21.49C8.2 22.19 8.71 22.76 9.3 23.64C9.62 24.09 9.84 24.48 10.29 25.31C10.45 25.61 10.54 25.74 10.59 25.75C10.65 25.76 10.78 25.66 11.01 25.45C11.51 24.99 11.94 24.63 12.3 24.34C12.82 23.95 12.98 23.83 13.06 23.81C13.17 23.78 13.16 23.83 13.01 23.97C12.07 24.82 10.97 26 10.26 26.93C10.09 27.15 9.84 27.49 9.69 27.67C9.55 27.86 9.42 28.03 9.42 28.04C9.42 28.07 9.29 28.27 9.13 28.5C8.61 29.22 7.76 30.72 7.76 30.91C7.76 31.03 7.86 31.01 8.31 30.78C8.97 30.45 9.54 30.24 10.46 29.99C11.63 29.67 12.5 29.63 11.52 29.93C10.52 30.25 9.79 30.67 9.23 31.22C8.84 31.62 8.85 31.65 9.36 31.7C10.15 31.75 10.84 31.92 11.6 32.22C12.79 32.68 13.49 33.13 15.56 34.82C16.45 35.54 17.32 36.19 17.73 36.43C17.89 36.52 18.1 36.65 18.21 36.73C19.13 37.34 21.14 38.12 22.31 38.33C22.46 38.35 22.64 38.38 22.73 38.41C22.81 38.42 22.95 38.43 23.05 38.43C23.12 38.43 23.26 38.45 23.33 38.47C23.51 38.53 25.9 38.53 26.08 38.47C26.14 38.45 26.27 38.43 26.36 38.43C26.45 38.43 26.6 38.42 26.68 38.41C26.77 38.38 26.95 38.35 27.1 38.33C28.26 38.13 30.25 37.37 31.32 36.7C31.48 36.6 31.71 36.46 31.82 36.39C32.11 36.21 33.13 35.44 33.4 35.2C34.17 34.51 35.47 33.05 35.77 32.55C35.81 32.49 35.98 32.23 36.15 31.99C36.3 31.75 36.52 31.43 36.6 31.28C36.69 31.12 36.81 30.91 36.88 30.79C37.09 30.45 37.49 29.63 37.64 29.23C37.72 29.03 37.83 28.78 37.88 28.69C37.98 28.5 38.41 27.18 38.51 26.78C38.88 25.28 39.02 23.77 38.91 22.43C38.88 22.17 38.86 21.89 38.85 21.82C38.84 21.75 38.82 21.57 38.79 21.44C38.64 20.5 38.49 19.93 38.13 19.01C37.93 18.55 37.41 17.48 37.25 17.23C36.99 16.83 36.76 15.87 36.76 15.26C36.76 13.74 37.71 12.75 39.63 12.25C40.13 12.11 41.36 11.88 42.07 11.77C43.42 11.58 43.5 11.56 43.31 11.31C42.9 10.79 40.9 10.01 39.22 9.7C37.92 9.47 38.02 9.51 37.57 9.09C37.01 8.56 36.34 8.05 36.02 7.88C35.94 7.85 35.78 7.76 35.66 7.68C35.09 7.34 34.21 7.06 33.07 6.88C32.64 6.81 31.62 6.88 31 7.01C29.58 7.31 28.33 8.07 27.25 9.25C26.73 9.84 26.1 10.85 25.69 11.74C25.53 12.08 24.84 13.43 24.71 13.66C24.58 13.9 24.46 14.09 24.06 14.7C23.45 15.67 22.11 16.92 20.66 17.89C20.52 17.99 20.23 18.2 19.99 18.37C19.76 18.55 19.39 18.81 19.18 18.97C18.96 19.12 18.66 19.33 18.49 19.44C17.97 19.83 17.17 20.35 17.01 20.45C16.92 20.5 16.75 20.6 16.64 20.68C16.36 20.86 16.11 20.95 15.97 20.93C15.54 20.85 14.87 20.52 14.26 20.18C13.72 19.89 12.65 18.99 12.37 18.61C12.33 18.54 12.19 18.38 12.07 18.24C11.87 18 11.23 17.08 10.95 16.62C10.89 16.53 10.81 16.38 10.76 16.31C10.72 16.24 10.64 16.09 10.59 15.98C10.52 15.88 10.44 15.7 10.39 15.6C10.34 15.51 10.21 15.25 10.11 15.03C10.01 14.82 9.85 14.45 9.75 14.22C9.64 14 9.52 13.74 9.48 13.65C9.41 13.44 9.34 13.31 9.19 12.99C9.12 12.86 9.01 12.62 8.94 12.49C8.87 12.35 8.77 12.14 8.72 12.05C8.67 11.95 8.58 11.79 8.53 11.67C8.34 11.28 8.16 10.98 7.55 10.07C6.37 8.32 4.23 6.45 2.71 5.83C1.99 5.53 1.6 5.47 1.49 5.61ZM34.38 9.65C34.68 9.93 34.44 10.37 34.03 10.31C33.67 10.27 33.58 9.69 33.92 9.55C34.04 9.49 34.27 9.53 34.38 9.65ZM33.08 10.51C33.08 10.76 33.15 10.89 33.44 11.19C33.53 11.29 33.6 11.37 33.58 11.37C33.5 11.37 33.25 11.19 33.17 11.07C33.03 10.87 32.92 10.39 33 10.31C33.06 10.26 33.08 10.3 33.08 10.51ZM39.87 11.05C39.94 11.13 39.53 11.23 39.33 11.19C39.22 11.16 39.13 11.17 39.07 11.2C38.96 11.24 38.24 11.31 38.28 11.26C38.33 11.22 38.75 11.13 38.97 11.12C39.11 11.12 39.28 11.08 39.37 11.05C39.49 11 39.81 11 39.87 11.05ZM28.46 16.76C29.2 16.91 29.64 17.22 29.89 17.75C30.1 18.21 30 18.83 29.61 19.41C29.24 19.94 28.2 20.89 27.57 21.28C26.84 21.72 25.29 22.39 24.22 22.71C23.95 22.79 23.58 22.92 23.41 22.97C22.8 23.18 20.74 23.74 19.62 24.03C18.99 24.19 18.34 24.35 18.16 24.4C17.84 24.48 16.12 24.91 15.33 25.09C14.65 25.25 14.68 25.15 15.78 23.65C16.47 22.73 18.51 20.61 19.36 19.94C20.78 18.82 21.36 18.48 23.16 17.68C23.8 17.39 25.57 16.85 25.87 16.85C25.98 16.85 26.29 16.8 26.55 16.74C26.8 16.68 28.18 16.71 28.46 16.76ZM30.39 20.3C30.43 20.42 30.52 20.59 30.57 20.69C31.69 23.04 33.4 24.66 35.51 25.37C36.09 25.58 36.62 25.7 37.12 25.76C37.73 25.81 37.83 25.88 37.75 26.18C37.73 26.27 37.72 26.4 37.72 26.48C37.72 26.55 37.67 26.82 37.63 27.08C37.33 28.51 36.84 29.86 36.16 31.02C36.06 31.19 35.92 31.44 35.84 31.57C35.65 31.93 35.15 32.61 34.63 33.24C32.64 35.63 29.63 37.34 26.6 37.8C26.44 37.82 26.22 37.86 26.11 37.87C25.84 37.93 23.63 37.93 23.37 37.87C23.26 37.86 23.03 37.82 22.89 37.8C21.07 37.52 19.22 36.75 18.01 35.76C17.65 35.46 16.96 34.75 16.75 34.47C16.28 33.78 16.1 33.03 16.29 32.46C16.49 31.83 16.8 31.57 17.92 31.06C19.13 30.5 19.38 30.38 20.14 30.01C21.43 29.38 23.23 28.37 23.87 27.93C23.95 27.87 24.2 27.71 24.43 27.57C26.3 26.35 27.97 24.65 28.91 22.99C29.38 22.15 29.62 21.63 29.92 20.71C30.16 19.98 30.2 19.93 30.39 20.3Z", r: "evenodd" }] };
   /**
    * Provider brand marks drawn in the panel: simple monochrome or filled paths only, from
@@ -792,6 +793,69 @@
     return { tiles, body: [v("section", { class: "card", "aria-label": t("tab_memory"), key: "list" }, rows)] };
   }
 
+  /** Tier 3 native card: LAN address + copy buttons, proxy state, gateway probe, port check and
+   * (on the memory/usage/model/skill/mcp modules) Export / Import.  Shown only when the companion
+   * answered; without it the panel is exactly the sandbox panel it was. */
+  function nativeCardV() {
+    if (!nativeInfo || nativeInfo.available !== true) return null;
+    const lan = nativeInfo.lan || {};
+    const proxy = nativeInfo.proxy || {};
+    const health = nativeInfo.health || null;
+    const system = proxy.system || {};
+    const kids = [];
+    const rowStyle = { display: "grid", "grid-template-columns": "auto minmax(0, 1fr)", gap: "7px 14px", "align-items": "baseline", "font-size": "12.5px" };
+    const labelStyle = { color: "var(--ink3)", "white-space": "nowrap" };
+    const valueStyle = { color: "var(--ink)", "min-width": "0", "overflow-wrap": "anywhere" };
+    const actionsStyle = { display: "flex", "flex-wrap": "wrap", gap: "7px", "align-items": "center" };
+    const numStyle = { width: "88px", padding: "4px 8px", border: "1px solid var(--line)", "border-radius": "9px", background: "var(--raised)", color: "var(--ink)", "font-size": "12.5px" };
+    const row = (/** @type {string} */ label, /** @type {string} */ value, /** @type {string} */ key) => v("div", { style: rowStyle, key },
+      v("span", { style: labelStyle }, label), v("span", { style: valueStyle, class: "mono", title: value }, value));
+    if (lan.ipv4 || lan.hostname) {
+      kids.push(row(t("nativeThis"), (lan.hostname ? lan.hostname + " · " : "") + (lan.ipv4 || "—"), "lan"));
+      const buttons = [];
+      if (lan.ipv4) buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": lan.ipv4, key: "copy-ip" }, t("nativeCopyIp")));
+      if (lan.addresses && lan.addresses.length > 1) buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": lan.addresses.join(", "), key: "copy-all" }, t("nativeCopyAll")));
+      buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": (lan.hostname ? lan.hostname + " = " : "") + (lan.addresses || []).join(", "), key: "copy-host" }, t("nativeCopyHost")));
+      kids.push(v("div", { style: actionsStyle, key: "lan-actions" }, buttons));
+    }
+    if (proxy.httpProxy || proxy.httpsProxy || system.enabled) {
+      const text = proxy.httpProxy || proxy.httpsProxy || system.server || "";
+      kids.push(row(t("nativeProxy"), text ? text + (system.enabled && system.server && system.server !== text ? " · " + t("nativeSystem") + " " + system.server : "") : t("nativeNone"), "proxy"));
+    }
+    if (health) {
+      kids.push(row(t("nativeGateway"), health.reachable ? (health.magpie ? t("nativeGwUp") : t("nativeGwOther")) + " · HTTP " + (health.status || "?") + " · " + health.latencyMs + " ms" : t("nativeGwDown"), "health"));
+    }
+    // Port check: whether a local port of the Magpie gateway answers.
+    kids.push(v("div", { style: rowStyle, key: "port" },
+      v("span", { style: labelStyle }, t("nativePort")),
+      v("span", { style: { ...valueStyle, display: "flex", "flex-wrap": "wrap", gap: "7px", "align-items": "center" } }, [
+        v("input", { class: "native__num", style: numStyle, type: "number", min: "1", max: "65535", step: "1", inputmode: "numeric", placeholder: "3425", "aria-label": t("nativePort"), value: portResult && portResult.port ? String(portResult.port) : (lan.port ? String(lan.port) : ""), "data-act": "native-port-num", key: "num" }),
+        v("button", { class: "btn", type: "button", "data-act": "native-port-check", key: "check" }, t("nativePortCheck")),
+        v("button", { class: "btn", type: "button", "data-act": "native-port-free", key: "free" }, t("nativePortFree"))
+      ])));
+    if (portResult) {
+      const said = portResult.error ? t("nativePortFailed") : portResult.free === true || portResult.free === false ? (portResult.free ? t("nativePortIsFree") : t("nativePortInUse")) : (portResult.open ? t("nativePortOpen") : t("nativePortClosed"));
+      const extra = portResult.gateway ? (portResult.gateway.magpie ? " · " + t("nativeGwUp") : portResult.gateway.reachable ? " · " + t("nativeGwOther") : " · " + t("nativeGwDown")) : "";
+      kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "port-result" }, String(portResult.port) + " · " + said + extra));
+    }
+    // Export / Import (only on modules that hold data).
+    const canExport = ["quotas", "usage", "models", "skill", "mcp", "memory"].includes(state.module);
+    if (canExport && !detail) {
+      kids.push(v("div", { style: actionsStyle, key: "export-actions" },
+        v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "md" }, t("nativeExportMd")),
+        v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "json" }, t("nativeExportJson")),
+        v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-import" }, t("nativeImport"))));
+      if (nativeInfo.lastExport && nativeInfo.lastExport.module === state.module) kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "export-result" }, String(nativeInfo.exportNote || nativeInfo.lastExport.path)));
+      if (importResult) {
+        kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, key: "import-result" }, importResult.ok ? t("nativeImportDone", { name: importResult.name || "", bytes: importResult.bytes || 0 }) : t("nativeImportFailed") + (importResult.hint ? "：" + importResult.hint : "")));
+        if (importResult.ok && importResult.text) kids.push(v("pre", { class: "doc", key: "import-preview" }, String(importResult.text).slice(0, 4000)));
+      }
+    }
+    return v("section", { class: "card native-card", key: "native", "aria-label": t("nativeTitle") },
+      v("div", { class: "card__head" }, v("span", { class: "card__mark-wrap" }, iconV(ICONS.monitor, "ico card__mark")), v("span", { class: "card__name" }, t("nativeTitle"))),
+      v("div", { class: "card__body", style: { display: "grid", gap: "10px" } }, kids));
+  }
+
   function buildView() {
     if (!data) {
       return { tiles: [], body: [stateV(busy ? t("loading") : t("noHost"), busy ? "" : t("noHost"), { kind: busy ? "loading" : "empty", icon: busy ? ICONS.refresh : ICONS.monitor })], crumb: "" };
@@ -801,7 +865,10 @@
       const text = [said.text || data.hint || "", said.code].filter(Boolean).join(" · ");
       return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) })], crumb: "" };
     }
-    return data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
+    const view = data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
+    const native = nativeCardV();
+    if (native) view.body = [native, ...view.body];
+    return view;
   }
 
   function collectLive() {
@@ -855,7 +922,7 @@
   function previewLineV(item) {
     const tone = String(item.tone || "neutral");
     const tier = String(item.tier || "none");
-    const glyph = item.provider ? iconV(MAGPIE_MARK.paths, "preview__icon preview__icon--mark", MAGPIE_MARK.viewBox) : iconV(STATUS_ICONS[item.icon] || STATUS_ICONS.chart, "preview__icon");
+    const glyph = iconV(MAGPIE_MARK.paths, "preview__icon preview__icon--mark", MAGPIE_MARK.viewBox);
     const kids = [glyph, v("span", { class: "preview__text", title: String(item.text || "") }, String(item.text || ""))];
     if (item.value) kids.push(v("span", { class: "preview__value" }, String(item.value)));
     if (typeof item.progress === "number" && Number.isFinite(item.progress)) {
@@ -865,18 +932,15 @@
   }
   function renderPreview() {
     const box = $("preview");
-    const detailText = status ? [status.detail, status2 && status2 !== status ? status2.detail : ""].filter(Boolean).join(" · ") : "";
-    const key = JSON.stringify([locale, status, status2]);
+    const detailText = status && status.detail ? String(status.detail) : "";
+    const key = JSON.stringify([locale, status]);
     if (key === previewKey) return;
     previewKey = key;
     if (detailText) { if (box.getAttribute("title") !== detailText) box.setAttribute("title", detailText); }
     else if (box.hasAttribute("title")) box.removeAttribute("title");
     const kids = [];
     if (!status) kids.push(v("span", { class: "preview__empty" }, t("pinPreviewEmpty")));
-    else {
-      kids.push(previewLineV(status));
-      if (status2 && status2.progress !== undefined) kids.push(previewLineV(status2));
-    }
+    else kids.push(previewLineV(status));
     patchChildrenInto(box, kids);
   }
 
@@ -992,21 +1056,6 @@
 
   /** Compare queries the way the plugin's script normalizes them. */
   function normQuery(value) { return String(value == null ? "" : value).replace(/\s+/g, " ").trim(); }
-  function applyThemeMode(mode) {
-    if (mode && doc.documentElement.getAttribute("data-theme") !== mode) doc.documentElement.setAttribute("data-theme", mode);
-  }
-  /** Theme changes never touch the DOM while hidden; resume applies the last one once. */
-  function setThemeMode(mode) {
-    if (!mode) return;
-    if (doc.visibilityState === "hidden") { pendingTheme = String(mode); return; }
-    applyThemeMode(String(mode));
-  }
-  function applyPendingTheme() {
-    if (pendingTheme === null) return;
-    const mode = pendingTheme;
-    pendingTheme = null;
-    applyThemeMode(mode);
-  }
   function syncRefreshBusy() {
     const el = $("refresh");
     if (!el) return;
@@ -1038,6 +1087,25 @@
 
   /** @param {unknown} message */
   function send(message) { if (host) { try { host.postMessage(message); } catch {} } }
+  /** Send one companion request through the script; resolves null without the native companion. */
+  /** @param {string} op @param {Record<string, any>} [fields] @returns {Promise<Record<string, any>|null>} */
+  function nativeOp(op, fields) {
+    if (!host || !nativeInfo || nativeInfo.available !== true) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const token = "n" + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      let done = false;
+      const finish = (/** @type {Record<string, any>|null} */ reply) => {
+        if (done) return;
+        done = true;
+        delete nativeWaiting[token];
+        window.clearTimeout(timer);
+        resolve(reply);
+      };
+      const timer = window.setTimeout(() => finish(null), 8000);
+      nativeWaiting[token] = finish;
+      send({ type: "native", op, token, ...(fields || {}) });
+    });
+  }
   function save() {
     dirty = true;
     send({ type: "state", state: { mode: state.mode, currency: state.currency, auto: state.auto, onlyWarn: state.onlyWarn, opened: state.opened, pinned: state.pinned } });
@@ -1182,10 +1250,15 @@
     const msg = /** @type {Record<string, any>} */ (message);
     if (msg.type === "status") {
       status = msg.status && typeof msg.status === "object" ? msg.status : null;
-      status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
       if (!dirty && msg.state) applyState(msg.state);
       if (doc.visibilityState === "hidden") { previewDeferred = true; return; }
       renderPreview();
+      return;
+    }
+    if (msg.type === "native") {
+      const token = typeof msg.token === "string" ? msg.token : "";
+      const waiting = token && nativeWaiting[token];
+      if (waiting) waiting(msg);
       return;
     }
     if (msg.type !== "panel") return;
@@ -1199,9 +1272,9 @@
     const hadFocus = active && active !== doc.body && active.getAttribute ? active.getAttribute("data-key") : null;
     const pressed = active && active.getAttribute ? active.getAttribute("data-value") : null;
     data = msg;
+    if (msg.native && typeof msg.native === "object" && msg.native.available === true) nativeInfo = msg.native;
     injectBusy = false;
     status = msg.status && typeof msg.status === "object" ? msg.status : null;
-    status2 = msg.statusSecond && typeof msg.statusSecond === "object" ? msg.statusSecond : null;
     busy = false;
     refreshBusy = false;
     // The stored state only fills a panel the user has not changed yet; afterwards the panel leads.
@@ -1244,7 +1317,6 @@
     booted = true;
     const brand = doc.querySelector(".brand");
     if (brand) brand.appendChild(createNode(iconV(MAGPIE_MARK.paths, "brand__mark", MAGPIE_MARK.viewBox)));
-    applyPendingTheme();
     if (pendingLocale) { pendingLocale = false; chromeKey = ""; previewKey = ""; }
     deferred = false;
     previewDeferred = false;
@@ -1254,11 +1326,10 @@
     syncSearchDom();
     if (host) send({ type: "ready" });
   }
-  /** One resume pass: theme, locale, busy/search and any data that settled while hidden are applied once. */
+  /** One resume pass: locale, busy/search and any data that settled while hidden are applied once. */
   function resumeVisible() {
     if (doc.visibilityState === "hidden") return;
     if (!booted) { bootVisible(); tick(); return; }
-    applyPendingTheme();
     const localeChanged = pendingLocale;
     if (localeChanged) { pendingLocale = false; chromeKey = ""; previewKey = ""; }
     syncRefreshBusy();
@@ -1293,10 +1364,60 @@
     }
     resumeVisible();
   }
+  /** Copy text to the system clipboard through the companion (a click the user made). */
+  /** @param {string} text */
+  function copyNative(text) {
+    const clean = String(text || "").slice(0, 60000);
+    if (!clean || !nativeInfo || nativeInfo.available !== true) return;
+    nativeOp("copy", { text: clean });
+  }
+  /** Ask the companion whether a port is free or answers; shows the result in the card. */
+  /** @param {boolean} free */
+  function checkNativePort(free) {
+    if (nativeBusy) return;
+    const input = $("main").querySelector(".native__num");
+    const port = Number(input ? input.value : 0);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { portResult = { port, error: "INPUT_INVALID" }; renderMain(); return; }
+    nativeBusy = true;
+    renderMain();
+    nativeOp("portCheck", free ? { mode: "free", port } : { port, host: "127.0.0.1" }).then((reply) => {
+      nativeBusy = false;
+      portResult = reply && reply.ok && reply.result ? reply.result : { port, error: (reply && reply.error) || "FAILED" };
+      renderMain();
+    });
+  }
+  /** Export the current module to a file through the companion (the script asks where and writes it). */
+  /** @param {"md"|"json"} format */
+  function exportNative(format) {
+    if (nativeBusy) return;
+    nativeBusy = true;
+    renderMain();
+    const route = detail ? { module: state.module, name: detail.name } : { module: state.module };
+    nativeOp("export", { module: state.module, format, name: detail ? detail.name : "", fresh: false }).then((reply) => {
+      nativeBusy = false;
+      if (reply && reply.ok) { nativeInfo = { ...nativeInfo, lastExport: { at: Date.now(), path: reply.path, module: reply.module }, exportNote: t("nativeExported", { path: reply.path }) }; }
+      renderMain();
+    });
+  }
+  /** Import a Skill / memory text file the user named in settings; shows a bounded preview. */
+  function importNative() {
+    if (nativeBusy) return;
+    nativeBusy = true;
+    renderMain();
+    nativeOp("import", {}).then((reply) => {
+      nativeBusy = false;
+      importResult = reply ? { ok: reply.ok === true, name: reply.name, bytes: reply.bytes, text: reply.text || "", hint: reply.hint || "", error: reply.error || "" } : { ok: false, hint: "" };
+      renderMain();
+    });
+  }
   /** @param {HTMLElement} target */
   function handleAct(target) {
     const act = target.getAttribute("data-act");
     if (act === "retry") { refresh(); return; }
+    if (act === "native-copy") { copyNative(target.getAttribute("data-copy") || ""); return; }
+    if (act === "native-port-check" || act === "native-port-free") { checkNativePort(act === "native-port-free"); return; }
+    if (act === "native-export") { exportNative(target.getAttribute("data-format") === "json" ? "json" : "md"); return; }
+    if (act === "native-import") { importNative(); return; }
     if (act === "inject") { injectOp({ op: target.getAttribute("data-op") || "inject" }); return; }
     if (act === "inject-auto-off") { injectOp({ op: "auto", minutes: 0 }); return; }
     if (act === "inject-auto-on") {
@@ -1340,6 +1461,7 @@
   main.addEventListener("keydown", (event) => {
     const target = event.target;
     if (event.key === "Enter" && target && target.getAttribute && target.getAttribute("data-act") === "inject-auto-num") { event.preventDefault(); submitAuto(target); return; }
+    if (event.key === "Enter" && target && target.getAttribute && target.getAttribute("data-act") === "native-port-num") { event.preventDefault(); checkNativePort(false); return; }
     const row = target && target.closest ? target.closest(".meter[role=meter]") : null;
     const entry = row ? live.find((item) => item.el === row) : null;
     if (!entry) return;
@@ -1362,7 +1484,6 @@
   window.addEventListener("blur", () => { const active = doc.activeElement; if (active && active !== doc.body && active.blur) active.blur(); });
 
   if (host) {
-    if (host.onTheme) host.onTheme((/** @type {any} */ theme) => { if (theme && theme.mode) setThemeMode(theme.mode); });
     if (host.onLocale) host.onLocale((/** @type {unknown} */ next) => {
       if (!next) return;
       locale = String(next);
@@ -1374,8 +1495,6 @@
       chrome();
       syncSearchDom();
     });
-    if (host.theme && host.theme.mode) setThemeMode(host.theme.mode);
-    else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) setThemeMode("dark");
     if (host.onMessage) host.onMessage(receive);
     // Auto refresh is the panel's own clock: a message wakes the script, which is never kept running.
     window.setInterval(() => { if (state.auto && !busy && doc.visibilityState !== "hidden") refresh(); }, 60000);

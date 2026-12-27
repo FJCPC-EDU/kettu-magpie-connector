@@ -19,9 +19,9 @@
       title: "Magpie", refresh: "刷新", back: "返回", loading: "正在读取…",
       modules: "模块", tools: "工具", fromKettu: "来自 Kettu", kind: "类型", updatedLabel: "更新时间", reason: "原因",
       updated: "更新于 {time}",
-      search: "筛选", clear: "清除", noMatch: "没有匹配的内容", noMatchHint: "换个关键词，或清除筛选。",
+      search: "查找", clear: "清除", noMatch: "没有匹配的内容", noMatchHint: "换个关键词，或清除查找。",
       tab_quotas: "额度", tab_usage: "用量", tab_models: "模型", tab_skill: "Skill", tab_mcp: "MCP", tab_memory: "记忆",
-      search_quotas: "筛选供应商、账号或窗口", search_usage: "筛选模型或供应商", search_models: "筛选模型、供应商或能力", search_skill: "按名称、介绍或来源查找", search_mcp: "按工具名查找 MCP 服务", search_memory: "按正文、原因、类型或标签查找",
+      search_quotas: "查找供应商、账号或窗口", search_usage: "查找模型或供应商", search_models: "查找模型、供应商或能力", search_skill: "按名称、介绍或来源查找", search_mcp: "按工具名查找 MCP 服务", search_memory: "按正文、原因、类型或标签查找",
       show: "显示方式", remaining: "剩余", used: "已用", onlyWarn: "只看需关注", auto: "自动刷新",
       pinLabel: "固定到输入框下方", pinAuto: "自动（最需关注）", pinNone: "不显示状态条", pinPreviewEmpty: "不显示状态条", pinHint: "输入框下方显示",
       providers: "供应商", accounts: "账号", windows: "额度窗口", tight: "需关注", failed: "读取失败", overview: "概览",
@@ -60,15 +60,20 @@
       protocolLabel: "协议", autoInject: "自动注入", autoPlaceholder: "分钟", autoOn: "每 {m} 分钟自动注入", autoOff: "关闭自动注入",
       autoInvalid: "请输入 1–1440 的分钟数", notInjected: "尚未注入", injected: "已注入 {n} 个模型 · {time}", injectFailed: "注入失败：{error}",
       fetched: "已获取 {n} 个模型 · {time}", fetchFailed: "获取模型失败：{error}",
-      injectNote: "注入后到 设置 → 模型服务商 为智能体开启"
+      injectNote: "注入后到 设置 → 模型服务商 为智能体开启",
+      nativeTitle: "本机", nativeThis: "本机地址", nativeProxy: "本机代理", nativeNone: "未检测到代理", nativeSystem: "系统",
+      nativeGateway: "网关探测", nativeGwUp: "Magpie 网关可达（未带密钥）", nativeGwOther: "有服务应答，但不像 Magpie 网关", nativeGwDown: "网关不可达",
+      nativeCopyIp: "复制 IP", nativeCopyAll: "复制全部 IP", nativeCopyHost: "复制主机名与 IP", nativeCopied: "已复制",
+      nativePort: "端口探测", nativePortCheck: "探测", nativePortFree: "可用性", nativePortOpen: "端口已开放", nativePortClosed: "端口未开放", nativePortIsFree: "端口空闲", nativePortInUse: "端口已被占用", nativePortFailed: "探测失败",
+      nativeExportMd: "导出 Markdown", nativeExportJson: "导出 JSON", nativeImport: "导入文本", nativeImportDone: "已读取 {name}（{bytes} 字节）", nativeImportFailed: "导入失败", nativeExported: "已保存到 {path}"
     },
     en: {
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
       modules: "Modules", tools: "Tools", fromKettu: "From Kettu", kind: "Kind", updatedLabel: "Updated", reason: "Reason",
       updated: "Updated {time}",
-      search: "Filter", clear: "Clear", noMatch: "Nothing matches", noMatchHint: "Try another keyword, or clear the filter.",
+      search: "Search", clear: "Clear", noMatch: "Nothing matches", noMatchHint: "Try another keyword, or clear the search.",
       tab_quotas: "Quotas", tab_usage: "Usage", tab_models: "Models", tab_skill: "Skill", tab_mcp: "MCP", tab_memory: "Memory",
-      search_quotas: "Filter providers, accounts or windows", search_usage: "Filter models or providers", search_models: "Filter models, providers or capabilities", search_skill: "Find by name, description or source", search_mcp: "Find MCP servers by tool name", search_memory: "Find by text, reason, kind or tag",
+      search_quotas: "Search providers, accounts or windows", search_usage: "Search models or providers", search_models: "Search models, providers or capabilities", search_skill: "Search by name, description or source", search_mcp: "Search MCP servers by tool name", search_memory: "Search by text, reason, kind or tag",
       show: "Show", remaining: "Remaining", used: "Used", onlyWarn: "Needs attention only", auto: "Auto refresh",
       pinLabel: "Pin under the composer", pinAuto: "Auto (needs attention most)", pinNone: "Do not show a status bar", pinPreviewEmpty: "Status bar hidden", pinHint: "Shown under the composer",
       providers: "Providers", accounts: "Accounts", windows: "Quota windows", tight: "Needs attention", failed: "Failed", overview: "Overview",
@@ -107,7 +112,12 @@
       protocolLabel: "Protocol", autoInject: "Auto inject", autoPlaceholder: "minutes", autoOn: "Auto inject every {m} min", autoOff: "Turn off auto inject",
       autoInvalid: "Enter minutes from 1 to 1440", notInjected: "Not injected yet", injected: "Injected {n} models · {time}", injectFailed: "Injection failed: {error}",
       fetched: "Fetched {n} models · {time}", fetchFailed: "Fetch failed: {error}",
-      injectNote: "After injecting, turn it on for each agent in Settings › Model providers"
+      injectNote: "After injecting, turn it on for each agent in Settings › Model providers",
+      nativeTitle: "This computer", nativeThis: "Local address", nativeProxy: "Local proxy", nativeNone: "No proxy detected", nativeSystem: "system",
+      nativeGateway: "Gateway probe", nativeGwUp: "Magpie gateway reachable (no key)", nativeGwOther: "Something answers, but not a Magpie gateway", nativeGwDown: "Gateway unreachable",
+      nativeCopyIp: "Copy IP", nativeCopyAll: "Copy all IPs", nativeCopyHost: "Copy host and IP", nativeCopied: "Copied",
+      nativePort: "Port check", nativePortCheck: "Probe", nativePortFree: "Port free?", nativePortOpen: "port open", nativePortClosed: "port closed", nativePortIsFree: "port is free", nativePortInUse: "port is in use", nativePortFailed: "probe failed",
+      nativeExportMd: "Export Markdown", nativeExportJson: "Export JSON", nativeImport: "Import text", nativeImportDone: "Read {name} ({bytes} bytes)", nativeImportFailed: "Import failed", nativeExported: "Saved to {path}"
     }
   };
 

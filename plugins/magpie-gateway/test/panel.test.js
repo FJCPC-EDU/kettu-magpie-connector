@@ -108,16 +108,18 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.equal(shown.includes("Bearer"), false);
   assert.equal(shown.includes("token estimate"), false, "a bucket the plugin never counts is not a bar");
   assert.equal(shown.includes("sign-in refused"), false, "the gateway's own error text is not shown");
-  // The tooltip carries one refresh time and the reset countdown, never the percentages twice.
-  assert.match(message.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/, "the first window's tooltip shows the refresh time and its own reset countdown");
-  assert.match(message.statusSecond.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
+  // The one composer line merges both windows; its tooltip carries only the refresh time and each
+  // window's reset countdown, and the item leaves the icon to the manifest slot's Magpie mark.
+  assert.equal(message.status.text, "ChatGPT", "the line itself shows only the short provider name");
+  assert.equal(message.status.value, "5h 已用 69% · 7d 已用 15%", "both windows share one value line within 24 characters");
+  assert.equal(message.status.value.length <= 24, true);
+  assert.equal("statusSecond" in message, false, "the composer has only one quota status item");
+  assert.match(message.status.detail, /^刷新 \d{2}:\d{2} · 5h (?:距 [^·]+|已到点) · 7d (?:距 [^·]+|已到点)$/, "the merged tooltip names the refresh time and each window's reset countdown");
   assert.equal(message.status.detail.includes("69%"), false, "the percentage is not repeated in the tooltip");
-  assert.equal(message.status.detail.includes("ChatGPT"), false, "the provider name is not repeated in the tooltip");
-  assert.equal(message.status.icon, "chart", "status lines carry the Magpie slot icon rather than a provider mark");
+  assert.equal(message.status.detail.includes("ChatGPT"), false, "the tooltip carries only refresh and reset information");
+  assert.equal("icon" in message.status, false, "status items leave the icon to the slot's Magpie mark");
   assert.equal(message.status.tier, "warn");
-  assert.equal(message.status.progress, 69);
-  assert.equal(message.statusSecond.tier, "warn");
-  assert.equal(message.statusSecond.progress, 15);
+  assert.equal(message.status.progress, 69, "the single progress follows the most used window (5h, 69% used)");
 });
 
 test("P-002 every other module is sent its own rows, and a detail route its one item", async () => {
@@ -174,49 +176,49 @@ test("P-003 the status line under the composer follows the pinned provider and m
   const { api } = makeHarness();
   const auto = await api.quotasStatus({ state: {}, locale: "zh-CN" });
   assert.equal(auto.ok, true);
-  assert.equal(auto.status.text, "ChatGPT · 5h", "automatic picks the provider with the highest used share");
-  assert.equal(auto.status.value, "剩余：31%");
-  assert.equal(auto.status.progress, 31, "the bar draws the remaining share in remaining mode");
+  assert.equal("second" in auto, false, "the status answer carries a single item");
+  assert.equal(auto.status.text, "ChatGPT", "automatic picks the provider with the highest used share, showing only its short name");
+  assert.equal(auto.status.value, "5h 剩余 31% · 7d 剩余 85%", "both windows stay on one value line within 24 characters");
+  assert.equal(auto.status.value.length <= 24, true);
+  assert.equal(auto.status.progress, 31, "the bar draws the remaining share of the most used window (5h) in remaining mode");
   assert.equal(auto.status.tone, "success");
   assert.equal(auto.status.tier, "warn", "69% used is the yellow tier");
-  assert.equal(auto.status.icon, "chart", "status lines carry the Magpie slot icon rather than a provider mark");
-  assert.match(auto.status.detail, /^刷新 \d{2}:\d{2} · (?:距 |已到点)/);
-  assert.equal(auto.second.text, "ChatGPT · 7d");
-  assert.equal(auto.second.value, "剩余：85%");
-  assert.equal(auto.second.progress, 85);
-  assert.equal(auto.second.tone, "success");
-  assert.equal(auto.second.tier, "warn");
+  assert.equal("icon" in auto.status, false, "status items leave the icon to the slot's Magpie mark");
+  assert.match(auto.status.detail, /^刷新 \d{2}:\d{2} · 5h (?:距 [^·]+|已到点) · 7d (?:距 [^·]+|已到点)$/);
 
   const used = await api.quotasStatus({ state: { pinned: "provider:codex", mode: "used" }, locale: "en" });
-  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT · 5h", value: "Used: 69%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode");
-  assert.match(used.status.detail, /^Refreshed \d{2}:\d{2} · (?:in |due)/);
-  assert.deepEqual({ ...used.second, detail: "" }, { text: "ChatGPT · 7d", value: "Used: 15%", tone: "success", tier: "warn", provider: "codex", icon: "chart", detail: "", progress: 15 });
+  assert.deepEqual({ ...used.status, detail: "" }, { text: "ChatGPT", value: "5h 69% · 7d 15%", tone: "success", tier: "warn", provider: "codex", detail: "", progress: 69 }, "a fixed provider stays fixed and the value switches with the mode; English uses the compact form to fit 24 characters");
+  assert.match(used.status.detail, /^Refreshed \d{2}:\d{2} · 5h (?:in [^·]+|due) · 7d (?:in [^·]+|due)$/);
 
   const wb = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "zh-CN" });
   assert.equal(wb.status.text, "WorkBuddy");
-  assert.equal(wb.status.value, "剩余：70.81%");
+  assert.equal(wb.status.value, "总积分 剩余 70.81%", "a single total-credits window names itself in the value");
+  assert.equal(wb.status.value.length <= 24, true);
   assert.equal(wb.status.progress, 71);
-  assert.match(wb.status.detail, /^刷新 \d{2}:\d{2}/);
-  assert.match(wb.status.detail, /1 个账号异常/);
-  assert.equal(wb.status.detail.includes("70.81%"), false, "the total credits percent is not repeated in the tooltip");
-  assert.equal(wb.second, null, "a provider with one window shows no second line");
+  assert.equal("detail" in wb.status, false, "a total-credits window has no reset time, so the plugin adds no tooltip");
+  assert.equal("icon" in wb.status, false);
+  const wbEn = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "en" });
+  assert.equal(wbEn.status.value, "Credits left 70.81%");
+  assert.equal(wbEn.status.value.length <= 24, true, "the English total-credits value still fits 24 characters");
+  assert.equal("detail" in wbEn.status, false);
 
   const wallet = await api.quotasStatus({ state: { pinned: "provider:ac" }, locale: "zh-CN" });
-  assert.deepEqual({ ...wallet.status, detail: "" }, { text: "AC", value: "$745.19", tone: "success", tier: "ok", icon: "chart", provider: "ac", detail: "" }, "a wallet has no progress bar");
-  assert.match(wallet.status.detail, /^刷新 \d{2}:\d{2}$/, "a wallet's tooltip shows only the refresh time");
-  assert.equal(wallet.second, null);
+  assert.deepEqual(wallet.status, { text: "AC", value: "$745.19", tone: "success", tier: "ok", provider: "ac" }, "a wallet has no progress bar, no reset time and therefore no plugin tooltip");
+  assert.equal("detail" in wallet.status, false);
+  assert.equal("icon" in wallet.status, false);
 
   const failed = await api.quotasStatus({ state: { pinned: "provider:om" }, locale: "zh-CN" });
+  assert.equal(failed.status.text, "OM");
   assert.equal(failed.status.value, "额度未知");
   assert.equal(failed.status.tone, "danger");
-  assert.equal(failed.status.icon, "alert");
+  assert.equal("icon" in failed.status, false);
+  assert.equal("detail" in failed.status, false, "an unknown quota has no reset time and no plugin tooltip");
   assert.equal("progress" in failed.status, false);
-  assert.equal(failed.second, null);
 
   const hidden = await api.quotasStatus({ state: { pinned: "none" } });
-  assert.deepEqual(hidden, { version: 1, ok: true, status: null, second: null, pinned: "none" }, "choosing not to show a bar hides it");
+  assert.deepEqual(hidden, { version: 1, ok: true, status: null, pinned: "none" }, "choosing not to show a bar hides it");
   const missing = await api.quotasStatus({ state: { pinned: "provider:gone" }, locale: "zh-CN" });
-  assert.equal(missing.status.text, "ChatGPT · 5h", "a pinned provider that vanished falls back to automatic instead of showing an empty line");
+  assert.equal(missing.status.text, "ChatGPT", "a pinned provider that vanished falls back to automatic instead of showing an empty line");
   assert.equal(missing.pinned, "auto");
 });
 
@@ -228,27 +230,112 @@ test("P-004 the status item stays compact and carries a tone for every threshold
   ] } });
   const oneResult = await api.quotasStatus({ state: { pinned: "provider:one" }, locale: "zh-CN" });
   const one = oneResult.status;
+  assert.equal("second" in oneResult, false, "a multi-window provider still returns one status item");
   assert.equal(one.tone, "danger", "90% or more is danger");
-  assert.equal(one.progress, 5);
-  assert.equal(one.text.length <= 80, true);
+  assert.equal(one.progress, 5, "the single progress follows the most used window (5h, 5% remaining)");
+  assert.equal(one.text, "Provider With A V…", "the line text is cut to fit Kettu's narrow 130px slot");
+  assert.equal(one.text.length <= 18, true);
   assert.equal(one.value.length <= 24, true);
-  assert.equal(one.value, "剩余：5%", "each percent carries its used/remaining word");
-  assert.equal(one.detail.length <= 200, true);
-  assert.match(one.detail, /^刷新 \d{2}:\d{2}$/, "a window without a reset time shows only the refresh time");
-  assert.equal(one.detail.includes("5%"), false, "the percentages are not repeated in the tooltip");
-  assert.equal(oneResult.second.value, "剩余：60%", "two windows become two progress lines, each with its own tone");
-  assert.equal(oneResult.second.progress, 60);
-  assert.equal(oneResult.second.tone, "danger", "both lines share the provider's tone so the 5h and 7d text colors match");
+  assert.equal(one.value, "5h 剩余 5% · 7d 剩余 60%", "the two most used windows merge into one value line, in the provider's order");
+  assert.equal("detail" in one, false, "no window has a reset time, so the plugin adds no tooltip");
+  assert.equal("icon" in one, false);
   const two = (await api.quotasStatus({ state: { pinned: "provider:two" }, locale: "zh-CN" })).status;
+  assert.equal(two.text, "Two");
   assert.equal(two.tone, "warning", "70% is warning");
   assert.equal(two.progress, 30);
-  assert.equal(two.value, "剩余：30%");
+  assert.equal(two.value, "剩余 30%", "a single window needs no window label in the value");
+  assert.equal("detail" in two, false, "a single window without a reset time has no plugin tooltip");
   const three = (await api.quotasStatus({ state: { pinned: "provider:three" }, locale: "zh-CN" })).status;
   assert.equal(three.tone, "success");
   assert.equal(three.progress, 88);
+  assert.equal(three.value, "剩余 88%");
   const used = (await api.quotasStatus({ state: { pinned: "provider:two", mode: "used" }, locale: "zh-CN" })).status;
   assert.equal(used.progress, 70);
-  assert.equal(used.value, "已用：70%");
+  assert.equal(used.value, "已用 70%");
+});
+
+test("P-020 long bilingual names keep a short text, a labeled value and a complete tooltip", async () => {
+  const longZh = "商汤小浣熊家族企业专属长名称";
+  const longEn = "Acme Enterprise Long Provider Display Name For Statusbar";
+  const walletZh = "钱包供应商超长名称测试账号";
+  const brokenZh = "异常供应商超长名称测试账号";
+  const { api } = makeHarness({ quotaData: { data: [
+    { provider: "sense", name: longZh, user: "u1", windows: [{ name: "5 hours", used: 76, remaining: 24, resetsAt: "2026-12-19T09:00:47Z" }, { name: "7 days", used: 14, remaining: 86, resetsAt: "2026-12-26T09:00:47Z" }] },
+    { provider: "acme", name: longEn, user: "u2", windows: [{ name: "30 days", used: 20, remaining: 80 }] },
+    { provider: "wide", name: "Wide", user: "u3", windows: [{ name: "window-number-0-with-a-long-name", used: 50, remaining: 50 }, { name: "window-number-1-with-a-long-name", used: 10, remaining: 90 }] },
+    { provider: "wallet", name: walletZh, kind: "balance", balance: "$12.34", windows: [] },
+    { provider: "broken", name: brokenZh, kind: "balance", error: "boom", windows: [] }
+  ] } });
+  const zh = await api.quotasStatus({ state: { pinned: "provider:sense" }, locale: "zh-CN" });
+  assert.equal(zh.status.text, "商汤小浣熊家族企…", "a long Chinese provider name is cut to fit the 130px text slot");
+  assert.equal(zh.status.text.length, 9, "8 CJK characters plus the ellipsis");
+  assert.equal("second" in zh, false);
+  assert.equal(zh.status.value, "5h 剩余 24% · 7d 剩余 86%", "both windows merge into one line");
+  assert.equal(zh.status.value.length <= 24, true, "the value fits Kettu's 24-character value limit");
+  assert.equal(zh.status.detail.length <= 200, true);
+  assert.equal(zh.status.detail.includes(longZh), false, "the tooltip carries only refresh and reset information");
+  assert.match(zh.status.detail, /^刷新 \d{2}:\d{2} · 5h (?:距 [^·]+|已到点) · 7d (?:距 [^·]+|已到点)$/);
+  const en = await api.quotasStatus({ state: { pinned: "provider:sense" }, locale: "en" });
+  assert.equal(en.status.text, zh.status.text);
+  assert.equal(en.status.value, "5h 24% · 7d 86%", "the English merged line uses compact percentages to stay within 24 characters");
+  assert.match(en.status.detail, /^Refreshed \d{2}:\d{2} · 5h (?:in [^·]+|due) · 7d (?:in [^·]+|due)$/);
+  assert.equal(en.status.value.length <= 24, true);
+  assert.equal("icon" in zh.status && "icon" in en.status, false);
+
+  const acmeZh = await api.quotasStatus({ state: { pinned: "provider:acme" }, locale: "zh-CN" });
+  assert.equal(acmeZh.status.text, "Acme Enterprise L…");
+  assert.equal(acmeZh.status.text.length, 18);
+  assert.equal(acmeZh.status.value, "剩余 80%");
+  assert.equal("detail" in acmeZh.status, false, "a window without a reset time adds no plugin tooltip");
+  const acmeEn = await api.quotasStatus({ state: { pinned: "provider:acme", mode: "used" }, locale: "en" });
+  assert.equal(acmeEn.status.value, "used 20%");
+  assert.equal("detail" in acmeEn.status, false);
+
+  const wide = await api.quotasStatus({ state: { pinned: "provider:wide" }, locale: "zh-CN" });
+  assert.equal(wide.status.value.length, 24, "long window names are shortened so both windows fit within 24 characters");
+  assert.equal(wide.status.value, "windo… 50% · window… 90%");
+  assert.equal("detail" in wide.status, false);
+
+  const wallet = await api.quotasStatus({ state: { pinned: "provider:wallet" }, locale: "zh-CN" });
+  assert.equal(wallet.status.text, "钱包供应商超长名…");
+  assert.equal(wallet.status.value, "$12.34");
+  assert.equal("detail" in wallet.status, false, "a wallet balance has no reset time and no plugin tooltip");
+  assert.equal("icon" in wallet.status, false);
+  const broken = await api.quotasStatus({ state: { pinned: "provider:broken" }, locale: "zh-CN" });
+  assert.equal(broken.status.text, "异常供应商超长名…");
+  assert.equal(broken.status.value, "额度未知");
+  assert.equal(broken.status.tone, "danger");
+  assert.equal("detail" in broken.status, false, "an unknown quota has no reset time and no plugin tooltip");
+  assert.equal("icon" in broken.status, false);
+});
+
+test("P-021 hover detail appears only for windows with a reset time and lists each window's countdown", async () => {
+  const { api } = makeHarness({ quotaData: { data: [
+    { provider: "partial", name: "Partial", user: "u1", windows: [{ name: "5 hours", used: 80, remaining: 20 }, { name: "7 days", used: 20, remaining: 80, resetsAt: "2027-01-01T00:00:00Z" }] },
+    { provider: "none", name: "None", user: "u2", windows: [{ name: "5 hours", used: 30, remaining: 70 }, { name: "7 days", used: 10, remaining: 90 }] },
+    { provider: "single", name: "Single", user: "u3", windows: [{ name: "5 hours", used: 40, remaining: 60, resetsAt: "2020-01-01T00:00:00Z" }] }
+  ] } });
+  const partialZh = await api.quotasStatus({ state: { pinned: "provider:partial" }, locale: "zh-CN" });
+  assert.equal(partialZh.status.value, "5h 剩余 20% · 7d 剩余 80%");
+  assert.equal(partialZh.status.progress, 20, "the single progress follows the most used window (5h, 20% remaining)");
+  assert.match(partialZh.status.detail, /^刷新 \d{2}:\d{2} · 7d 距 [^·]+$/, "only the window with a reset time contributes a countdown");
+  assert.equal(partialZh.status.detail.includes("5h 距"), false, "a window without a reset time adds nothing to the tooltip");
+  assert.equal(partialZh.status.detail.length <= 200, true);
+  const partialEn = await api.quotasStatus({ state: { pinned: "provider:partial", mode: "used" }, locale: "en" });
+  assert.equal(partialEn.status.value, "5h 80% · 7d 20%");
+  assert.match(partialEn.status.detail, /^Refreshed \d{2}:\d{2} · 7d in [^·]+$/);
+  assert.equal(partialEn.status.detail.includes("Partial"), false, "the tooltip carries no provider name");
+
+  const none = await api.quotasStatus({ state: { pinned: "provider:none" }, locale: "zh-CN" });
+  assert.equal(none.status.value, "5h 剩余 70% · 7d 剩余 90%");
+  assert.equal("detail" in none.status, false, "two windows without any reset time add no plugin tooltip");
+
+  const singleZh = await api.quotasStatus({ state: { pinned: "provider:single" }, locale: "zh-CN" });
+  assert.equal(singleZh.status.value, "剩余 60%");
+  assert.match(singleZh.status.detail, /^刷新 \d{2}:\d{2} · 已到点$/);
+  const singleEn = await api.quotasStatus({ state: { pinned: "provider:single" }, locale: "en" });
+  assert.equal(singleEn.status.value, "left 60%");
+  assert.match(singleEn.status.detail, /^Refreshed \d{2}:\d{2} · due$/);
 });
 
 test("P-005 a budget of accounts is spread over the providers, and each says what it left out", async () => {
@@ -290,7 +377,15 @@ test("P-006 a failed read tells the panel the code and what to do, and the statu
   const status = await api.quotasStatus({ state: {}, locale: "en" });
   assert.equal(status.ok, false);
   assert.equal(status.code, "CREDENTIALS_MISSING");
+  assert.equal(status.status.text, "Magpie quotas", "the error line stays short enough for the statusbar");
   assert.equal(status.status.value, "Unavailable");
+  assert.equal(status.status.tone, "danger");
+  assert.equal("detail" in status.status, false, "an error line without a reset time adds no plugin tooltip");
+  assert.equal("icon" in status.status, false, "the slot's Magpie mark stays the icon");
+  const statusZh = await api.quotasStatus({ state: {}, locale: "zh-CN" });
+  assert.equal(statusZh.status.text, "Magpie 额度");
+  assert.equal(statusZh.status.value, "读取失败");
+  assert.equal("detail" in statusZh.status, false);
 });
 
 test("P-007 a key-looking account name is never shown as one", async () => {
@@ -451,17 +546,54 @@ test("P-014 the panel's files are what Kettu can draw, and hold nothing it must 
   assert.match(html, /\.card\[data-accounts="true"\]\[data-open="false"\] \.sub \{ display: none; \}/, "provider accounts start collapsed while their total bars stay visible");
   assert.doesNotMatch(html, /table-wrap|collapsed-line/, "the table view and folded-panel styles are gone");
   assert.doesNotMatch(page, /stateMark|quotaTable|tableRows|t\("state_|t\("table"|t\("bars"/, "the quota page has only bars, without state words or a view toggle");
-  assert.match(html, /--ok: #2a9d5c; --warn: #d4a106; --high: #e26a12; --bad: #dc3f3a;/);
-  assert.match(html, /:root\[data-theme="dark"\] \{ --ok: #3fbf86; --warn: #d9b463; --high: #f5904c; --bad: #e5605a; \}/);
+  assert.match(html, /--ok: var\(--success, #2e7550\); --warn: var\(--warning, #936600\); --high: var\(--attention, #c2410c\); --bad: var\(--danger, #ac3b2d\);/);
+  assert.equal(logic.includes("筛选"), false, "the panel says 查找, not 筛选");
+  assert.equal(logic.includes("Filter"), false, "and Search, not Filter, in English");
+  const zhModel = model.createModel("zh-CN");
+  const enModel = model.createModel("en");
+  for (const module of model.MODULES) {
+    assert.match(zhModel.t("search_" + module), /查找/);
+    assert.match(enModel.t("search_" + module), /^Search /);
+  }
+  assert.equal(zhModel.t("search"), "查找");
+  assert.match(zhModel.t("noMatchHint"), /清除查找/);
 });
 
-test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page incrementally", () => {
+test("P-016 the page follows Kettu's theme tokens, fills the window and patches incrementally", () => {
   const html = fs.readFileSync(path.join(UI, "panel.html"), "utf8");
   const page = fs.readFileSync(path.join(UI, "panel.js"), "utf8");
-  // Layered dark canvas -> surface -> raised -> hover with hairline borders, clean light layers, blue accent.
-  for (const token of ["--canvas: #0e0f12", "--surface: #15171a", "--raised: #1b1e22", "--hover: #22262b", "--line: #252a30", "--accent: #4c8dff", "--accent: #3b82f6", "--surface: #ffffff", "--canvas: #f2f4f7"]) {
-    assert.ok(html.includes(token), `panel.html defines ${token}`);
+  // No self-made light / dark palette: every surface, border, text, accent and state colour aliases a
+  // Kettu theme token (set on the root element) with a light fallback for a plain browser.
+  for (const token of [
+    "--page: var(--bg-app, #ffffff)", "--surface: var(--bg-surface, #ffffff)", "--raised: var(--bg-subtle, #f4f4f5)",
+    "--hover: var(--bg-hover, rgba(0, 0, 0, .04))", "--line: var(--border-default, rgba(0, 0, 0, .1))",
+    "--line-strong: var(--border-strong, rgba(0, 0, 0, .16))", "--ink: var(--text-primary, #383838)",
+    "--ink2: var(--text-secondary, #5c5c5c)", "--ink3: var(--text-tertiary, #686868)", "--ink4: var(--text-placeholder, #686868)",
+    "--accent: var(--focus, #0060e2)", "--accent-strong: var(--primary-foreground, #0a59cc)", "--accent-soft: var(--primary-from, rgba(0, 96, 226, .09))",
+    "--ok: var(--success, #2e7550)", "--warn: var(--warning, #936600)", "--high: var(--attention, #c2410c)", "--bad: var(--danger, #ac3b2d)",
+    "--ok-soft: var(--success-tint, #eaf1ed)", "--warn-soft: var(--warning-tint, #f9f6f0)", "--bad-soft: var(--danger-tint, #faf3f2)"
+  ]) {
+    assert.ok(html.includes(token), `panel.html aliases ${token}`);
   }
+  // No self-made palette or theme switch anywhere: the page paints no own canvas, keeps no dark
+  // override and does not look at the colour scheme itself (Kettu updates the root variables live).
+  for (const stale of ["#0e0f12", "#15171a", "#1b1e22", "#22262b", "#252a30", "#f2f4f7", "#f7f8fa", "#edf0f4", "#e3e7ed", "#4c8dff", "#3b82f6", "#2a9d5c", "#d4a106", "#e26a12", "#dc3f3a", "#3fbf86", "#f5904c", "#e5605a", "var(--canvas)", "--on-accent"]) {
+    assert.equal(html.includes(stale), false, `panel.html no longer defines the old palette value ${stale}`);
+  }
+  assert.doesNotMatch(html, /:root\[data-theme/, "panel.html has no dark theme override block");
+  assert.doesNotMatch(html, /prefers-color-scheme|color-scheme\s*:/, "panel.html leaves the colour scheme to Kettu");
+  assert.doesNotMatch(page, /data-theme|prefers-color-scheme|matchMedia|onTheme|pendingTheme/, "panel.js does not override or listen for the theme; Kettu updates the root tokens");
+  // The whole window is filled: body is transparent over --bg-app, and both html and body are full height.
+  assert.match(html, /html, body \{ margin: 0; height: 100%; min-height: 100vh; \}/);
+  assert.match(html, /html \{ background: var\(--page\); \}/);
+  assert.match(html, /body \{\s*background: transparent;/);
+  assert.doesNotMatch(html, /\bbody\s*\{[^}]*background:\s*var\(/, "body paints no background colour of its own");
+  assert.match(html, /\.app \{ max-width: 1120px; margin: 0 auto; \}/, "the content column stays centred within 1120px");
+  // Cards, tiles, pills and tooltips keep their semantic surfaces on Kettu's tokens.
+  assert.match(html, /\.card \{[^}]*background: var\(--surface\);/);
+  assert.match(html, /\.tile \{[^}]*background: var\(--surface\);/);
+  assert.match(html, /\.chip \{[^}]*background: var\(--raised\);/);
+  assert.match(html, /\.top \{[^}]*background: var\(--page\);/);
   assert.match(html, /\.tile__value \{[^}]*font-size: 27px;[^}]*font-variant-numeric: tabular-nums;/);
   assert.match(html, /--r-lg: 14px; --r-md: 10px; --r-sm: 7px;/);
   assert.match(html, /\.spark__|\.tile__spark\b/, "KPI tiles carry mini charts");
@@ -492,7 +624,7 @@ test("P-016 the 0.21.7 dashboard draws with layered tokens and patches the page 
   assert.match(page, /sentRoute\.search && normQuery\(msg\.query\) !== normQuery\(sentRoute\.query\)/);
   assert.match(page, /function refresh\(\) \{\s*if \(doc\.visibilityState === "hidden"\) return;/);
   assert.match(page, /if \(doc\.visibilityState !== "hidden"\) bootVisible\(\);/, "a hidden start waits for the first visible frame");
-  assert.match(page, /if \(doc\.visibilityState === "hidden"\) \{ pendingTheme = String\(mode\); return; \}/);
+  assert.doesNotMatch(page, /pendingTheme|setThemeMode|applyThemeMode/, "theme is pure CSS from Kettu's root tokens, so no script state waits for it");
   assert.match(page, /if \(doc\.visibilityState === "hidden" \|\| !booted\) \{ pendingLocale = true; return; \}/);
   assert.match(page, /busy = false;\s*refreshBusy = false;[\s\S]*?if \(doc\.visibilityState === "hidden"\) \{ deferred = true; return; \}[\s\S]*?syncRefreshBusy\(\);/, "in-flight data settles before any visible DOM sync");
   assert.match(html, /\.model-list\b|content-visibility: auto/, "long catalogues switch to a dense, paint-light list");
@@ -506,19 +638,19 @@ function panelState(module, query) {
   return { module, mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: Object.assign({ skill: "", mcp: "", memory: "" }, query ? { [module]: query } : {}) };
 }
 function panelMessage(module, query, extra) {
-  return Object.assign({ type: "panel", ok: true, module, query, state: panelState(module, query), status: null, statusSecond: null, at: "2026-12-25T10:00:00.000Z" }, extra || {});
+  return Object.assign({ type: "panel", ok: true, module, query, state: panelState(module, query), status: null, at: "2026-12-25T10:00:00.000Z" }, extra || {});
 }
 
 test("P-017 a page that starts hidden sends no ready and draws nothing until it is shown", () => {
   const page = bootPanel({ visibility: "hidden", theme: "dark" });
   assert.equal(page.readies().length, 0, "no ready is sent while hidden");
   assert.equal(page.doc.stats.mutations, 0, "the hidden page performs no DOM writes");
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the initial theme waits for the first visible frame");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the page adds no theme attribute of its own; Kettu's tokens style it");
   assert.equal(page.doc.getElementById("tabs").childNodes.length, 0);
   assert.equal(page.doc.getElementById("main").childNodes.length, 0);
   page.show();
   assert.equal(page.readies().length, 1, "ready is sent once on first show");
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the host theme mode never becomes an attribute of the page");
   assert.equal(page.doc.getElementById("tabs").childNodes.length, 6);
   assert.equal(page.doc.getElementById("main").childNodes.length, 1);
   assert.ok(page.doc.stats.mutations > 0);
@@ -528,7 +660,7 @@ test("P-017 a page that starts hidden sends no ready and draws nothing until it 
   assert.equal(page.doc.stats.mutations, 0, "a repeated visible signal redraws nothing");
 });
 
-test("P-018 a hidden page sends no debounced search and applies theme, locale, search and busy once on resume", () => {
+test("P-018 a hidden page sends no debounced search and applies locale, search and busy once on resume", () => {
   const page = bootPanel();
   page.sendPanel(panelMessage("skill", "", { sources: [{ name: "acme", count: 1 }] }));
   const input = page.type("alpha");
@@ -542,19 +674,19 @@ test("P-018 a hidden page sends no debounced search and applies theme, locale, s
   assert.equal(page.doc.stats.mutations, 0);
   page.emitTheme("dark");
   page.emitLocale("en");
-  page.sendStatus({ type: "status", status: { text: "Status", value: "50%", tone: "success", tier: "ok", progress: 50, detail: "detail" }, statusSecond: null, state: panelState("skill") });
-  assert.equal(page.doc.stats.mutations, 0, "theme, locale and status writes wait while hidden");
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "light");
+  page.sendStatus({ type: "status", status: { text: "Status", value: "50%", tone: "success", tier: "ok", progress: 50, detail: "detail" }, state: panelState("skill") });
+  assert.equal(page.doc.stats.mutations, 0, "locale, status and theme signals write nothing while hidden");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "a theme change is only new CSS variables from the host, never a DOM write");
   assert.equal(page.doc.documentElement.getAttribute("lang"), "zh-CN");
   page.doc.resetMutations();
   page.show();
-  assert.equal(page.doc.documentElement.getAttribute("data-theme"), "dark", "the last theme applies on resume");
+  assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "resume keeps the page free of a theme attribute");
   assert.equal(page.doc.documentElement.getAttribute("lang"), "en", "the last locale applies on resume");
   assert.equal(page.routes().length, 1, "the suppressed search is sent exactly once");
   assert.equal(page.routes()[0].query, "alpha");
   const liveInput = page.doc.getElementById("search");
   assert.equal(liveInput.value, "alpha");
-  assert.match(liveInput.getAttribute("placeholder"), /Find by name/, "the rebuilt toolbar uses the new locale");
+  assert.match(liveInput.getAttribute("placeholder"), /Search by name/, "the rebuilt toolbar uses the new locale");
   assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "true", "the resumed search shows as busy");
   assert.ok(page.doc.stats.mutations > 0);
   page.sendPanel(panelMessage("skill", "alpha", { sources: [{ name: "alpha-src", count: 1 }] }));
@@ -662,7 +794,19 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
       if (name === "network.fetch") {
         fetches.push(args[0]);
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
-        const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] } : p.startsWith("/v1/magpie/usage") ? USAGE : p === "/v1/models" ? MODELS : {};
+        let rpc = null;
+        if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse((args[1] && args[1].body) || "{}"); } catch {} }
+        const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS
+          : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] }
+          : p.startsWith("/v1/magpie/usage") ? USAGE
+          : p === "/v1/models" ? MODELS
+          : p === "/v1/magpie/admin/library/skills" ? SKILLS
+          : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
+          : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call"
+            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: SKILL_BODY }] } }
+            : TOOLS)
+          : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: MEMORY }] } }
+          : {};
         return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       }
       throw new Error(`unexpected call ${name}`);
@@ -686,21 +830,20 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(posted[0][0].type, "panel");
     assert.equal(posted[0][0].module, "quotas");
     assert.equal(posted[0][0].state.pinned, "auto");
-    assert.equal(posted[0][0].status.text, "ChatGPT · 5h");
-    assert.equal(posted[0][0].status.value, "剩余：31%");
-    assert.equal(posted[0][0].statusSecond.text, "ChatGPT · 7d");
-    assert.equal(setItems.length, 2, "opening the panel syncs both status-bar lines");
+    assert.equal(posted[0][0].status.text, "ChatGPT");
+    assert.equal(posted[0][0].status.value, "5h 剩余 31% · 7d 剩余 85%");
+    assert.equal("statusSecond" in posted[0][0], false, "the panel message carries one status item");
+    assert.equal(setItems.length, 1, "opening the panel syncs the one composer status line");
     assert.equal(setItems[0][0], "quota-status");
-    assert.equal(setItems[0][1].text, "ChatGPT · 5h");
-    assert.equal(setItems[0][1].value, "剩余：31%");
+    assert.equal(setItems[0][1].text, "ChatGPT");
+    assert.equal(setItems[0][1].value, "5h 剩余 31% · 7d 剩余 85%");
+    assert.equal(setItems[0][1].progress, 31, "the single progress follows the most used window (5h)");
+    assert.equal("icon" in setItems[0][1], false, "the status item leaves the icon to the manifest slot");
     assert.deepEqual(setItems[0][2], { refreshSeconds: 15 });
-    assert.equal(setItems[1][0], "quota-status-2");
-    assert.equal(setItems[1][1].text, "ChatGPT · 7d");
-    assert.equal(setItems[1][1].value, "剩余：85%");
-    assert.equal(setItems[1][1].progress, 85);
-    assert.deepEqual(setItems[1][2], { refreshSeconds: 15 });
-    const pulledSecond = await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" });
-    assert.equal(pulledSecond.text, "ChatGPT · 7d", "the second slot reads the second window of the same stored pin");
+    const pulled = await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" });
+    assert.equal(pulled.text, "ChatGPT");
+    assert.equal(pulled.value, "5h 剩余 31% · 7d 剩余 85%", "the one composer slot reads the pinned provider's merged line");
+    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined, "the removed second slot is no longer answered");
 
     // A route to another module keeps the current module's keyword and stores the module.
     assert.deepEqual(await page({ type: "route", route: { module: "models" } }), { sent: true });
@@ -718,30 +861,26 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
     assert.equal(posted[3][0].type, "status");
     assert.equal(posted[3][0].status.text, "WorkBuddy");
-    assert.equal(posted[3][0].status.value, "已用：29.19%");
+    assert.equal(posted[3][0].status.value, "总积分 已用 29.19%");
     assert.equal(posted[3][0].status.progress, 29);
-    assert.equal(posted[3][0].statusSecond, null, "a single-window provider has no second line");
-    const stateItems = setItems.slice(-2);
+    assert.equal("statusSecond" in posted[3][0], false, "the status message has no second item");
+    const stateItems = setItems.slice(-1);
+    assert.equal(stateItems.length, 1, "only the one composer slot is updated");
     assert.equal(stateItems[0][0], "quota-status");
     assert.equal(stateItems[0][1].text, "WorkBuddy");
-    assert.equal(stateItems[1][0], "quota-status-2");
-    assert.equal(stateItems[1][1], null, "the second slot is cleared for a single-window provider");
 
-    const pulled = await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" });
-    assert.equal(pulled.text, "WorkBuddy", "the slot reads the same stored pin");
-    assert.equal(pulled.refreshSeconds, 15);
-    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
+    const pulledPinned = await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" });
+    assert.equal(pulledPinned.text, "WorkBuddy", "the slot reads the same stored pin");
+    assert.equal(pulledPinned.refreshSeconds, 15);
 
-    // Hiding the status bar clears both composer slots.
+    // Hiding the status bar clears the composer slot.
     assert.deepEqual(await page({ type: "state", state: { pinned: "none" } }), { saved: true });
     assert.equal(posted[posted.length - 1][0].status, null);
-    assert.deepEqual(setItems.slice(-2).map((call) => call[1]), [null, null]);
+    assert.deepEqual(setItems.slice(-1).map((call) => call[1]), [null]);
     assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" }), undefined, "a null item from the only listener means no line under the composer");
-    assert.equal(await answer("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" }), undefined);
 
-    // The plugin page is the same panel, and so is the fixed page in the sidebar.
-    assert.deepEqual(await answer("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true });
-    assert.equal(posted[posted.length - 1][0].type, "panel");
+    // The plugin page is a native detail view now; only the HTML panel talks by messages (and the sidebar page opens it).
+    assert.equal(await answer("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" }), undefined, "the plugin page no longer draws the HTML panel");
     const sidebarView = ext.slots.find((entry) => entry.slot === "sidebar.page").view;
     assert.deepEqual(await answer("ui.message", { view: sidebarView, frame, message: { type: "ready" }, locale: "zh-CN" }), { sent: true }, "the sidebar page opens the same panel as the session side panel");
 
@@ -771,7 +910,15 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     const list = await answer("view.data", { view: "dashboard-list", params: {} });
     assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
     assert.equal(await answer("view.data", { view: "dashboard", params: {} }), undefined, "Kettu draws the custom panel itself");
-    assert.equal(await answer("view.data", { view: "status", params: {} }), undefined);
+    const status = await answer("view.data", { view: "status", params: {}, locale: "zh-CN" });
+    assert.equal(validateView("detail", status, IDS), null, "the plugin page is answered as a native detail view");
+    assert.equal(status.title, "Magpie");
+    assert.deepEqual(status.badges[0], { text: "已连接", tone: "success" });
+    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
+    assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
+    assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.0");
+    assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];

@@ -251,9 +251,9 @@ function answer(name, payload) {
   }
   const shown = JSON.stringify([...listeners.keys()]);
   console.log("listeners:", shown);
-  // The composer lines are pushed through ui.setItem for the two statusbar slots (0.20+).
+  // The composer line is pushed through ui.setItem for the one statusbar slot (0.20+).
   console.log("ui.setItem:", setItems.map((call) => JSON.stringify([call[0], call[1] && call[1].text, call[1] && call[1].value])).join(", "));
-  const pushed = setItems.filter((call) => call[0] === "quota-status" || call[0] === "quota-status-2");
+  const pushed = setItems.filter((call) => call[0] === "quota-status");
   if (!pushed.length) fail("ui.setItem", "no statusbar item was pushed");
   for (const call of pushed) {
     const item = call[1];

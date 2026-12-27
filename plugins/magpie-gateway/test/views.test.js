@@ -137,14 +137,27 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
     assert.ok(core.VIEW_ICONS.includes(view.icon), `${view.id} uses an unknown icon`);
   }
   assert.deepEqual(ext.views.filter((view) => view.pane).map((view) => view.id), ["dashboard"], "the one session side panel is the plugin's own HTML panel");
-  assert.ok(ext.views.some((view) => view.page), "at least one page view is needed for the plugin page");
+  const pluginPage = ext.views.find((view) => view.page === true);
+  assert.equal(pluginPage.id, "status");
+  assert.equal(pluginPage.kind, "detail", "the plugin page is a native Kettu detail view");
+  assert.equal(pluginPage.entry, undefined, "the plugin page no longer points at the HTML panel");
+  assert.equal(pluginPage.fallback, undefined);
+  assert.equal(pluginPage.icon, "info");
+  for (const text of [pluginPage.title.en, pluginPage.title["zh-CN"], pluginPage.description.en, pluginPage.description["zh-CN"]]) assert.ok(typeof text === "string" && text.length > 0);
   for (const view of ext.views.filter((item) => item.kind === "custom")) {
-    assert.equal(view.pane === true || view.page === true, true, `${view.id}: the custom panel is the session side panel or the plugin page`);
+    assert.equal(view.pane === true, true, `${view.id}: the one custom panel is the session side panel`);
     assert.match(view.entry, /^\.\/sh\.kettu\/ui\/[A-Za-z0-9._-]+\.html?$/, "a page Kettu draws itself comes from the plugin's own ui folder");
     assert.ok(fs.existsSync(path.join(__dirname, "..", view.entry)), `${view.id}: the page file is in the package`);
     const fallback = ext.views.find((item) => item.id === view.fallback);
     assert.ok(fallback && fallback.kind !== "custom", `${view.id}: another view stands in where Kettu cannot draw the page`);
   }
+  assert.deepEqual((ext.actions || []).map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"], "Search actions open the panel or refresh the status view");
+  for (const action of ext.actions || []) {
+    assert.ok(core.VIEW_ICONS.includes(action.icon), `${action.id} uses a known icon`);
+    for (const key of ["title", "description"]) for (const locale of ["en", "zh-CN"]) assert.ok(typeof action[key][locale] === "string" && action[key][locale].length > 0);
+    assert.ok(action.title.en.length <= 60 && action.description.en.length <= 200);
+  }
+  assert.equal(core.PLUGIN_VERSION, manifest.version, "the script reports the same version as the manifest");
   const sidebarSlots = (ext.slots || []).filter((entry) => entry.slot === "sidebar.page");
   assert.deepEqual(sidebarSlots.map((entry) => [entry.id, entry.view]), [["magpie", "dashboard"]], "one fixed Magpie page in the sidebar opens the same HTML panel");
   assert.equal(sidebarSlots[0].icon, "./sh.kettu/icon.svg", "the sidebar page uses the package's monochrome SVG icon");
@@ -153,10 +166,12 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   const sidebarView = ext.views.find((view) => view.id === sidebarSlots[0].view);
   assert.equal(sidebarView.page === true, false, "a sidebar page names a view that is not the plugin's own page");
   const statusSlots = (ext.slots || []).filter((entry) => entry.slot === "statusbar.item");
-  assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status", "quota-status-2"], "two compact quota lines under the composer, one per quota window");
-  assert.ok(statusSlots.every((entry) => entry.view === undefined), "statusbar lines declare no view so Kettu shows them by default instead of treating them as optional shortcuts");
-  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "both statusbar lines use the Magpie logo");
+  assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status"], "one compact quota line under the composer, merging both windows");
+  assert.equal((ext.slots || []).some((entry) => entry.id === "quota-status-2"), false, "the second statusbar slot is removed");
+  assert.ok(statusSlots.every((entry) => entry.view === undefined), "the statusbar line declares no view so Kettu shows it by default instead of treating it as an optional shortcut");
+  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "the statusbar line uses the Magpie logo");
   assert.ok(fs.existsSync(path.join(__dirname, "..", statusSlots[0].icon)), "the Magpie mark SVG is in the package");
+  assert.ok(fs.statSync(path.join(__dirname, "..", statusSlots[0].icon)).size > 0, "the Magpie mark SVG is not empty");
   const islandSlots = (ext.slots || []).filter((entry) => entry.slot === "island.item");
   assert.deepEqual(islandSlots.map((entry) => [entry.id, entry.view, entry.icon]), [["quota-island", "dashboard", "./sh.kettu/icon.svg"]], "the macOS island line is declared again with the Magpie logo");
   for (const action of ext.actions || []) assert.match(action.id, /^[A-Za-z0-9_.:-]{1,64}$/);
@@ -982,7 +997,7 @@ test("V-009 the inline toggle switches the mode and the header reload always rer
   assert.equal(validateActionResult(refresh, IDS), null);
   assert.equal(refresh.notice, "额度已刷新");
   assert.equal(requests.length, before + 2);
-  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential"]);
+  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential", "exportDir", "importFile"]);
   assert.equal(ext.settings.some((item) => item.type === "select"), false, "the panel-only toggles replace the old settings");
 });
 
@@ -1336,4 +1351,146 @@ test("V-032 a reset-less single window keeps its text, capabilities are written 
   const wide = (await api.viewData("dashboard-list")).rows.find((row) => row.id === "wide/model");
   assert.deepEqual(wide.badges, [{ text: "ac", tone: "success" }]);
   assert.equal(wide.subtitle.split("\n")[1], "图片 · 音频 · 视频 · PDF · 图片输出", "every capability is written, none cut");
+});
+
+test("V-033 the plugin page is a native detail view with connection, counts and injection, no inner actions", async () => {
+  const { api } = makeViewHarness();
+  const inject = { protocol: "gemini", autoMinutes: 30, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } };
+  const data = await api.viewData("status", {}, { locale: "zh-CN", inject });
+  assert.equal(validateView("detail", data, IDS), null, validateView("detail", data, IDS));
+  assert.equal(data.title, "Magpie");
+  assert.equal(data.icon, "info");
+  assert.equal(data.subtitle, "已连接到 Magpie 网关。");
+  assert.equal(data.refreshSeconds >= 5 && data.refreshSeconds <= 86400, true, "refreshSeconds stays inside Kettu's range");
+  assert.deepEqual(data.badges, [
+    { text: "已连接", tone: "success" },
+    { text: "已注入 2 个模型", tone: "success" }
+  ]);
+  assert.deepEqual(data.fields.map((field) => field.label), ["运行状态", "网关地址", "额度读数", "模型数", "Skill", "MCP 服务", "记忆（最近）", "模型注入", "插件版本"]);
+  const value = (label) => data.fields.find((field) => field.label === label);
+  assert.equal(value("运行状态").value, "已连接");
+  assert.deepEqual(value("网关地址"), { label: "网关地址", value: "http://192.0.2.10:3430", mono: true });
+  assert.equal(value("额度读数").value, "4 个供应商 · 5 个账号");
+  assert.equal(value("模型数").value, "1 个");
+  assert.equal(value("Skill").value, "1 个来源 · 1 个 Skill");
+  assert.equal(value("MCP 服务").value, "2 个");
+  assert.equal(value("记忆（最近）").value, "2 条");
+  assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
+  assert.equal(value("插件版本").value, "0.22.0");
+  assert.equal(value("插件版本").mono, true);
+  assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
+  assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
+  const english = await api.viewData("status", {}, { locale: "en", inject });
+  assert.equal(validateView("detail", english, IDS), null);
+  assert.equal(english.subtitle, "Connected to the Magpie gateway.");
+  assert.deepEqual(english.badges[0], { text: "Connected", tone: "success" });
+  assert.deepEqual(english.badges[1], { text: "Injected 2 models", tone: "success" });
+  assert.equal(english.fields.find((field) => field.label === "Status").value, "Connected");
+  assert.equal(english.fields.find((field) => field.label === "Gateway address").value, "http://192.0.2.10:3430");
+  assert.equal(english.fields.find((field) => field.label === "Quota readings").value, "4 providers · 5 accounts");
+  assert.equal(english.fields.find((field) => field.label === "Models").value, "1");
+  assert.equal(english.fields.find((field) => field.label === "Skill").value, "1 source · 1 skill");
+  assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
+  assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
+  assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.0");
+  assert.equal("actions" in english, false);
+  const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");
+  const failedInject = await makeViewHarness().api.viewData("status", {}, { locale: "en", inject: { last: { at: "2026-12-24T10:00:00Z", ok: false, count: 0, error: "PROVIDERS_UNAVAILABLE" } } });
+  assert.deepEqual(failedInject.badges[1], { text: "Injection failed", tone: "danger" });
+  assert.match(failedInject.fields.find((field) => field.label === "Model injection").value, /PROVIDERS_UNAVAILABLE/);
+});
+
+test("V-034 the status view explains missing configuration without touching the gateway", async () => {
+  const requests = [];
+  const host = {
+    requests,
+    credentials: { async read() { throw new Error("unconfigured"); } },
+    network: { async request(request) { requests.push(request); return { status: 200, body: "{}" }; } }
+  };
+  const missingKeyApi = createPluginApi({ defaultOrigin: "http://192.0.2.10:3430", host });
+  Object.assign(host, createGatewayAdapters(missingKeyApi));
+  const missingKey = await missingKeyApi.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", missingKey, IDS), null);
+  assert.equal(missingKey.subtitle, "尚未配置网关地址或 API 密钥，请在插件设置中填写。");
+  assert.deepEqual(missingKey.badges, [{ text: "未配置", tone: "warning" }]);
+  assert.equal(missingKey.fields.find((field) => field.label === "运行状态").value, "未配置");
+  assert.equal(missingKey.fields.find((field) => field.label === "网关地址").value, "http://192.0.2.10:3430");
+  assert.match(missingKey.fields.find((field) => field.label === "修复提示").value, /网关 API 密钥/);
+  assert.equal(missingKey.fields.find((field) => field.label === "修复提示").value.length <= 500, true);
+  assert.equal("actions" in missingKey, false, "the unconfigured branch also carries no actions");
+  assert.equal(requests.length, 0, "no gateway request is made before the settings are complete");
+
+  const noOriginApi = createPluginApi({ defaultOrigin: "", host });
+  Object.assign(host, createGatewayAdapters(noOriginApi));
+  const missingOrigin = await noOriginApi.viewData("status", {}, { locale: "en" });
+  assert.equal(validateView("detail", missingOrigin, IDS), null);
+  assert.deepEqual(missingOrigin.badges, [{ text: "Not configured", tone: "warning" }]);
+  assert.equal(missingOrigin.fields.find((field) => field.label === "Status").value, "Not configured");
+  assert.equal(missingOrigin.fields.find((field) => field.label === "Gateway address").value, "Not configured");
+  assert.equal(missingOrigin.fields.find((field) => field.label === "Gateway address").mono, undefined);
+  assert.match(missingOrigin.fields.find((field) => field.label === "Hint").value, /gateway address/);
+  assert.equal(requests.length, 0);
+});
+
+test("V-035 the status view reports an unreachable or refused gateway with an actionable hint", async () => {
+  const failing = (/** @type {number} */ status) => makeViewHarness({
+    network: { async request() { return { status, headers: { "content-type": "application/json" }, body: "{}" }; } }
+  }).api;
+  const server = await failing(503).viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", server, IDS), null);
+  assert.deepEqual(server.badges, [{ text: "连接失败", tone: "danger" }]);
+  assert.equal(server.fields.find((field) => field.label === "运行状态").value, "连接失败（GATEWAY_SERVER_ERROR）");
+  assert.match(server.subtitle, /GATEWAY_SERVER_ERROR/);
+  assert.match(server.fields.find((field) => field.label === "修复提示").value, /重试/);
+  assert.match(server.fields.find((field) => field.label === "额度读数").value, /读取失败：GATEWAY_SERVER_ERROR/);
+  assert.equal(JSON.stringify(server).includes("test-key"), false);
+  const denied = await failing(401).viewData("status", {}, { locale: "en" });
+  assert.equal(validateView("detail", denied, IDS), null);
+  assert.deepEqual(denied.badges, [{ text: "Connection failed", tone: "danger" }]);
+  assert.equal(denied.fields.find((field) => field.label === "Status").value, "Connection failed (AUTH_UNAUTHORIZED)");
+  assert.match(denied.fields.find((field) => field.label === "Hint").value, /API key/);
+  const offline = makeViewHarness({ network: { async request() { throw new Error("offline"); } } }).api;
+  const unreachable = await offline.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", unreachable, IDS), null);
+  assert.equal(unreachable.fields.find((field) => field.label === "运行状态").value, "连接失败（GATEWAY_UNAVAILABLE）");
+  assert.match(unreachable.fields.find((field) => field.label === "修复提示").value, /无法连接网关/);
+});
+
+test("V-036 the status view refreshes its caches without inner actions and names missing permissions", async () => {
+  const { api, requests } = makeViewHarness();
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
+  assert.deepEqual(manifest.extensions["sh.kettu"].actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"], "the top-level actions stay below the card");
+  await api.viewData("status", {}, { locale: "zh-CN" });
+  const quotasReads = () => requests.filter((request) => request.url.includes("/v1/magpie/quotas")).length;
+  const before = quotasReads();
+  const open = await api.viewAction("status", "open-panel", { locale: "en" });
+  assert.deepEqual(open, { notice: "Done" }, "the view has no open-panel button any more");
+  assert.equal(validateActionResult(open, IDS), null);
+  await api.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(quotasReads(), before, "a quick reread reuses the snapshot");
+  const refresh = await api.viewAction("status", "refresh", { locale: "zh-CN" });
+  assert.deepEqual(refresh, { notice: "状态已刷新" });
+  assert.equal(validateActionResult(refresh, IDS), null);
+  const next = await api.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", next, IDS), null);
+  assert.equal(quotasReads(), before + 1, "refresh drops the cached reading so the next view.data reads the gateway again");
+  assert.deepEqual(await api.viewAction("status", "refresh", { locale: "en" }), { notice: "Status refreshed" });
+  const unknown = await api.viewAction("status", "nope", { locale: "en" });
+  assert.deepEqual(unknown, { notice: "Done" });
+  assert.equal(validateActionResult(unknown, IDS), null);
+  // A key without Library or memory permissions still shows a connected gateway and names the missing permission.
+  const limited = makeViewHarness({ network: { async request(request) {
+    const p = request.url.replace(/^https?:\/\/[^/]+/, "");
+    if (p.startsWith("/v1/magpie/admin/library") || p === "/mcp/magpie/memory" || p === "/mcp/magpie/hub") return { status: 403, headers: {}, body: "{}" };
+    const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS : p === "/v1/models" ? MODELS : {};
+    return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+  } } }).api;
+  const view = await limited.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", view, IDS), null);
+  assert.equal(view.badges[0].text, "已连接", "the gateway is reachable even when the key lacks a permission");
+  assert.equal("actions" in view, false);
+  assert.match(view.fields.find((field) => field.label === "Skill").value, /可写资源库/);
+  assert.match(view.fields.find((field) => field.label === "记忆（最近）").value, /任何电脑可用记忆/);
 });
