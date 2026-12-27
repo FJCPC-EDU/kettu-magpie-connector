@@ -249,6 +249,28 @@ test("N-006 a failed gateway read is explained by the companion's keyless probe 
   assert.equal(JSON.stringify(view).includes("test-key"), false);
 });
 
+test("Single-account Markdown shows the read state with exactly one set of bars", async () => {
+  for (const [state, suffix, bars] of [[{ error: "offline" }, "（读取失败）", 0], [{ readError: "offline" }, "（缓存）", 1], [{}, "", 1]]) {
+    const { api, host } = makeHarness();
+    const data = [{ ...QUOTAS.data[0], user: "only-account", ...state }];
+    host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ data }) });
+    const report = await api.exportPayload("quotas");
+    assert.deepEqual(report.text.split("\n").filter(line => line.startsWith("- 账号")), ["- 账号 only-account" + suffix]);
+    assert.equal((report.text.match(/已用/g) || []).length, bars);
+    assert.equal(report.bytes, Buffer.byteLength(report.text));
+  }
+});
+
+test("Export preparation counts UTF-8 bytes once", async (t) => {
+  const { api } = makeHarness();
+  const count = t.mock.method(String.prototype, "codePointAt");
+  const report = await api.exportPayload("models");
+  const calls = count.mock.callCount();
+  count.mock.restore();
+  assert.equal(calls, [...report.text].length);
+  assert.equal(report.bytes, Buffer.byteLength(report.text));
+});
+
 test("Markdown export is not capped at the 600 accounts shown in the panel", async () => {
   const { api, host } = makeHarness();
   const data = Array.from({ length: 601 }, (_, i) => ({ ...QUOTAS.data[0], user: `account-${i}` }));
@@ -327,7 +349,7 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
   const storage = new Map();
   const posted = [];
   const calls = [];
-  let failingStart = false, configured = false;
+  let failingStart = false, configured = false, holdProbe = false;
   const native = { running: false, starts: 0, sent: [] };
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
@@ -347,7 +369,7 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
         if (m.type === "lan" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { hostname: "pc", ipv4: "192.168.1.20", addresses: ["192.168.1.20"], loopback: "127.0.0.1" } } }), 1);
         if (m.type === "copy" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { copied: true, bytes: 5 } } }), 1);
         if (m.type === "writeFile" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { path: "C:\\Users\\me\\Downloads\\" + m.name, bytes: Buffer.byteLength(m.text, "utf8"), append: false } } }), 1);
-        if (m.type === "gatewayProbe" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { reachable: true, status: 401, magpie: true, latencyMs: 3, reason: "" } } }), 1);
+        if (m.type === "gatewayProbe" && m.id && !holdProbe) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { reachable: true, status: 401, magpie: true, latencyMs: 3, reason: "" } } }), 1);
         if (m.type === "proxy" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { httpProxy: "", httpsProxy: "", noProxy: "", system: { enabled: false, server: "", autoConfig: "" } } } }), 1);
         return null;
       }
@@ -391,6 +413,24 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     const before = probes();
     assert.equal((await status()).badges[0].text, "Connected");
     assert.equal(probes(), before + 1);
+    holdProbe = true;
+    await page({ type: "refresh", route: { module: "quotas" }, seq: 2 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(probes(), before + 2);
+    assert.equal(posted.at(-1)[0].type, "panel", "refresh paints without waiting for diagnostics");
+    const delayed = native.sent.filter(m => m.type === "gatewayProbe").at(-1);
+    await emit("native.message", { message: { type: "reply", id: delayed.id, ok: true, data: { reachable: true, status: 200 } } });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const update = posted.at(-1)[0];
+    assert.equal(update.type, "nativeStatus");
+    assert.equal(update.seq, 2);
+    assert.equal(update.native.health.reachable, true);
+    holdProbe = false;
+    configured = false;
+    await page({ type: "refresh", route: { module: "quotas" }, seq: 3 });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(probes(), before + 2, "refresh without a key never probes");
+    configured = true;
     // A reply for an unknown id is ignored; an unknown message type is ignored.
     await emit("native.message", { message: { type: "reply", id: "n999999", ok: true, data: { hostname: "evil" } } });
     await emit("native.message", { message: { type: "hello", program: "magpie-companion" } });
@@ -483,6 +523,12 @@ test("A sent export without confirmation reports once on timeout or exit and ign
   delete require.cache[file];
   t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
   require(file);
+  const copy = listeners.get("ui.message")({ view: "dashboard", frame, message: { type: "native", op: "copy", text: "fixture", token: "copy" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes[0].type, "copy");
+  t.mock.timers.tick(4000);
+  await copy;
+  assert.equal(replies[0].error, "COPY_UNCONFIRMED");
   for (const token of ["timeout", "exit"]) {
     const pending = listeners.get("ui.message")({ view: "dashboard", frame, message: { type: "native", op: "export", module: "quotas", token } });
     await new Promise(resolve => setImmediate(resolve));

@@ -199,6 +199,8 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal("icon" in wb.status, false);
   const wbEn = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "en" });
   assert.equal(wbEn.status.value, "Credits left 70.81%");
+  const longest = makeHarness({ quotaData: { data: [{ ...QUOTAS.data[1], windows: [{ name: "Total credits", used: 0.01, remaining: 99.99, limit: 10000, amount: 1, unit: "credits" }] }] } });
+  assert.equal((await longest.api.quotasStatus({ locale: "en" })).status.value, "Credits left 99.99%");
   assert.equal(wbEn.status.value.length <= 24, true, "the English total-credits value still fits 24 characters");
   assert.equal("detail" in wbEn.status, false);
 
@@ -711,6 +713,83 @@ test("P-018 a hidden page sends no debounced search and applies locale, search a
   assert.equal(refresh.getAttribute("data-busy"), null, "busy clears on resume");
   assert.equal(page.doc.querySelector(".stack").getAttribute("data-busy"), "false");
   assert.equal(page.doc.stats.mutations > 0, true);
+});
+
+test("P-018 native results wait for visibility before rendering", async () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("quotas", "", { groups: [], native: { available: true, lan: { ipv4: "192.0.2.1" } } }));
+  for (const [act, result, expected] of [
+    ["native-export", { path: "fixture.md" }, /fixture\.md/],
+    ["native-import", { name: "fixture.txt", bytes: 7, text: "preview" }, /preview/],
+    ["native-port-check", { result: { port: 3425, open: true } }, /3425 · 端口已开放/],
+    ["native-copy", { ok: false, error: "COPY_FAILED" }, /复制失败/]
+  ]) {
+    if (act === "native-port-check") page.doc.querySelector(".native__num").value = "3425";
+    const before = page.posted.length;
+    page.fire(page.doc.querySelector(`[data-act="${act}"]`), "click", { bubbles: true });
+    assert.equal(page.posted.length, before + 1);
+    const { token } = page.posted.at(-1);
+    assert.ok(token);
+    page.hide();
+    page.doc.resetMutations();
+    page.sendPanel({ type: "native", token, ok: true, ...result });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.doc.stats.mutations, 0, act);
+    page.show();
+    assert.match(page.doc.querySelector(".native-card").textContent, expected);
+  }
+});
+
+test("Copy distinguishes refusal, unconfirmed replies and timeout in both locales", async () => {
+  const page = bootPanel({ locale: "en" });
+  page.sendPanel(panelMessage("quotas", "", { groups: [], native: { available: true, lan: { ipv4: "192.0.2.1" } } }));
+  const card = page.doc.querySelector(".native-card");
+  for (const error of ["COPY_FAILED", "COPY_UNCONFIRMED", "timeout", ""]) {
+    page.fire(page.doc.querySelector('[data-act="native-copy"]'), "click", { bubbles: true });
+    if (error === "timeout") { page.emitLocale("zh-CN"); page.win.runTimeouts(); }
+    else page.sendPanel({ type: "native", token: page.posted.at(-1).token, ok: !error, error });
+    await new Promise(resolve => setImmediate(resolve));
+    if (error === "COPY_FAILED") assert.match(card.textContent, /Copy failed/);
+    else if (error === "COPY_UNCONFIRMED") assert.match(card.textContent, /Copy not confirmed/);
+    else if (error) assert.match(card.textContent, /复制结果未确认/);
+    else assert.doesNotMatch(card.textContent, /复制失败|未确认|Copy failed|not confirmed/);
+  }
+});
+
+test("A module switch removes stale injection and export controls while Memory loads", () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("models", "", { models: [], inject: { protocol: "chat" }, native: { available: true } }));
+  const inject = page.doc.querySelector('[data-op="inject"]');
+  const save = page.doc.querySelector('[data-act="native-export"]');
+  assert.ok(inject && save);
+  page.fire(page.doc.querySelector('.tab[data-module="memory"]'), "click", { bubbles: true });
+  const next = page.routes().at(-1);
+  assert.equal(next.route.module, "memory");
+  assert.equal(page.doc.querySelector('[data-op="inject"]'), null);
+  assert.equal(page.doc.querySelector('[data-act="native-export"]'), null);
+  page.fire(inject, "click", { bubbles: true });
+  page.fire(save, "click", { bubbles: true });
+  assert.equal(page.posted.at(-1), next);
+  page.sendPanel(panelMessage("memory", "", { seq: next.seq, entries: [{ id: "m_ok", text: "current memory" }] }));
+  assert.match(page.doc.querySelector("main").textContent, /current memory/);
+});
+
+test("Refresh clears old health and ignores late diagnostics independently of navigation", () => {
+  const page = bootPanel();
+  const ready = page.readies()[0].seq;
+  page.sendPanel(panelMessage("quotas", "", { seq: ready, groups: [] }));
+  const health = (seq, reachable) => page.sendPanel({ type: "nativeStatus", seq, native: { available: true, health: { reachable, magpie: true, status: 401, latencyMs: 4 } } });
+  health(ready, false);
+  const card = page.doc.querySelector(".native-card");
+  assert.match(card.textContent, /网关不可达/);
+  page.fire(page.doc.getElementById("refresh"), "click", { bubbles: true });
+  const seq = page.refreshes()[0].seq;
+  assert.doesNotMatch(card.textContent, /网关不可达/);
+  page.sendPanel(panelMessage("quotas", "", { seq, groups: [] }));
+  health(seq, true);
+  health(ready, false);
+  assert.match(card.textContent, /Magpie 网关可达/);
+  assert.doesNotMatch(card.textContent, /网关不可达/);
 });
 
 test("P-019 in-flight search replies settle while hidden and stale ones never replace newer input or the last search", () => {

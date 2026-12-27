@@ -42,7 +42,8 @@
   let queryDirty = false;
   /** The last route sent, so out-of-order replies from an older module or query are ignored. */
   /** @type {{ module: string, search: boolean, query: string|null }|null} */ let sentRoute = null;
-  let routeSeq = 0;
+  let routeSeq = 0, diagnosticSeq = 0;
+  let copySeq = 0, copyNote = "";
   let refreshBusy = false;
   let booted = false;
   /** A locale change that arrived while hidden, applied once on resume. */
@@ -818,6 +819,7 @@
       if (lan.addresses && lan.addresses.length > 1) buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": lan.addresses.join(", "), key: "copy-all" }, t("nativeCopyAll")));
       buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": (lan.hostname ? lan.hostname + " = " : "") + (lan.addresses || []).join(", "), key: "copy-host" }, t("nativeCopyHost")));
       kids.push(v("div", { style: actionsStyle, key: "lan-actions" }, buttons));
+      if (copyNote) kids.push(v("div", { role: "status", key: "copy-result" }, t(copyNote)));
     }
     if (proxy.httpProxy || proxy.httpsProxy || system.enabled) {
       const text = proxy.httpProxy || proxy.httpsProxy || system.server || "";
@@ -1126,6 +1128,7 @@
     pendingSearch = false;
     queryDirty = false;
     if (module !== state.module) {
+      data = null; // Retire controls from the previous module before changing the active route.
       query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : "";
       state.module = module;
     }
@@ -1144,8 +1147,10 @@
     refreshBusy = true;
     syncRefreshBusy();
     sentRoute = { module: state.module, search: SERVER_SEARCH.includes(state.module) && !detail, query: SERVER_SEARCH.includes(state.module) && !detail ? query : null };
+    if (nativeInfo) nativeInfo = { ...nativeInfo, health: null };
+    diagnosticSeq = ++routeSeq;
     renderMain();
-    send({ type: "refresh", seq: ++routeSeq, ...currentRoute() });
+    send({ type: "refresh", seq: diagnosticSeq, ...currentRoute() });
   }
   /** @param {unknown} next */
   function applyState(next) {
@@ -1171,7 +1176,7 @@
   }
   /** @param {Record<string, any>} action */
   function injectOp(action) {
-    if (injectBusy) return;
+    if (injectBusy || data?.module !== "models" || state.module !== "models") return;
     injectBusy = true;
     hideTip();
     renderMain();
@@ -1258,10 +1263,10 @@
       return;
     }
     if (msg.type === "nativeStatus") {
+      if (msg.seq !== undefined && msg.seq !== diagnosticSeq) return;
       if (msg.native?.available) {
         nativeInfo = { ...nativeInfo, ...msg.native };
-        if (doc.visibilityState === "hidden") deferred = true;
-        else renderMain();
+        renderNativeResult();
       }
       return;
     }
@@ -1337,7 +1342,10 @@
     renderAll();
     chrome();
     syncSearchDom();
-    if (host) send({ type: "ready", seq: ++routeSeq });
+    if (host) {
+      diagnosticSeq = ++routeSeq;
+      send({ type: "ready", seq: diagnosticSeq });
+    }
   }
   /** One resume pass: locale, busy/search and any data that settled while hidden are applied once. */
   function resumeVisible() {
@@ -1377,12 +1385,23 @@
     }
     resumeVisible();
   }
+  function renderNativeResult() {
+    if (doc.visibilityState === "hidden") deferred = true;
+    else renderMain();
+  }
   /** Copy text to the system clipboard through the companion (a click the user made). */
   /** @param {string} text */
   function copyNative(text) {
     const clean = String(text || "").slice(0, 60000);
     if (!clean || !nativeInfo || nativeInfo.available !== true) return;
-    nativeOp("copy", { text: clean });
+    const seq = ++copySeq;
+    nativeOp("copy", { text: clean }).then((reply) => {
+      if (seq !== copySeq) return;
+      const note = reply?.ok ? "" : !reply || reply.error === "COPY_UNCONFIRMED" ? "copyUnknown" : "copyFailed";
+      if (copyNote === note) return;
+      copyNote = note;
+      renderNativeResult();
+    });
   }
   /** Ask the companion whether a port is free or answers; shows the result in the card. */
   /** @param {boolean} free */
@@ -1396,13 +1415,13 @@
     nativeOp("portCheck", free ? { mode: "free", port } : { port, host: "127.0.0.1" }).then((reply) => {
       nativeBusy = false;
       portResult = reply && reply.ok && reply.result ? reply.result : { port, error: (reply && reply.error) || "FAILED" };
-      renderMain();
+      renderNativeResult();
     });
   }
   /** Export the current module to a file through the companion (the script asks where and writes it). */
   /** @param {"md"|"json"} format */
   function exportNative(format) {
-    if (nativeBusy) return;
+    if (nativeBusy || data?.module !== state.module) return;
     const module = state.module;
     nativeBusy = true;
     nativeInfo = { ...nativeInfo, lastExport: null, exportNote: "" };
@@ -1413,7 +1432,7 @@
       const exportNote = reply?.ok ? (reply.partial ? t("exportPartial") + " · " : "") + t("nativeExported", { path: reply.path })
         : !reply || reply.error === "EXPORT_UNCONFIRMED" ? t("exportUnknown") : t("exportFailed", { reason });
       nativeInfo = { ...nativeInfo, lastExport: { module }, exportNote };
-      renderMain();
+      renderNativeResult();
     });
   }
   /** Import a Skill / memory text file the user named in settings; shows a bounded preview. */
@@ -1424,7 +1443,7 @@
     nativeOp("import", {}).then((reply) => {
       nativeBusy = false;
       importResult = reply ? { ok: reply.ok === true, name: reply.name, bytes: reply.bytes, text: reply.text || "", hint: reply.hint || "", error: reply.error || "" } : { ok: false, hint: "" };
-      renderMain();
+      renderNativeResult();
     });
   }
   /** @param {HTMLElement} target */

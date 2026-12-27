@@ -411,6 +411,36 @@ test("M-010 cross-layer duplicate text is refused instead of merging into the wr
   assert.equal(saves(), 1);
 });
 
+test("M-010 keyword saturation needs a conclusive fallback, not a blanket size ban", async () => {
+  for (const pinned of [49, 50]) {
+    const h = makeMemoryHarness([
+      { id: "m_old", text: "release", tags: ["original"] },
+      ...Array.from({ length: pinned }, (_, i) => ({ id: `m_pin${i}`, text: `release ${i}`, pinned: true }))
+    ]);
+    const create = title => h.api.memoryBackend.create(ALPHA, { title });
+    assert.equal((await create("release")).code, pinned === 49 ? "duplicate" : "invalid_response");
+    assert.equal(calls(h, "memory_save").length, 0);
+    assert.deepEqual(h.memories.get("m_old").tags, ["original"]);
+    const created = await create("unrelated");
+    assert.ok(created.ok);
+    assert.equal((await create("unrelated")).entry.id, created.entry.id);
+    assert.equal((await h.api.memoryBackend.create({ layer: "global" }, { title: "release 0" })).entry.id, "m_pin0");
+  }
+});
+
+test("M-010 literal reason suffixes are checked before any cross-layer write", async () => {
+  for (const [body, description] of [["ship (why: ready)", ""], ["one\nship (why: ready)", "actual reason"], ["ship", "ready"]]) {
+    const h = makeMemoryHarness();
+    const draft = { title: "t", body, description };
+    const first = await h.api.memoryBackend.create({ layer: "global" }, draft);
+    assert.ok(first.ok);
+    assert.equal((await h.api.memoryBackend.create(ALPHA, draft)).code, "duplicate");
+    assert.equal(calls(h, "memory_save").length, 1);
+    assert.deepEqual(h.memories.get(first.entry.id).tags, ["kettu"]);
+    assert.equal((await h.api.memoryBackend.create({ layer: "global" }, draft)).entry.id, first.entry.id);
+  }
+});
+
 test("M-011 Magpie line parsing keeps why markers and stored leading-# tags", async () => {
   const h = makeMemoryHarness([
     { id: "m_w", text: "B", why: "a (why: b", tags: ["#todo", "topic"] },

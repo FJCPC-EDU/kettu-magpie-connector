@@ -509,6 +509,7 @@ function parseMemoryBlock(lines) {
   // has no newline. The first marker on that line is the separator, so a why
   // that contains the marker still round-trips. A text whose own last line ends
   // in a literal ` (why: …)` is indistinguishable, as Magpie's line has no escaping.
+  const original = body;
   let why = "";
   const lastBreak = body.lastIndexOf("\n");
   const lastLine = body.slice(lastBreak + 1);
@@ -518,7 +519,10 @@ function parseMemoryBlock(lines) {
     body = (lastBreak >= 0 ? body.slice(0, lastBreak + 1) : "") + lastLine.slice(0, whyAt);
   }
   const time = Date.parse(stamp[1]);
-  return { id: m[1], kind: m[2], where, tags, pinned, text: body, why, updatedAt: Number.isFinite(time) && time >= 0 ? time : 0 };
+  const entry = { id: m[1], kind: m[2], where, tags, pinned, text: body, why, updatedAt: Number.isFinite(time) && time >= 0 ? time : 0 };
+  // Keep ambiguous text for duplicate checks only, not for JSON exports or panel messages.
+  if (original !== body) Object.defineProperty(entry, "originalText", { value: original });
+  return entry;
 }
 /** Memories in Magpie's printed answer, in order. @param {unknown} text @returns {Result[]} */
 function parseMemoryLines(text) {
@@ -1094,16 +1098,7 @@ function quotaStatusItems(groups, options = {}) {
   let value;
   if (picked.length === 1) {
     const bar = picked[0];
-    const label = labelOf(bar, 40);
-    const amount = amountOf(bar);
-    const tail = ` ${word} ${amount}`;
-    const labeled = bar.total === true;
-    value = labeled && label ? `${label}${tail}` : `${word} ${amount}`;
-    if (value.length > 24) {
-      const room = Math.max(0, 24 - tail.length);
-      const short = room > 1 ? cutText(label, room - 1).replace(/\s+$/, "") + "…" : "";
-      value = short ? `${short}${tail}` : `${word} ${amount}`;
-    }
+    value = `${bar.total === true ? labelOf(bar, 40) + " " : ""}${word} ${amountOf(bar)}`;
   } else {
     value = mergedStatusValue(picked.map((bar) => ({ label: labelOf(bar, 40), amount: amountOf(bar) })), word);
   }
@@ -1252,12 +1247,14 @@ function createPluginApi(options = {}) {
     return parseResponse(response.response.body);
   }
   /** @type {Map<string, { at: number, value: Result }>} */ const cache = new Map();
+  let libraryRevision = 0;
   /** @param {string} key @param {number} ttl @param {() => Promise<Result>} load @returns {Promise<Result>} */
   async function cached(key, ttl, load) {
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < ttl) return hit.value;
+    const revision = libraryRevision;
     const value = await load();
-    if (!value.code) cache.set(key, { at: Date.now(), value });
+    if (!value.code && (key !== "mcp-tools" || revision === libraryRevision)) cache.set(key, { at: Date.now(), value });
     return value;
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
@@ -1435,11 +1432,11 @@ function createPluginApi(options = {}) {
       const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000 });
       if (result.code) return result;
       const list = object(result.result) && Array.isArray(result.result.tools) ? result.result.tools : null;
-      if (!list) return fail("RESPONSE_INVALID", "MCP hub did not answer a tool list");
+      if (!list || (result.result.nextCursor != null && result.result.nextCursor !== "")) return fail("RESPONSE_INVALID", "MCP hub did not answer a complete tool list");
       /** @type {Record<string, Result[]>} */ const tools = {};
       let own = 0;
       for (const tool of list) {
-        if (!object(tool) || typeof tool.name !== "string" || !tool.name) continue;
+        if (!object(tool) || !str(tool.name) || /\s|^__|__$/.test(tool.name)) return fail("RESPONSE_INVALID", "Invalid MCP tool name");
         const item = { name: tool.name, description: cutText(str(tool.description).replace(/\s+/g, " ").trim(), 120) };
         const cut = tool.name.indexOf("__");
         if (cut <= 0) { own += 1; continue; }
@@ -1517,10 +1514,12 @@ function createPluginApi(options = {}) {
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listResources(input = {}) {
     const off = disabled(); if (off) return off;
-    if (input.fresh) { cache.delete("mcp-tools"); cache.delete("library"); callCounts.clear(); }
+    if (input.fresh) { libraryRevision++; cache.delete("mcp-tools"); cache.delete("library"); callCounts.clear(); }
+    const revision = libraryRevision;
     const hit = cache.get("library");
     if (input.reuse && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
     const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs } : {});
+    if (revision !== libraryRevision) return cache.get("library")?.value || fail("GATEWAY_UNAVAILABLE", "Library refresh superseded");
     if (result.code) { states.resources = { status: result.code === "UNSUPPORTED" ? "unavailable" : "error", code: result.code }; return result; }
     if (!Array.isArray(result.resources)) return fail("RESPONSE_INVALID", "Expected resource list");
     const rejected = result.resources.filter(unsafeResource);
@@ -3005,18 +3004,24 @@ function createPluginApi(options = {}) {
   }
   /** @param {{layer:string, tag:string|null}} layer @param {Input} prepared @param {string} norm @returns {Promise<Result>} */
   async function createChecked(layer, prepared, norm) {
-    // Wordless text needs a list fallback. Never let a failed check turn into a mutating merge.
-    const checks = [{ query: norm }, ...(layer.tag ? [{ tags: [layer.tag] }] : []), {}];
-    for (const check of checks) {
+    // A full keyword page (like wordless text) needs a conclusive global fallback.
+    const search = { query: norm }, globalList = {};
+    let needsGlobal = !/[\p{L}\p{N}]/u.test(norm);
+    for (const check of [search, ...(layer.tag ? [{ tags: [layer.tag] }] : []), globalList]) {
       const scan = await memorySearch({ ...check, limit: 50 });
       if (scan.code) return memoryFailure(scan);
-      const same = scan.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm);
-      if (same) {
-        if (!memoryTagsMatchLayer(same.tags, layer)) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
-        break;
+      let exact = false;
+      for (const entry of scan.entries) {
+        const same = memoryNorm(entry.text) === norm;
+        const raw = entry.originalText && memoryNorm(entry.originalText);
+        // A literal marker can itself be followed by an actual reason.
+        if (!same && !(raw && raw.startsWith(norm) && /^[.。!！ ]*(?: \(why: |$)/.test(raw.slice(norm.length)))) continue;
+        if (!memoryTagsMatchLayer(entry.tags, layer)) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
+        if (same && !raw) exact = true;
       }
-      const incompleteFallback = !check.query && !check.tags && scan.partial && !/[\p{L}\p{N}]/u.test(norm);
-      if (scan.reduced || incompleteFallback) return memoryFailure(fail("RESPONSE_INVALID", "Incomplete duplicate check; memory not saved"));
+      if (exact) break;
+      if (check === search && scan.partial) needsGlobal = true;
+      if (scan.reduced || (check === globalList && scan.partial && needsGlobal)) return memoryFailure(fail("RESPONSE_INVALID", "Incomplete duplicate check; memory not saved"));
     }
     /** @type {Input} */ const args = { text: prepared.text, kind: "fact", scope: "global" };
     if (prepared.why) args.why = prepared.why;
@@ -3148,7 +3153,7 @@ function createPluginApi(options = {}) {
   /** @returns {Promise<Result|null>} */
   async function nativeGatewayHealth() {
     const origin = originOf(defaultOrigin);
-    if (!origin) return null;
+    if (!origin || buildRequest({}).code || (await credential()).code) return null;
     const health = await nativeCall("gatewayProbe", { origin }, NATIVE_TIMEOUT_MS + 1000);
     if (!health) return null;
     return { origin, reachable: health.reachable === true, status: num(health.status) || 0, magpie: health.magpie === true, latencyMs: num(health.latencyMs) || 0, reason: cutText(str(health.reason), 40) };
@@ -3207,26 +3212,31 @@ function createPluginApi(options = {}) {
     /** @param {string} slug @param {unknown} payload */
     const offer = (slug, payload) => {
       const text = form === "json" ? JSON.stringify(payload, null, 2) : str(payload);
-      if (utf8Length(text) > EXPORT_MAX_BYTES) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_BYTES });
-      return { version: 1, module: id, format: form, slug, name: exportBaseName(`magpie-${slug}-${stamp}`) + (form === "json" ? ".json" : ".md"), text, bytes: utf8Length(text) };
+      const bytes = utf8Length(text);
+      if (bytes > EXPORT_MAX_BYTES) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_BYTES });
+      return { version: 1, module: id, format: form, slug, name: exportBaseName(`magpie-${slug}-${stamp}`) + (form === "json" ? ".json" : ".md"), text, bytes };
     };
     const line = (/** @type {unknown} */ v) => str(v).replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|").trim();
     if (id === "quotas") {
       const result = await readQuotas({ fresh: input.fresh === true });
       if (result.code) return result;
       const groups = quotaPageGroups(result.entries, result.entries.length);
+      if (form === "json") return offer("quotas", { at: new Date().toISOString(), groups });
       const lines = ["# Magpie 额度", "", `导出时间：${new Date().toISOString()}`, ""];
+      const account = (/** @type {string} */ name, /** @type {boolean} */ failed, /** @type {boolean} */ cached) =>
+        `- 账号 ${line(name)}${failed ? "（读取失败）" : cached ? "（缓存）" : ""}`;
       for (const group of groups) {
         lines.push(`## ${line(group.name)}${group.plan ? `（${line(group.plan)}）` : ""}`);
+        if (group.account) lines.push(account(group.account, !!group.errors, group.cached));
         for (const bar of group.bars) lines.push(`- ${bar.name || "额度"}：已用 ${fmtAmount(bar.used)}%，剩余 ${fmtAmount(bar.remaining)}%${bar.resetsAt ? `，重置 ${fmtTime(bar.resetsAt)}` : ""}`);
         for (const item of group.items) {
-          lines.push(`- 账号 ${line(item.name)}${item.failed ? "（读取失败）" : ""}${item.balance ? `：${line(item.balance)}` : ""}`);
+          lines.push(account(item.name, item.failed, item.cached) + (item.balance ? `：${line(item.balance)}` : ""));
           for (const bar of item.bars) lines.push(`  - ${bar.name || "额度"}：已用 ${fmtAmount(bar.used)}%，剩余 ${fmtAmount(bar.remaining)}%`);
         }
         if (group.balance && !group.bars.length) lines.push(`- 余额：${line(group.balance)}`);
         lines.push("");
       }
-      return offer("quotas", form === "json" ? { at: new Date().toISOString(), groups } : lines.join("\n"));
+      return offer("quotas", lines.join("\n"));
     }
     if (id === "usage") {
       const result = await getUsage({ fresh: input.fresh === true });
@@ -3565,7 +3575,7 @@ if (typeof kettu !== "undefined") {
   // ---- Tier 3 native companion client (lazy start, id correlation, timeout, bounded restart) ----
   /** Whether this Kettu host offers the native program calls at all. */
   const hasNativeApi = () => typeof kettu.call === "function";
-  /** @type {Map<string, { resolve: (value: any) => void, timer: any, write: boolean }>} */ const nativePending = new Map();
+  /** @type {Map<string, { resolve: (value: any) => void, timer: any, write: boolean, expire: () => void }>} */ const nativePending = new Map();
   let nativeSeq = 0;
   /** Running state as the script understands it from native.start/exit events. */
   let nativeRunning = false;
@@ -3587,11 +3597,14 @@ if (typeof kettu !== "undefined") {
       const id = `n${++nativeSeq}`;
       const write = message.type === "writeFile";
       let sent = false;
-      const timer = setTimeout(() => {
+      const expire = () => {
         nativePending.delete(id);
-        resolve(write && sent ? fail("EXPORT_UNCONFIRMED", "Write not confirmed") : null);
-      }, timeoutMs);
-      nativePending.set(id, { resolve, timer, write });
+        if (sent && write) return resolve(fail("EXPORT_UNCONFIRMED", "Write not confirmed"));
+        if (sent && message.type === "copy") return resolve(fail("COPY_UNCONFIRMED", "Copy not confirmed"));
+        resolve(null);
+      };
+      const timer = setTimeout(expire, timeoutMs);
+      nativePending.set(id, { resolve, timer, write, expire });
       ensure.then((ok) => {
         if (!nativePending.has(id)) return;
         if (!ok) throw new Error("Native start failed");
@@ -3626,7 +3639,7 @@ if (typeof kettu !== "undefined") {
   function onNativeExited(raw) {
     const info = object(raw) ? raw : {};
     nativeRunning = false;
-    for (const [id, held] of nativePending) { clearTimeout(held.timer); held.resolve(held.write ? fail("EXPORT_UNCONFIRMED", "Write not confirmed") : null); nativePending.delete(id); }
+    for (const held of nativePending.values()) { clearTimeout(held.timer); held.expire(); }
     const outcome = str(info.outcome) || "ended";
     if (nativeRestartTimer) { clearTimeout(nativeRestartTimer); nativeRestartTimer = null; }
     if (outcome === "stopped" || outcome === "down") { nativeUnavailableUntil = Date.now() + 60000; return; }
@@ -3758,11 +3771,36 @@ if (typeof kettu !== "undefined") {
     }
     return api;
   }
-/** The switches the panel keeps between openings; a storage that cannot be read is simply none. */
-async function panelStored() {
-  try { return (await runtime()).panelState(await kettu.call("storage.get", PANEL_KEY)); }
-  catch { return {}; }
-}
+  // Serialize only storage edits, never quota reads or module loading.
+  let panelWrites = Promise.resolve();
+  let preferenceRevision = 0;
+  async function panelStored() {
+    try { return (await runtime()).panelState(await kettu.call("storage.get", PANEL_KEY)); }
+    catch { return {}; }
+  }
+  /** @param {Input} changes @param {string} [module] @param {string} [query] */
+  function updatePanel(changes, module, query) {
+    if ("pinned" in changes || "mode" in changes) preferenceRevision++;
+    const write = panelWrites.then(async () => {
+      const stored = await panelStored();
+      const next = panelState({ ...stored, ...changes, ...(module ? { module, query: { ...stored.query, [module]: query || "" } } : {}) });
+      await kettu.call("storage.set", PANEL_KEY, next);
+      return next;
+    });
+    panelWrites = write.then(() => {}, () => {});
+    return write;
+  }
+  /** Reuse the reading, but not a stale pin or mode, after an overlapping preference write.
+   * @param {string} locale @param {number} [revision] @param {Result} [answer] */
+  async function currentStatus(locale, revision = -1, answer = /** @type {Result} */ ({})) {
+    while (revision !== preferenceRevision) {
+      revision = preferenceRevision;
+      await panelWrites;
+      const state = await panelStored();
+      answer = { ...await (await runtime()).quotasStatus({ state, locale }), state: resolvePanelState(state, null) };
+    }
+    return { revision, state: answer.state, status: panelStatusValue(answer) };
+  }
   /** The injection switches and last results, kept apart from the panel's own switches. */
   async function injectStored() {
     return injectState(await kettu.call("storage.get", INJECT_KEY));
@@ -3831,14 +3869,20 @@ async function panelStored() {
       } else if (held) await applySchedule(0);
     } catch {}
   }
+  // Frame-local sequence numbers cannot order command changes shared by all panels.
+  let commandRevision = 0, pendingCatalog = 0;
+  const changedCommands = new Set();
   /** Runs at most one command sync at a time; a later force waits for the next call. */
   /** @type {Promise<any>|null} */
   let syncing = null;
   /** Maps the gateway's Library skills and MCP servers to Kettu slash commands (the script's own added commands
    * only), keeps what changed and drops what left the Library. Everything runs through the gateway tools.
    * @param {boolean} force @param {Result} [snapshot] @returns {Promise<Result>} */
-  async function syncCommands(force, snapshot) {
-    if (syncing) return force ? syncing.then(() => syncCommands(true, snapshot)) : syncing;
+  async function syncCommands(force, snapshot, revision = force ? ++commandRevision : commandRevision) {
+    const stale = () => revision !== commandRevision;
+    const skipped = { ok: true, skipped: true };
+    if (stale() || (!force && pendingCatalog)) return skipped;
+    if (syncing) return force ? syncing.then(() => syncCommands(true, snapshot, revision)) : syncing;
     syncing = (async () => {
       /** @type {Result} */ let state = {};
       try { const kept = await kettu.call("storage.get", COMMANDS_KEY); if (object(kept)) state = kept; } catch {}
@@ -3846,7 +3890,9 @@ async function panelStored() {
       const stamp = new Date().toISOString();
       try {
         const runtimeApi = await runtime();
+        if (stale()) return skipped;
         const catalog = await runtimeApi.commandCatalog(snapshot);
+        if (stale()) return skipped;
         if (catalog.code) { await kettu.call("storage.set", COMMANDS_KEY, { ...state, at: stamp, error: hideInjectError(catalog) }); return { ok: false, code: catalog.code }; }
         const plan = buildCommandPlan(catalog);
         const existingRaw = await kettu.call("extensions.list", { kind: "command" });
@@ -3857,15 +3903,25 @@ async function panelStored() {
         for (const command of plan) {
           const hash = shortHash(command.text);
           hashes[command.name] = hash;
-          if (previous[command.name] === hash && existing.includes(command.name)) continue;
+          if (stale()) return skipped;
+          if (!changedCommands.has(command.name) && previous[command.name] === hash && existing.includes(command.name)) continue;
+          // An in-flight add may succeed after supersession, before its hash was recorded.
+          changedCommands.add(command.name);
           await kettu.call("extensions.addCommand", { name: command.name, text: command.text });
           added += 1;
         }
         const wanted = new Set(plan.map((command) => command.name));
-        for (const name of existing) if (!wanted.has(name)) { await kettu.call("extensions.remove", { kind: "command", name }); removed += 1; }
+        for (const name of existing) if (!wanted.has(name)) {
+          if (stale()) return skipped;
+          await kettu.call("extensions.remove", { kind: "command", name });
+          removed += 1;
+        }
+        if (stale()) return skipped;
         await kettu.call("storage.set", COMMANDS_KEY, { at: stamp, count: plan.length, added, removed, hashes, error: "" });
+        changedCommands.clear();
         return { ok: true, count: plan.length, added, removed };
       } catch (error) {
+        if (stale()) return skipped;
         const text = cutText((error instanceof Error ? error.message : String(error)).replace(/\s+/g, " "), 160);
         try { await kettu.call("storage.set", COMMANDS_KEY, { ...state, at: stamp, error: text }); } catch {}
         return { ok: false, error: text };
@@ -3905,9 +3961,12 @@ async function panelStored() {
     if (!object(request) || request.view !== PANEL_VIEW || typeof request.frame !== "string" || !/^[0-9a-f]{32}$/.test(request.frame)) return undefined;
     const message = object(request.message) ? request.message : {};
     const locale = str(request.locale) || "zh-CN";
+    const route = object(message.route) ? message.route : null;
+    const refreshing = message.type === "refresh" && (route?.module === "skill" || route?.module === "mcp");
+    const revision = refreshing ? ++commandRevision : 0;
+    if (refreshing) pendingCatalog = revision;
     try {
       const runtimeApi = await runtime();
-      const route = object(message.route) ? message.route : null;
       const query = typeof message.query === "string" ? message.query : undefined;
       if (message.type === "inject") {
         const op = str(message.op);
@@ -3923,44 +3982,50 @@ async function panelStored() {
           ({ state, listed } = await runInjection(op === "read" ? "fetch" : "manual", locale));
         } else return { ignored: true };
         // Registration can outlive navigation. Only route/state events persist preferences and change slots.
+        const version = preferenceRevision;
+        await panelWrites;
         const said = await runtimeApi.panelMessage(await panelStored(), { route: { module: "models" } }, locale, { fresh: true, inject: state, listed });
-        await kettu.call("ui.postMessage", { ...said, seq: message.seq }, { frame: request.frame });
+        const current = await currentStatus(locale, version, said);
+        await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq }, { frame: request.frame });
         return { sent: true };
       }
       if (message.type === "native") return await nativePanelOp(message, locale, request.frame);
-      const stored = await panelStored();
+      const changes = object(message.state) ? message.state : {};
       if (message.type === "state") {
-        const state = runtimeApi.panelState({ ...stored, ...(object(message.state) ? message.state : {}) });
-        await kettu.call("storage.set", PANEL_KEY, state);
-        const seen = await runtimeApi.quotasStatus({ state, locale, fresh: false });
+        const writing = updatePanel(changes);
+        const version = preferenceRevision;
+        const state = await writing;
+        const seen = await runtimeApi.quotasStatus({ state, locale });
+        if (version !== preferenceRevision) return { saved: true };
         const status = panelStatusValue(seen);
-        try { await kettu.call("ui.postMessage", { type: "status", status, state: runtimeApi.resolvePanelState(state, null) }, { frame: request.frame }); } catch {}
-        await pushStatusSlots(status);
+        try { await kettu.call("ui.postMessage", { type: "status", status, state: resolvePanelState(state, null) }, { frame: request.frame }); } catch {}
+        if (version === preferenceRevision) await pushStatusSlots(status);
         return { saved: true };
       }
       if (message.type !== "ready" && message.type !== "route" && message.type !== "refresh") return { ignored: true };
-      let next = stored;
-      if (message.type === "route" && route) {
-        const module = MODULES.some((item) => item.id === route.module) ? str(route.module) : "quotas";
-        next = runtimeApi.panelState({ ...stored, ...(object(message.state) ? message.state : {}), module, query: { ...(object(stored.query) ? stored.query : {}), [module]: query || "" } });
-        await kettu.call("storage.set", PANEL_KEY, next);
+      const writing = message.type === "route" && route
+        ? updatePanel(changes, MODULES.some(item => item.id === route.module) ? str(route.module) : "quotas", query)
+        : panelWrites.then(panelStored);
+      const version = preferenceRevision;
+      const next = await writing;
+      let library;
+      if (refreshing) {
+        library = revision === commandRevision ? await runtimeApi.listResources({ fresh: true })
+          : fail("GATEWAY_UNAVAILABLE", "Library refresh superseded");
       }
-      const library = message.type === "refresh" && route && (route.module === "skill" || route.module === "mcp")
-        ? await runtimeApi.listResources({ fresh: true }) : undefined;
       const module = route?.module || (object(next) && next.module);
       const inject = module === "models" ? await injectStored() : undefined;
       const said = await runtimeApi.panelMessage(next, { route, query }, locale, { library, fresh: message.type === "refresh", inject });
-      await kettu.call("ui.postMessage", { ...said, seq: message.seq }, { frame: request.frame });
-      const status = panelStatusValue(said);
-      await pushStatusSlots(status);
-      // The slash-command mapping follows the Library: checked when the panel opens, forced on a Skill/MCP refresh.
-      if (message.type === "ready") {
+      const current = await currentStatus(locale, version, said);
+      await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq }, { frame: request.frame });
+      if (message.type === "ready" || message.type === "refresh") {
         runtimeApi.nativeStatus().then((/** @type {Result} */ native) => {
-          if (native.available) return kettu.call("ui.postMessage", { type: "nativeStatus", native }, { frame: request.frame });
+          if (native.available) return kettu.call("ui.postMessage", { type: "nativeStatus", seq: message.seq, native }, { frame: request.frame });
         }).catch(() => {});
-        syncCommands(false).catch(() => {});
       }
-      else if (library) syncCommands(true, library).catch(() => {});
+      if (current.revision === preferenceRevision) await pushStatusSlots(current.status);
+      if (message.type === "ready") syncCommands(false).catch(() => {});
+      else if (library) syncCommands(true, library, revision).catch(() => {});
       return { sent: true };
     } catch (error) {
       // The page is told why, so it can show it; the listener still answers, or the page is stopped.
@@ -3969,6 +4034,8 @@ async function panelStored() {
       const hint = injecting ? (/^en/i.test(locale) ? "Cannot confirm injection settings or schedule. Refresh and retry." : "无法确认注入设置或调度，请刷新后重试。") : "PAGE_FAILED";
       try { await kettu.call("ui.postMessage", { type: "panel", module, query: message.query, seq: message.seq, ok: false, code: injecting ? "INJECT_STATE_FAILED" : "PAGE_FAILED", hint }, { frame: request.frame }); } catch {}
       return { failed: true };
+    } finally {
+      if (refreshing && pendingCatalog === revision) pendingCatalog = 0;
     }
   });
   /** Clicking the composer status line opens the Magpie panel: Kettu asks slot.run because the
@@ -4001,9 +4068,7 @@ async function panelStored() {
     if (!bar && !island) return undefined;
     const locale = str(request.locale) || "zh-CN";
     try {
-      const runtimeApi = await runtime();
-      const answer = await runtimeApi.quotasStatus({ state: await panelStored(), locale, fresh: false });
-      const item = panelStatusValue(answer);
+      const { status: item } = await currentStatus(locale);
       return item ? { ...item, refreshSeconds: 15 } : null;
     } catch {
       return {

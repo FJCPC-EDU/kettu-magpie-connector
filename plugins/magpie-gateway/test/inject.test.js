@@ -186,6 +186,126 @@ test("I-007 the models panel carries the injection state", async () => {
   assert.equal(message.models.length, 5, "the models panel still lists the gateway's catalogue");
 });
 
+test("Shared bindings order catalog writes and apply current quota preferences across frames", async (t) => {
+  const file = require.resolve("../sh.kettu/main.js");
+  const handlers = new Map(), installed = new Map(), edits = [], posted = [], slots = [];
+  const storage = new Map([["commands", { at: new Date().toISOString() }]]);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let skills = [], hub = { tools: [] }, listGate, addGate, quotaGate;
+  globalThis.kettu = {
+    on(name, fn) { handlers.set(name, fn); },
+    async call(name, arg, value) {
+      if (name === "settings.get") return ORIGIN;
+      if (name === "settings.secret") return "test-key";
+      if (name === "storage.get") return storage.get(arg);
+      if (name === "storage.set") { storage.set(arg, value); return; }
+      if (name === "ui.postMessage") { posted.push(arg); return 1; }
+      if (name === "ui.setItem") { slots.push(value); return; }
+      if (name === "extensions.list") { await listGate; return [...installed.values()]; }
+      if (name === "extensions.addCommand") { edits.push("+" + arg.name); await addGate; installed.set(arg.name, arg); return; }
+      if (name === "extensions.remove") { edits.push("-" + arg.name); installed.delete(arg.name); return; }
+      if (name === "network.fetch") {
+        const path = new URL(arg).pathname;
+        if (path.endsWith("/quotas")) await quotaGate;
+        const body = path.endsWith("/skills") ? { skills: await skills }
+          : path.endsWith("/hub") ? { jsonrpc: "2.0", id: 1, result: await hub }
+          : path.endsWith("/quotas") ? { data: [{ provider: "sample", name: "Sample", windows: [{ used: 12, remaining: 88, name: "week" }] }] } : {};
+        return { status: 200, headers: {}, body: JSON.stringify(body) };
+      }
+      if (name === "native.start") throw new Error("mock has no companion");
+      return null;
+    }
+  };
+  delete require.cache[file];
+  t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
+  require(file);
+  const page = (message, frame = "a") => handlers.get("ui.message")({ view: "dashboard", frame: frame.repeat(32), message, locale: "en" });
+  const refresh = async (module = "skill", frame) => {
+    assert.deepEqual(await page({ type: "refresh", route: { module }, seq: 1 }, frame), { sent: true });
+    await tick();
+  };
+  hub = { tools: [{ name: "one__read" }, { name: "two__read" }] };
+  await refresh();
+  assert.deepEqual([...installed.keys()].sort(), ["mcp-one", "mcp-two"]);
+  for (hub of [{ tools: [{ name: "one__read" }, {}] }, { tools: [{ name: "one__read" }], nextCursor: "more" }]) {
+    edits.length = 0;
+    await refresh();
+    assert.ok(storage.get("commands").error);
+    assert.deepEqual(edits, []);
+    assert.equal(installed.size, 2);
+  }
+  hub = { tools: [] };
+  await refresh();
+  assert.equal(installed.size, 0);
+  assert.equal(storage.get("commands").error, "");
+
+  for (const oldFirst of [false, true]) {
+    const oldName = oldFirst ? "old-a" : "old-b", latest = oldFirst ? "current-a" : "current-b";
+    const oldSkills = Promise.withResolvers(), oldHub = Promise.withResolvers(), newSkills = Promise.withResolvers();
+    skills = oldSkills.promise;
+    hub = oldHub.promise;
+    edits.length = 0;
+    const old = refresh();
+    await tick();
+    skills = newSkills.promise;
+    hub = { tools: [{ name: latest + "__read" }] };
+    const newer = refresh("skill", "b");
+    await tick();
+    const releaseOld = async () => {
+      oldSkills.resolve([{ name: oldName }]);
+      oldHub.resolve({ tools: [{ name: oldName + "__read" }] });
+      await old;
+    };
+    if (oldFirst) { await releaseOld(); assert.deepEqual(edits, []); }
+    newSkills.resolve([{ name: latest }]);
+    await newer;
+    if (!oldFirst) await releaseOld();
+    assert.deepEqual([...installed.keys()].sort(), [latest, "mcp-" + latest].sort());
+    assert.ok(edits.every(edit => !edit.includes(oldName)));
+    assert.equal(storage.get("commands").count, 2);
+    await page({ type: "route", route: { module: "mcp" }, query: "read" });
+    assert.deepEqual(posted.at(-1).servers.map(s => s.name), [latest], "library and tool caches agree");
+  }
+  // Supersede a sync in extensions.list and another one already waiting in the queue.
+  const blocked = Promise.withResolvers();
+  listGate = blocked.promise;
+  hub = { tools: [] };
+  edits.length = 0;
+  for (const name of ["first", "second", "last"]) { skills = [{ name }]; await refresh(); }
+  blocked.resolve();
+  await tick();
+  assert.deepEqual([...installed.keys()], ["last"]);
+  assert.deepEqual(edits.filter(edit => edit.startsWith("+")), ["+last"]);
+  const adding = Promise.withResolvers();
+  addGate = adding.promise;
+  skills = [{ name: "last", description: "temporary" }, { name: "stale" }];
+  await refresh();
+  assert.equal(edits.at(-1), "+last");
+  skills = [{ name: "last" }];
+  await refresh();
+  adding.resolve();
+  await tick();
+  assert.equal(edits.includes("+stale"), false);
+  assert.equal(installed.get("last").text.includes("temporary"), false);
+
+  for (const changes of [{ pinned: "none" }, { pinned: "auto", mode: "used" }]) {
+    const gate = Promise.withResolvers();
+    quotaGate = gate.promise;
+    const slow = refresh("quotas");
+    await tick();
+    await page({ type: "state", state: changes }, "b");
+    gate.resolve();
+    await slow;
+    const response = posted.at(-1);
+    assert.equal(response.module, "quotas");
+    assert.equal(response.groups.length, 1);
+    assert.equal(response.state.pinned, changes.pinned);
+    assert.deepEqual(response.status, slots.at(-1));
+    if (changes.pinned === "none") assert.equal(response.status, null);
+    else assert.equal(response.status.value, "used 12%");
+  }
+});
+
 test("I-008 the Kettu binding injects providers, schedules auto injection, maps commands and answers the status bar", async () => {
   const listeners = new Map();
   const storage = new Map();
