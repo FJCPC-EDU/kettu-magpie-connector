@@ -1550,6 +1550,52 @@ test("One stalled status section preserves completed reads and only falls back f
   }
 });
 
+test("Status timeout uses the newest successful section even when another section failed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const models = view => view.fields.find(row => row.label === "Models").value;
+  for (const overlap of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const status = () => api.viewData("status", {}, { locale: "en" });
+    const original = host.network.request, gate = Promise.withResolvers();
+    let pass = 1, attempts = 0;
+    host.network.request = async req => {
+      if (req.path === "/v1/models") {
+        const count = pass;
+        attempts++;
+        if (count === 1 && overlap) await gate.promise;
+        if (count === 3) return new Promise(() => {});
+        return { status: 200, headers: {}, body: JSON.stringify({ data: Array.from({ length: count }, (_, i) => ({ id: `model-${i}` })) }) };
+      }
+      if ((pass === 2 && req.path === "/mcp/magpie/memory") || pass === 3) return { status: 403, headers: {}, body: "{}" };
+      return original(req);
+    };
+    const first = status();
+    await new Promise(resolve => setImmediate(resolve));
+    if (!overlap) {
+      assert.equal(models(await first), "1");
+      t.mock.timers.tick(61000);
+    }
+    pass = 2;
+    const second = await status();
+    assert.equal(models(second), "2");
+    assert.match(second.fields.find(row => row.label === "Memories (latest)").value, /AUTH_UNAUTHORIZED/);
+    if (overlap) { gate.resolve(); assert.equal(models(await first), "2"); }
+    else t.mock.timers.tick(61000);
+    pass = 3;
+    const slow = status();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 3, "the partial snapshot cannot block another read");
+    t.mock.timers.tick(5000);
+    const fallback = await slow;
+    assert.equal(models(fallback), "2 (cached)");
+    assert.equal(fallback.badges[0].text, "Connection failed", "cached counts alone do not prove connectivity");
+    pass = 4;
+    assert.equal(models(await status()), "4");
+    assert.equal(models(await status()), "4");
+    assert.equal(attempts, 4, "only the complete recovery snapshot was reused");
+  }
+});
+
 test("The five-second status request timer uses the prior count and permits immediate recovery", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
   const field = (view, label) => view.fields.find(row => row.label === label).value;

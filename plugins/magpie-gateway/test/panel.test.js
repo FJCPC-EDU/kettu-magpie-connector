@@ -788,6 +788,22 @@ test("The preview echoes Models request numbers so Fetch unlocks the controls an
   preview.postMessage(page.refreshes()[0]);
   assert.equal(replies.at(-1).seq, page.refreshes()[0].seq);
   assert.equal(fetch().disabled, false);
+
+  page.fire(page.doc.querySelector('.tab[data-module="usage"]'), "click", { bubbles: true });
+  preview.postMessage(page.routes().at(-1));
+  const costs = () => page.doc.querySelector("main").textContent;
+  assert.match(costs(), /\$6\.12/);
+  page.fire(page.doc.querySelector('[data-value="cny"]'), "click", { bubbles: true });
+  const currency = page.routes().at(-1);
+  assert.equal(currency.state.currency, "cny");
+  preview.postMessage(currency);
+  assert.equal(replies.at(-1).seq, currency.seq);
+  assert.equal(replies.at(-1).state.currency, "cny");
+  assert.equal(page.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+  assert.match(costs(), /¥44\.06/);
+  assert.doesNotMatch(costs(), /\$6\.12/);
+  preview.postMessage({ ...currency, state: { currency: "invalid" } });
+  assert.equal(replies.at(-1).state.currency, "cny");
 });
 
 test("A Models refresh waits for registration and shows success or failure without duplicate writes", () => {
@@ -1119,15 +1135,18 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     // Drive two independent pages through the real binding, including their stale local switches.
     storage.set("panel", { module: "quotas", pinned: "auto", mode: "remaining", currency: "usd" });
     const a = bootPanel(), b = bootPanel();
-    const deliver = async (panel, key) => {
+    const capture = async (panel, key) => {
       const message = panel.posted.at(-1);
       const frame = (panel === a ? "c" : "d").repeat(32);
       if (key) assert.deepEqual(Object.keys(message.state), [key]);
       await answer("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" });
       const [reply, target] = posted.at(-1);
       assert.equal(target.frame, frame);
-      panel.sendPanel(reply);
+      assert.equal(reply.prefSeq, message.prefSeq);
+      return reply;
     };
+    const deliver = async (panel, key) => panel.sendPanel(await capture(panel, key));
+    const pin = panel => panel.doc.getElementById("pin-select").value;
     await deliver(a);
     await deliver(b);
     const change = (panel, selector, props) => {
@@ -1142,10 +1161,17 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     await deliver(b, "auto");
     assert.equal(storage.get("panel").pinned, "none");
     assert.equal(setItems.at(-1)[1], null);
+    assert.equal(pin(a), "none");
+    assert.equal(pin(b), "none", "the Auto acknowledgement also updates the untouched pin");
+    change(b, "#refresh");
+    await deliver(b);
+    assert.equal(pin(b), "none");
     change(a, '[data-value="used"]');
     await deliver(a, "mode");
     change(b, '[data-group="workbuddy"]');
     await deliver(b, "opened");
+    assert.equal(b.doc.querySelector('[data-value="used"]').getAttribute("aria-pressed"), "true");
+    assert.equal(a.doc.getElementById("auto").checked, true);
     change(a, '.tab[data-module="usage"]');
     await deliver(a);
     change(a, '[data-value="cny"]');
@@ -1154,6 +1180,32 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     await deliver(b, "onlyWarn");
     const saved = storage.get("panel");
     assert.deepEqual([saved.pinned, saved.mode, saved.currency, saved.auto, saved.onlyWarn, ...saved.opened], ["none", "used", "cny", true, true, "workbuddy"]);
+    assert.equal(setItems.at(-1)[1], null);
+    assert.equal(b.doc.querySelector('.tab[data-module="quotas"]').getAttribute("aria-selected"), "true", "A's saved Usage route cannot move B");
+    assert.equal(a.doc.querySelector('.tab[data-module="usage"]').getAttribute("aria-selected"), "true");
+
+    // A refresh already read the stored settings when B selects a new pin.
+    change(a, "#auto", { checked: false });
+    await deliver(a, "auto");
+    change(b, "#refresh");
+    const oldRefresh = await capture(b);
+    change(b, "#pin-select", { value: "auto" });
+    b.sendPanel(oldRefresh);
+    assert.equal(pin(b), "auto", "the pending pin survives an older refresh");
+    assert.equal(b.doc.getElementById("auto").checked, false, "unrelated fields still synchronize");
+    const olderAck = await capture(b, "pinned");
+    change(b, "#pin-select", { value: "provider:codex" });
+    await deliver(b, "pinned");
+    b.sendPanel(olderAck);
+    assert.equal(pin(b), "provider:codex", "an older acknowledgement cannot roll back a newer edit");
+    change(a, '.tab[data-module="quotas"]');
+    await deliver(a);
+    assert.equal(pin(a), "provider:codex", "acknowledged local choices do not stay locked");
+    change(a, "#pin-select", { value: "none" });
+    await deliver(a, "pinned");
+    change(b, "#refresh");
+    await deliver(b);
+    assert.equal(pin(b), "none");
     assert.equal(setItems.at(-1)[1], null);
 
   } finally {

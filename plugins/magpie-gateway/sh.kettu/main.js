@@ -40,10 +40,12 @@ function safeDetail(value) {
   message = message.replace(/([?&]k=)[^&\s]+/gi, "$1<redacted>").replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer <redacted>");
   return message.slice(0, 400);
 }
+function oversizedResponse() { return fail("RESPONSE_INVALID", "Response exceeds text limit", { tooLarge: true }); }
 /** @param {string} body @param {Input} [options] @returns {Result} */
 function parseResponse(body, options = {}) {
   try {
-    if (typeof body !== "string" || bytes(body) > Math.min(options.maxBytes || MAX_BYTES, MAX_BYTES)) return fail("RESPONSE_INVALID", "Response exceeds text limit");
+    if (typeof body !== "string") return fail("RESPONSE_INVALID", "Expected response text");
+    if (bytes(body) > Math.min(options.maxBytes || MAX_BYTES, MAX_BYTES)) return oversizedResponse();
     const value = JSON.parse(body);
     if (!object(value)) return fail("RESPONSE_INVALID", "Expected JSON object");
     for (const key of options.required || []) if (!(key in value)) return fail("RESPONSE_INVALID", "Required response field absent");
@@ -1151,8 +1153,9 @@ function createPluginApi(options = {}) {
   let lastSkillSource = "";
   /** @type {"used"|"remaining"} */ let quotaDisplayMode = "remaining";
   let statusRevision = 0;
-  /** The last summaries the plugin page read, reused for a moment and if a later read does not finish in time. */
-  /** @type {{ at: number, revision: number, sections: Result }|null} */ let statusLast = null;
+  // Only a complete snapshot is reusable, but each successful count can back a later timeout.
+  /** @type {{ at: number, revision: number, sections: Result, complete: boolean }|null} */ let statusLast = null;
+  /** @type {Record<string, Result>} */ const statusGood = {};
   /** @type {"usd"|"cny"} */ let currencyMode = "usd";
   const fxState = { rate: 0, at: 0, tried: 0 };
   /** USD → CNY rate, fetched lazily only when costs are shown in yuan. @returns {Promise<number>} */
@@ -1250,6 +1253,8 @@ function createPluginApi(options = {}) {
     } catch (err) {
       if (input.deadline !== undefined && timedOut) return fail("STATUS_TIMEOUT", "Status read timed out");
       const detail = safeDetail(err);
+      // Kettu rejects oversized replies before returning a body (docs/api/errors, Network).
+      if (/; read it in parts with network\.open\.?$/i.test(detail) || /^(?:network\.fetch: )?(?:the )?response(?: body)? (?:is )?(?:too large|(?:exceeds|larger than) (?:256 ?Ki?B|262,?144 bytes))\.?$/i.test(detail)) return oversizedResponse();
       return fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later", detail ? { origin, detail } : { origin });
     }
     finally { clearTimeout(timer); if (controller) controllers.delete(controller); if (input.signal) input.signal.removeEventListener("abort", abort); }
@@ -2633,11 +2638,13 @@ function createPluginApi(options = {}) {
         : { ok: true, count: Array.isArray(modelsResult.models) ? modelsResult.models.length : models.size };
       sections.quotas = quotasResult.code ? { ok: false, code: str(quotasResult.code) }
         : { ok: true, cached: !!quotasResult.cached, providers: new Set(quotasResult.entries.map((/** @type {Input} */ entry) => str(entry.provider) || str(entry.name))).size, accounts: quotasResult.entries.length };
-      if (resourcesResult.code) sections.resources = { ok: false, code: str(resourcesResult.code) };
+      if (resourcesResult.code) sections.resources = sections.mcp = { ok: false, code: str(resourcesResult.code) };
       else {
         const list = Array.isArray(resourcesResult.resources) ? resourcesResult.resources : [];
         const skills = list.filter((/** @type {Input} */ item) => item.type === "skill");
-        sections.resources = { ok: true, hubError: resourcesResult.hubError, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size, mcp: list.filter((/** @type {Input} */ item) => item.type === "mcp").length };
+        sections.resources = { ok: true, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size };
+        sections.mcp = resourcesResult.hubError ? { ok: false, code: str(resourcesResult.hubError) }
+          : { ok: true, count: list.filter((/** @type {Input} */ item) => item.type === "mcp").length };
       }
       sections.memory = memoryResult.code ? { ok: false, code: str(memoryResult.code) }
         : { ok: true, partial: !!memoryResult.partial, count: Array.isArray(memoryResult.entries) ? memoryResult.entries.length : 0 };
@@ -2645,7 +2652,7 @@ function createPluginApi(options = {}) {
     };
     if (options.includeNative && Date.now() < deadline) options.nativeRead = nativeStatus({ deadline }).catch(() => null);
     /** @type {Result} */ let sections;
-    if (statusLast && Date.now() - statusLast.at < STATUS_SNAPSHOT_MS) sections = statusLast.sections;
+    if (statusLast?.complete && Date.now() - statusLast.at < STATUS_SNAPSHOT_MS) sections = statusLast.sections;
     else {
       const budget = { timeoutMs: STATUS_READ_TIMEOUT_MS, deadline };
       const keys = ["models", "quotas", "resources", "memory"];
@@ -2660,17 +2667,12 @@ function createPluginApi(options = {}) {
       if (statusLast && statusLast.revision > revision) sections = statusLast.sections;
       else {
         sections = sectionsOf(answers);
-        const complete = keys.every(key => sections[key].ok) && !sections.resources.hubError;
-        for (const key of keys) {
-          const prior = statusLast?.sections[key];
-          if (sections[key].code === "STATUS_TIMEOUT" && prior?.ok) sections[key] = { ...prior, cached: true };
+        const complete = Object.values(sections).every(section => section.ok);
+        for (const [key, section] of Object.entries(sections)) {
+          if (section.ok && revision === statusRevision) statusGood[key] = section;
+          if (section.code === "STATUS_TIMEOUT" && statusGood[key]) sections[key] = { ...statusGood[key], cached: true };
         }
-        // A Hub timeout need not discard the live Skill count from the same library read.
-        const prior = statusLast?.sections.resources;
-        if (sections.resources.hubError === "STATUS_TIMEOUT" && prior?.ok && !prior.hubError) {
-          sections.resources = { ...sections.resources, hubError: null, mcp: prior.mcp, mcpCached: true };
-        }
-        if (complete && revision === statusRevision) statusLast = { at: Date.now(), revision, sections };
+        if (revision === statusRevision) statusLast = { at: Date.now(), revision, sections, complete };
       }
     }
     const connected = Object.values(sections).some(item => item.ok && !item.cached);
@@ -2687,7 +2689,7 @@ function createPluginApi(options = {}) {
       field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) + (sections.quotas.cached ? cachedNote : "") : failedText("quotas", sections.quotas)),
       field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) + (sections.models.cached ? cachedNote : "") : failedText("models", sections.models)),
       field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) + (sections.resources.cached ? cachedNote : "") : failedText("resources", sections.resources)),
-      field(t("MCP 服务", "MCP servers"), sections.resources.hubError ? failedText("resources", { code: sections.resources.hubError }) : sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) + (sections.resources.cached || sections.resources.mcpCached ? cachedNote : "") : failedText("resources", sections.resources)),
+      field(t("MCP 服务", "MCP servers"), sections.mcp.ok ? t(`${sections.mcp.count} 个`, `${sections.mcp.count}`) + (sections.mcp.cached ? cachedNote : "") : failedText("resources", sections.mcp)),
       field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) + (sections.memory.partial ? t("（部分）", " (partial)") : "") + (sections.memory.cached ? cachedNote : "") : failedText("memory", sections.memory)),
       field(t("模型注入", "Model injection"), injectionText),
       field(t("插件版本", "Plugin version"), version, true)
@@ -2883,7 +2885,7 @@ function createPluginApi(options = {}) {
       if (result.code) {
         // A page of full memory lines can pass the plugin's 256 KiB response cap;
         // ask for fewer lines so large memories still list instead of failing.
-        if (limit > 1 && result.code === "RESPONSE_INVALID" && /exceeds/i.test(str(result.message))) { limit = Math.max(1, Math.floor(limit / 2)); continue; }
+        if (limit > 1 && result.code === "RESPONSE_INVALID" && result.tooLarge === true) { limit = Math.max(1, Math.floor(limit / 2)); continue; }
         return result;
       }
       const text = result.text.trim();
@@ -3023,7 +3025,8 @@ function createPluginApi(options = {}) {
       if (result.code) throw memoryReadError(result);
       const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
       if (found) return cacheMemoryEntry(found);
-      partial = !!result.partial;
+      // A cached first line may have changed elsewhere. Only an ID hit can resolve a partial first page.
+      partial ||= !!result.partial;
     }
     if (partial) throw new Error("Incomplete memory lookup: the search returned only a partial page");
     return null;
@@ -3848,7 +3851,7 @@ if (typeof kettu !== "undefined") {
   }
   /** @param {Input} changes @param {string} [module] @param {string} [query] */
   function updatePanel(changes, module, query) {
-    if ("pinned" in changes || "mode" in changes) preferenceRevision++;
+    if (Object.keys(changes).length) preferenceRevision++;
     const write = panelWrites.then(async () => {
       const stored = await panelStored();
       const next = panelState({ ...stored, ...changes, ...(module ? { module, query: { ...stored.query, [module]: query || "" } } : {}) });
@@ -4051,6 +4054,7 @@ if (typeof kettu !== "undefined") {
     const message = object(request.message) ? request.message : {};
     const locale = str(request.locale) || "zh-CN";
     const route = object(message.route) ? message.route : null;
+    const prefSeq = Number.isSafeInteger(message.prefSeq) ? message.prefSeq : undefined;
     const refreshing = message.type === "refresh" && (route?.module === "skill" || route?.module === "mcp");
     const revision = refreshing ? ++commandRevision : 0;
     if (refreshing) pendingCatalog = revision;
@@ -4075,7 +4079,7 @@ if (typeof kettu !== "undefined") {
         await panelWrites;
         const said = await runtimeApi.panelMessage(await panelStored(), { route: { module: "models" } }, locale, { fresh: true, inject: state, listed });
         const current = await currentStatus(locale, version, said);
-        await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq }, { frame: request.frame });
+        await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq, prefSeq }, { frame: request.frame });
         return { sent: true };
       }
       if (message.type === "native") return await nativePanelOp(message, locale, request.frame);
@@ -4085,11 +4089,9 @@ if (typeof kettu !== "undefined") {
         const version = preferenceRevision;
         const state = await writing;
         const seen = await runtimeApi.quotasStatus({ state, locale });
-        if (version !== preferenceRevision) return { saved: true };
-        const status = panelStatusValue(seen);
-        const reading = runtimeApi.quotaRevision;
-        try { await kettu.call("ui.postMessage", { type: "status", status, state: resolvePanelState(state, null) }, { frame: request.frame }); } catch {}
-        await pushStatusSlots(status, version, reading);
+        const current = await currentStatus(locale, version, { ...seen, state: resolvePanelState(state, null) });
+        try { await kettu.call("ui.postMessage", { type: "status", status: current.status, state: current.state, prefSeq }, { frame: request.frame }); } catch {}
+        if (version === current.revision) await pushStatusSlots(current.status, version, current.reading);
         return { saved: true };
       }
       if (message.type !== "ready" && message.type !== "route" && message.type !== "refresh") return { ignored: true };
@@ -4107,7 +4109,7 @@ if (typeof kettu !== "undefined") {
       const inject = module === "models" ? await injectStored() : undefined;
       const said = await runtimeApi.panelMessage(next, { route, query }, locale, { library, fresh: message.type === "refresh", inject });
       const current = await currentStatus(locale, version, said);
-      await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq }, { frame: request.frame });
+      await kettu.call("ui.postMessage", { ...said, state: { ...current.state, module: said.module }, status: current.status, seq: message.seq, prefSeq }, { frame: request.frame });
       if (message.type === "ready" || message.type === "refresh") {
         runtimeApi.nativeStatus().then((/** @type {Result} */ native) => {
           if (native.available) return kettu.call("ui.postMessage", { type: "nativeStatus", seq: message.seq, native }, { frame: request.frame });

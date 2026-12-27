@@ -492,6 +492,38 @@ test("M-013 oversized search pages retry with fewer lines under the 256 KiB cap"
   assert.equal(context.total, 25);
 });
 
+test("Only oversized host responses shrink memory searches, down to one row at most", async () => {
+  for (const size of [43, 44]) {
+    const h = makeMemoryHarness(Array.from({ length: size }, (_, i) => ({ id: `m_${i}`, text: "字".repeat(2000) })));
+    const request = h.host.network.request;
+    h.host.network.request = async req => {
+      const response = await request(req);
+      if (Buffer.byteLength(response.body) > 256 * 1024) throw new Error("The response exceeds 256 KB; read it in parts with network.open");
+      return response;
+    };
+    Object.assign(h.host, core.createGatewayAdapters(h.api));
+    const page = await h.api.panelData({ module: "memory" });
+    assert.equal(page.entries.length, size === 43 ? 43 : 25);
+    assert.equal(!!page.partial, size === 44);
+    assert.deepEqual(calls(h, "memory_search").map(p => p.arguments.limit), size === 43 ? [50] : [50, 25]);
+    const json = await h.api.exportPayload("memory", { format: "json" });
+    assert.equal(json.partial, size === 44);
+    if (size === 43) assert.equal(json.code, "EXPORT_TOO_LARGE", "the complete page exceeds the independent 200000-byte file limit");
+    else assert.equal(JSON.parse(json.text).entries.length, 25);
+  }
+  const large = makeMemoryHarness([], { fail() { throw new Error("Response body too large"); } });
+  assert.equal((await large.api.memorySearch({ limit: 50 })).code, "RESPONSE_INVALID");
+  assert.deepEqual(calls(large, "memory_search").map(p => p.arguments.limit), [50, 25, 12, 6, 3, 1]);
+  for (const message of ["offline", "timeout", "The arguments are too large", "Request body too large", "Response time exceeds limit"]) {
+    const h = makeMemoryHarness([], { fail() { throw new Error(message); } });
+    assert.equal((await h.api.memorySearch({ limit: 50 })).code, "GATEWAY_UNAVAILABLE");
+    assert.equal(calls(h, "memory_search").length, 1);
+  }
+  const invalid = makeMemoryHarness([], { fail: () => ({ status: 200, headers: {}, body: null }) });
+  assert.equal((await invalid.api.memorySearch({ limit: 50 })).code, "RESPONSE_INVALID");
+  assert.equal(calls(invalid, "memory_search").length, 1);
+});
+
 test("Cold memory lookup preserves partial after the 256 KiB retry and layer filter", async () => {
   const scope = { layer: "global" };
   for (const size of [43, 44]) {
@@ -556,8 +588,32 @@ test("A cached ID missing from a full first-line search is inconclusive, not del
   for (let i = 19; i < 50; i++) h.memories.get(`m_pin${i}`).text = `other ${i}`;
   assert.equal((await backend.get(scope, "m_old")).id, "m_old", "ID on a full 20-row search page still resolves");
   h.memories.delete("m_old");
+  await assert.rejects(backend.get(scope, "m_old"), /incomplete/i, "a complete keyword miss cannot prove absence from a full layer");
+  h.memories.delete("m_pin49"); // 49 remaining entries: now the layer read is complete.
   assert.equal(await backend.get(scope, "m_old"), null);
   assert.deepEqual(await backend.delete(scope, "m_old"), { ok: true, deleted: false });
+});
+
+test("An external rename cannot turn a partial layer lookup into a confirmed miss", async () => {
+  for (const pinned of [49, 50]) {
+    const h = makeMemoryHarness([{ id: "m_live", text: "former title" },
+      ...Array.from({ length: pinned }, (_, i) => ({ id: `m_pin${i}`, text: `pin ${i}`, pinned: true }))]);
+    const scope = { layer: "global" }, backend = h.api.memoryBackend;
+    assert.equal((await backend.list(scope, { query: "former" })).items[0].id, "m_live");
+    h.memories.get("m_live").text = "renamed record";
+    if (pinned === 49) assert.equal((await backend.get(scope, "m_live")).title, "renamed record");
+    else {
+      await assert.rejects(backend.get(scope, "m_live"), /incomplete/i);
+      await assert.rejects(backend.update(scope, "m_live", { title: "edit" }), /incomplete/i);
+      await assert.rejects(backend.delete(scope, "m_live"), /incomplete/i);
+      assert.equal(calls(h, "memory_search").at(-1).arguments.query, "former title");
+      assert.equal((await backend.list(scope, { query: "renamed" })).items[0].id, "m_live");
+      assert.equal((await backend.get(scope, "m_live")).id, "m_live");
+    }
+    assert.equal(calls(h, "memory_save").length, 0);
+    assert.equal(calls(h, "memory_forget").length, 0);
+    assert.equal(h.memories.get("m_live").status, "active");
+  }
 });
 
 test("M05 a failed lookup beyond the first page never becomes not_found", async () => {

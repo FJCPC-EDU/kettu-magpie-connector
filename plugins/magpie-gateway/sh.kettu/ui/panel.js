@@ -29,7 +29,9 @@
   let query = "";
   // A page inside Kettu has asked for its data and is waiting; one opened elsewhere never gets any.
   let busy = host !== null;
-  let dirty = false;
+  // Switch writes do not invalidate in-flight route data. Order their snapshots separately.
+  let prefSeq = 0, appliedPrefs = 0;
+  const pendingPrefs = new Map();
   /** A panel (or status) reply arrived while hidden and still waits for the visible flush. */
   let deferred = false;
   let previewDeferred = false;
@@ -1093,8 +1095,15 @@
     searchTimer = window.setTimeout(runSearch, 300);
   }
 
-  /** @param {unknown} message */
-  function send(message) { if (host) { try { host.postMessage(message); } catch {} } }
+  /** @param {Record<string, any>} message */
+  function send(message) {
+    if (!host) return;
+    if (message.type !== "native") {
+      message.prefSeq = ++prefSeq;
+      if (message.state) for (const key of Object.keys(message.state)) pendingPrefs.set(key, prefSeq);
+    }
+    try { host.postMessage(message); } catch {}
+  }
   /** Send one companion request through the script; resolves null without the native companion. */
   /** @param {string} op @param {Record<string, any>} [fields] @returns {Promise<Record<string, any>|null>} */
   function nativeOp(op, fields) {
@@ -1116,7 +1125,6 @@
   }
   // Another frame may already have changed any switch this event did not touch.
   function save(key) {
-    dirty = true;
     send({ type: "state", state: { [key]: state[key] } });
   }
   /** The route the panel shows now, with the keyword of the current module. */
@@ -1162,18 +1170,26 @@
     renderMain();
     send({ type: "refresh", seq: diagnosticSeq, ...currentRoute() });
   }
-  /** @param {unknown} next */
-  function applyState(next) {
-    if (!next || typeof next !== "object") return;
-    const value = /** @type {Record<string, any>} */ (next);
-    if (MODULES.includes(value.module)) state.module = value.module;
+  /** @param {Record<string, any>} msg */
+  function applyPreferences(msg) {
+    const seq = msg.prefSeq || 0;
+    if (seq < appliedPrefs) return false;
+    const value = { ...msg.state };
+    for (const [key, edit] of pendingPrefs) {
+      if (edit > seq) delete value[key];
+      else if (key in value) pendingPrefs.delete(key);
+    }
+    if (msg.state) appliedPrefs = seq;
+    if (!pendingPrefs.has("pinned") && !pendingPrefs.has("mode")) status = msg.status && typeof msg.status === "object" ? msg.status : null;
+    const { mode, currency, onlyWarn, opened } = state;
     if (value.mode === "used" || value.mode === "remaining") state.mode = value.mode;
     if (value.currency === "usd" || value.currency === "cny") state.currency = value.currency;
     if (typeof value.auto === "boolean") state.auto = value.auto;
     if (typeof value.onlyWarn === "boolean") state.onlyWarn = value.onlyWarn;
     if (typeof value.pinned === "string") state.pinned = value.pinned;
     if (Array.isArray(value.opened)) state.opened = value.opened.filter((id) => typeof id === "string");
-    if (value.query && typeof value.query === "object") for (const key of SERVER_SEARCH) if (typeof value.query[key] === "string") state.query[key] = value.query[key];
+    return state.module === "usage" ? currency !== state.currency : state.module === "quotas" &&
+      (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i]));
   }
   /** @param {string} id */
   function toggleGroup(id) {
@@ -1266,10 +1282,10 @@
     if (!message || typeof message !== "object") return;
     const msg = /** @type {Record<string, any>} */ (message);
     if (msg.type === "status") {
-      status = msg.status && typeof msg.status === "object" ? msg.status : null;
-      if (!dirty && msg.state) applyState(msg.state);
-      if (doc.visibilityState === "hidden") { previewDeferred = true; return; }
-      renderPreview();
+      const redraw = applyPreferences(msg);
+      if (doc.visibilityState === "hidden") { if (redraw) deferred = true; else previewDeferred = true; return; }
+      if (redraw) renderAll();
+      else { renderPreview(); syncChrome(); }
       return;
     }
     if (msg.type === "nativeStatus") {
@@ -1311,11 +1327,12 @@
     const pressed = active && active.getAttribute ? active.getAttribute("data-value") : null;
     data = msg;
     if (msg.native && typeof msg.native === "object" && msg.native.available === true) nativeInfo = msg.native;
-    status = msg.status && typeof msg.status === "object" ? msg.status : null;
     busy = false;
     refreshBusy = false;
-    // The stored state only fills a panel the user has not changed yet; afterwards the panel leads.
-    if (!dirty && msg.state) applyState(msg.state);
+    // Only the accepted route, never another frame's saved tab, selects this page.
+    if (MODULES.includes(msg.module)) state.module = msg.module;
+    if (!sentRoute && msg.state?.query) for (const key of SERVER_SEARCH) if (typeof msg.state.query[key] === "string") state.query[key] = msg.state.query[key];
+    applyPreferences(msg);
     if (SERVER_SEARCH.includes(msg.module)) {
       const serverQuery = normQuery(msg.query);
       state.query[msg.module] = serverQuery;
