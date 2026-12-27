@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.22.0");
+  assert.equal(manifest.version, "0.22.1");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -198,18 +198,21 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
   const scheduled = [];
   const cancelled = [];
   let networkCalls = 0;
+  const paths = [];
+  let blockRegister, failCall, hubTimeout = false;
   const emit = (name, payload) => Promise.all([...(listeners.get(name) || [])].map((listener) => listener(payload)));
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
       calls.push(name);
+      if (failCall === name && (!name.startsWith("storage.") || args[0] === "inject")) throw new Error("simulated failure");
       if (name === "settings.get") return ORIGIN;
       if (name === "settings.secret") return "test-key";
       if (name === "storage.get") return storage.has(args[0]) ? JSON.parse(JSON.stringify(storage.get(args[0]))) : null;
       if (name === "storage.set") { storage.set(args[0], JSON.parse(JSON.stringify(args[1]))); return null; }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
       if (name === "ui.setItem") { setItems.push(args); return null; }
-      if (name === "providers.register") { registered.push(args[0]); return { provider: `p0123456789ab-${args[0].id}` }; }
+      if (name === "providers.register") { registered.push(args[0]); if (blockRegister) await blockRegister; return { provider: `p0123456789ab-${args[0].id}` }; }
       if (name === "providers.list") return [{ id: "p0123456789ab-magpie", name: "Magpie", endpoints: {}, models: [] }];
       if (name === "extensions.list") return addedCommands.map((item) => ({ kind: "command", name: item.name, description: "", on: true, agents: "all" }));
       if (name === "extensions.addCommand") { addedCommands.push(args[0]); return { kind: "command", name: args[0].name, description: "", on: true, agents: "all" }; }
@@ -220,6 +223,8 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
       if (name === "network.fetch") {
         networkCalls += 1;
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
+        paths.push(p);
+        if (hubTimeout && p === "/mcp/magpie/hub") throw new Error("timeout");
         let rpc = null;
         if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }] }
@@ -253,6 +258,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(registered[0].baseUrl, `${ORIGIN}/v1`);
     assert.equal(registered[0].keySetting, "credential");
     assert.deepEqual(registered[0].models.map((model) => model.id), ["group/china", "ar/gemini-4-neon"]);
+    assert.equal(paths.filter(path => path === "/v1/models").length, 1, "M19 inject and redraw use one catalogue");
     const injected = posted[posted.length - 1][0];
     assert.equal(injected.module, "models");
     assert.equal(injected.inject.last.ok, true);
@@ -262,7 +268,9 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
 
     assert.deepEqual(await page({ type: "inject", op: "protocol", protocol: "responses" }), { sent: true });
     assert.equal(storage.get("inject").protocol, "responses");
+    paths.length = 0;
     assert.deepEqual(await page({ type: "inject", op: "read" }), { sent: true });
+    assert.equal(paths.filter(path => path === "/v1/models").length, 1, "M19 fetch and redraw use one catalogue");
     assert.equal(posted[posted.length - 1][0].inject.fetched.ok, true);
     assert.equal(posted[posted.length - 1][0].inject.fetched.count, 5, "the fetch reports the gateway catalogue as listed; injection later keeps the chat models Kettu accepts");
 
@@ -299,12 +307,24 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(islandItem.refreshSeconds, 15, "the macOS island line answers with the same compact quota");
     assert.equal((await emit("slot.item", { slot: "island.item", id: "other", locale: "zh-CN" })).find(Boolean), undefined);
 
+    paths.length = 0;
     // A refresh of the Skill module forces a command sync: the Library's skills and MCP servers become /commands.
     assert.deepEqual(await page({ type: "refresh", route: { module: "skill" } }), { sent: true });
     for (let i = 0; i < 100 && !(storage.get("commands") && storage.get("commands").added); i++) await new Promise((done) => setTimeout(done, 5));
     assert.deepEqual(addedCommands.map((command) => command.name).sort(), ["mcp-github", "mcp-magpie-memory", "ponytail"]);
     assert.equal(storage.get("commands").count, 3);
     assert.equal(removedCommands.length, 0);
+    for (const path of ["/mcp/magpie/hub", "/v1/magpie/admin/library/skills", "/v1/magpie/admin/library/instructions"]) {
+      assert.equal(paths.filter(p => p === path).length, 1, `M18 refresh and command sync share ${path}`);
+    }
+    hubTimeout = true;
+    await page({ type: "refresh", route: { module: "skill" } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(posted.at(-1)[0].sources.length, "M07 skills remain readable");
+    assert.ok(storage.get("commands").error);
+    assert.equal(removedCommands.length, 0);
+    assert.equal(storage.get("commands").count, 3);
+    hubTimeout = false;
 
     // The plugin page is a native detail view carrying the stored injection state, while the HTML panel no longer answers it.
     const ids = ext.views.map((view) => view.id);
@@ -321,7 +341,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
     assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.0");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.1");
     assert.equal("actions" in status, false, "the status view draws no buttons of its own");
     assert.deepEqual(ext.actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"]);
 
@@ -341,6 +361,39 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(listed.code, undefined);
     assert.equal(listed.tools.length, 2);
     assert.equal(JSON.stringify(posted).includes("test-key"), false);
+
+    // M09/M11: complete an old auto registration after changing both controls.
+    let release;
+    blockRegister = new Promise(resolve => { release = resolve; });
+    const wake = emit("background.wake", { name: "magpie-auto-inject" });
+    await new Promise(resolve => setImmediate(resolve));
+    const registrations = registered.length;
+    await page({ type: "inject", op: "protocol", protocol: "chat" });
+    await page({ type: "inject", op: "auto", minutes: 0 });
+    release();
+    await wake;
+    assert.equal(storage.get("inject").last.protocol, "responses");
+    assert.equal(storage.get("inject").protocol, "chat");
+    assert.equal(storage.get("inject").autoMinutes, 0);
+    await page({ type: "refresh", route: { module: "models" } });
+    await emit("background.wake", { name: "magpie-auto-inject" });
+    assert.equal(registered.length, registrations, "refresh is read-only and auto stays off");
+    for (const failure of ["storage.get", "background.schedule", "storage.set"]) {
+      failCall = failure;
+      const previous = storage.get("inject");
+      assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 7 }), { failed: true });
+      assert.equal(posted.at(-1)[0].code, "INJECT_STATE_FAILED");
+      assert.deepEqual(storage.get("inject"), previous);
+    }
+    assert.equal(cancelled.length, 3, "M10 failed persistence cancels the new schedule");
+    failCall = null;
+    await page({ type: "inject", op: "auto", minutes: 7 });
+    failCall = "background.cancel";
+    assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 0 }), { failed: true });
+    assert.equal(storage.get("inject").autoMinutes, 7);
+    failCall = null;
+    await page({ type: "inject", op: "auto", minutes: 0 });
+    assert.equal(storage.get("inject").autoMinutes, 0);
     assert.equal(JSON.stringify(storage).includes("test-key"), false);
   } finally {
     delete globalThis.kettu;

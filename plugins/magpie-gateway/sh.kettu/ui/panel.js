@@ -42,13 +42,14 @@
   let queryDirty = false;
   /** The last route sent, so out-of-order replies from an older module or query are ignored. */
   /** @type {{ module: string, search: boolean, query: string|null }|null} */ let sentRoute = null;
+  let routeSeq = 0;
   let refreshBusy = false;
   let booted = false;
   /** A locale change that arrived while hidden, applied once on resume. */
   let pendingLocale = false;
   let composing = false;
   let injectBusy = false;
-  /** Tier 3: the companion's answers (LAN/proxy/gateway health) sent once with the first panel reply. */
+  /** Tier 3: the companion's answers (LAN/proxy/gateway health) delivered independently after the first panel reply. */
   let nativeInfo = null;
   /** Pending panel-initiated companion requests (port check, export, import, copy). */
   /** @type {Record<string, (reply: Record<string, any>) => void>} */ const nativeWaiting = {};
@@ -526,7 +527,7 @@
     { key: "calls", icon: ICONS.activity, field: (/** @type {Record<string, any>} */ m) => M.num(m.calls) || 0 },
     { key: "cost", icon: ICONS.dollar, field: (/** @type {Record<string, any>} */ m) => M.num(m.cost) || 0 },
     { key: "credits", icon: ICONS.spark, field: (/** @type {Record<string, any>} */ m) => M.num(m.credits) || 0 },
-    { key: "tokens", icon: ICONS.database, field: (/** @type {Record<string, any>} */ m) => (M.num(m.input) || 0) + (M.num(m.output) || 0) + (M.num(m.cacheRead) || 0) + (M.num(m.cacheWrite) || 0) },
+    { key: "tokens", icon: ICONS.database, field: M.tokenTotal },
     { key: "cacheRate", icon: ICONS.bolt }
   ];
   function usageTilesV() {
@@ -823,7 +824,7 @@
       kids.push(row(t("nativeProxy"), text ? text + (system.enabled && system.server && system.server !== text ? " · " + t("nativeSystem") + " " + system.server : "") : t("nativeNone"), "proxy"));
     }
     if (health) {
-      kids.push(row(t("nativeGateway"), health.reachable ? (health.magpie ? t("nativeGwUp") : t("nativeGwOther")) + " · HTTP " + (health.status || "?") + " · " + health.latencyMs + " ms" : t("nativeGwDown"), "health"));
+      kids.push(row(t("nativeGateway"), health.reason === "https-tcp-only" ? t("nativeTcpOnly") : health.reachable ? (health.magpie ? t("nativeGwUp") : t("nativeGwOther")) + " · HTTP " + (health.status || "?") + " · " + health.latencyMs + " ms" : t("nativeGwDown"), "health"));
     }
     // Port check: whether a local port of the Magpie gateway answers.
     kids.push(v("div", { style: rowStyle, key: "port" },
@@ -835,7 +836,7 @@
       ])));
     if (portResult) {
       const said = portResult.error ? t("nativePortFailed") : portResult.free === true || portResult.free === false ? (portResult.free ? t("nativePortIsFree") : t("nativePortInUse")) : (portResult.open ? t("nativePortOpen") : t("nativePortClosed"));
-      const extra = portResult.gateway ? (portResult.gateway.magpie ? " · " + t("nativeGwUp") : portResult.gateway.reachable ? " · " + t("nativeGwOther") : " · " + t("nativeGwDown")) : "";
+      const extra = portResult.gateway ? (portResult.gateway.reason === "https-tcp-only" ? " · " + t("nativeTcpOnly") : portResult.gateway.magpie ? " · " + t("nativeGwUp") : portResult.gateway.reachable ? " · " + t("nativeGwOther") : " · " + t("nativeGwDown")) : "";
       kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "port-result" }, String(portResult.port) + " · " + said + extra));
     }
     // Export / Import (only on modules that hold data).
@@ -845,7 +846,7 @@
         v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "md" }, t("nativeExportMd")),
         v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "json" }, t("nativeExportJson")),
         v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-import" }, t("nativeImport"))));
-      if (nativeInfo.lastExport && nativeInfo.lastExport.module === state.module) kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "export-result" }, String(nativeInfo.exportNote || nativeInfo.lastExport.path)));
+      if (nativeInfo.lastExport && nativeInfo.lastExport.module === state.module) kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "export-result" }, nativeInfo.exportNote));
       if (importResult) {
         kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, key: "import-result" }, importResult.ok ? t("nativeImportDone", { name: importResult.name || "", bytes: importResult.bytes || 0 }) : t("nativeImportFailed") + (importResult.hint ? "：" + importResult.hint : "")));
         if (importResult.ok && importResult.text) kids.push(v("pre", { class: "doc", key: "import-preview" }, String(importResult.text).slice(0, 4000)));
@@ -862,10 +863,11 @@
     }
     if (!data.ok) {
       const said = model.errorText(data.code);
-      const text = [said.text || data.hint || "", said.code].filter(Boolean).join(" · ");
+      const text = [data.code === "MEMORY_PARTIAL" ? t("memoryPartial") : data.hint || said.text || "", said.code].filter(Boolean).join(" · ");
       return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) })], crumb: "" };
     }
     const view = data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
+    if (data.partial) view.body.unshift(v("p", { role: "status", key: "partial" }, t("memoryPartial")));
     const native = nativeCardV();
     if (native) view.body = [native, ...view.body];
     return view;
@@ -1101,7 +1103,7 @@
         window.clearTimeout(timer);
         resolve(reply);
       };
-      const timer = window.setTimeout(() => finish(null), 8000);
+      const timer = window.setTimeout(() => finish(null), op === "export" ? 30000 : 8000);
       nativeWaiting[token] = finish;
       send({ type: "native", op, token, ...(fields || {}) });
     });
@@ -1133,7 +1135,7 @@
     hideTip();
     renderAll();
     chrome();
-    send({ type: "route", ...currentRoute(), state: switches || null });
+    send({ type: "route", seq: ++routeSeq, ...currentRoute(), state: switches || null });
   }
   function back() { go({ module: state.module }); }
   function refresh() {
@@ -1143,7 +1145,7 @@
     syncRefreshBusy();
     sentRoute = { module: state.module, search: SERVER_SEARCH.includes(state.module) && !detail, query: SERVER_SEARCH.includes(state.module) && !detail ? query : null };
     renderMain();
-    send({ type: "refresh", ...currentRoute() });
+    send({ type: "refresh", seq: ++routeSeq, ...currentRoute() });
   }
   /** @param {unknown} next */
   function applyState(next) {
@@ -1173,7 +1175,7 @@
     injectBusy = true;
     hideTip();
     renderMain();
-    send({ type: "inject", ...action });
+    send({ type: "inject", seq: ++routeSeq, ...action });
   }
   function submitAuto(input) {
     const value = Math.floor(Number(input.value));
@@ -1255,18 +1257,29 @@
       renderPreview();
       return;
     }
+    if (msg.type === "nativeStatus") {
+      if (msg.native?.available) {
+        nativeInfo = { ...nativeInfo, ...msg.native };
+        if (doc.visibilityState === "hidden") deferred = true;
+        else renderMain();
+      }
+      return;
+    }
     if (msg.type === "native") {
       const token = typeof msg.token === "string" ? msg.token : "";
       const waiting = token && nativeWaiting[token];
       if (waiting) waiting(msg);
       return;
     }
-    if (msg.type !== "panel") return;
+    if (msg.type !== "panel" || (msg.seq !== undefined && msg.seq !== routeSeq)) return;
     // A reply for an older route (another module, an older query, or a detail after a list) must not take over.
     if (sentRoute) {
       if (msg.module !== sentRoute.module) return;
       if (sentRoute.search && normQuery(msg.query) !== normQuery(sentRoute.query)) return;
-      if (!sentRoute.search && SERVER_SEARCH.includes(sentRoute.module) && isListReply(msg)) return;
+      if (msg.seq === undefined && msg.ok && SERVER_SEARCH.includes(sentRoute.module)) {
+        if (sentRoute.search !== isListReply(msg)) return;
+        if (detail && (detail.source !== (msg.source || "") || detail.name !== (msg.name || "") || detail.id !== (msg.entry?.id || ""))) return;
+      }
     }
     const active = doc.activeElement;
     const hadFocus = active && active !== doc.body && active.getAttribute ? active.getAttribute("data-key") : null;
@@ -1324,7 +1337,7 @@
     renderAll();
     chrome();
     syncSearchDom();
-    if (host) send({ type: "ready" });
+    if (host) send({ type: "ready", seq: ++routeSeq });
   }
   /** One resume pass: locale, busy/search and any data that settled while hidden are applied once. */
   function resumeVisible() {
@@ -1390,12 +1403,16 @@
   /** @param {"md"|"json"} format */
   function exportNative(format) {
     if (nativeBusy) return;
+    const module = state.module;
     nativeBusy = true;
+    nativeInfo = { ...nativeInfo, lastExport: null, exportNote: "" };
     renderMain();
-    const route = detail ? { module: state.module, name: detail.name } : { module: state.module };
     nativeOp("export", { module: state.module, format, name: detail ? detail.name : "", fresh: false }).then((reply) => {
       nativeBusy = false;
-      if (reply && reply.ok) { nativeInfo = { ...nativeInfo, lastExport: { at: Date.now(), path: reply.path, module: reply.module }, exportNote: t("nativeExported", { path: reply.path }) }; }
+      const reason = reply?.error === "EXPORT_TOO_LARGE" ? t("exportTooLarge") : reply?.reason || reply?.error;
+      const exportNote = reply?.ok ? (reply.partial ? t("exportPartial") + " · " : "") + t("nativeExported", { path: reply.path })
+        : !reply || reply.error === "EXPORT_UNCONFIRMED" ? t("exportUnknown") : t("exportFailed", { reason });
+      nativeInfo = { ...nativeInfo, lastExport: { module }, exportNote };
       renderMain();
     });
   }

@@ -448,3 +448,48 @@ test("M-013 oversized search pages retry with fewer lines under the 256 KiB cap"
   assert.equal(context.entries.length, 20);
   assert.equal(context.total, 25);
 });
+
+test("M01 each required duplicate read must succeed before any save", async () => {
+  for (const step of [1, 2, 3]) {
+    let reads = 0;
+    const h = makeMemoryHarness([], { fail: req => JSON.parse(req.body).params.name === "memory_search" && ++reads === step ? { status: 429, headers: {}, body: "{}" } : null });
+    const result = await h.api.memoryBackend.create(ALPHA, { title: "test", body: "😀" });
+    assert.equal(result.code, "rate_limited");
+    assert.equal(calls(h, "memory_save").length, 0);
+  }
+});
+
+test("M04 normalized concurrent creates cannot move the first record across layers", async () => {
+  const h = makeMemoryHarness();
+  const create = (layer, body) => h.api.memoryBackend.create(layer, { title: "test", body });
+  const [one, two] = await Promise.all([create({ layer: "global" }, "Same    Text!"), create(ALPHA, "same text。")]);
+  assert.ok(one.ok);
+  assert.equal(two.code, "duplicate");
+  assert.equal(calls(h, "memory_save").length, 1);
+  assert.deepEqual(h.memories.get(one.entry.id).tags, ["kettu"]);
+});
+
+test("M05 a failed lookup beyond the first page never becomes not_found", async () => {
+  let fail = false;
+  const h = makeMemoryHarness([{ id: "m_old", text: "old" }], { fail: req => fail && JSON.parse(req.body).params.arguments.query ? { status: 503, headers: {}, body: "{}" } : null });
+  const scope = { layer: "global" };
+  await h.api.memoryBackend.list(scope);
+  h.memories.clear();
+  fail = true;
+  await assert.rejects(h.api.memoryBackend.get(scope, "m_old"));
+  await assert.rejects(h.api.memoryBackend.delete(scope, "m_old"));
+  assert.equal(calls(h, "memory_forget").length, 0);
+});
+
+test("M06 panel, query and both export formats label reduced memory pages", async () => {
+  const h = makeMemoryHarness(Array.from({ length: 50 }, (_, i) => ({ id: `m_big${i}`, text: "字".repeat(2000) })));
+  Object.assign(h.host, core.createGatewayAdapters(h.api));
+  const data = await h.api.panelData({ module: "memory", query: "字" });
+  assert.equal(data.entries.length, 25);
+  assert.equal(data.partial, true);
+  assert.equal((await h.api.queryMemory({ query: "字", limit: 50 })).partial, true);
+  assert.match((await h.api.exportPayload("memory")).text, /仅导出部分/);
+  assert.equal(JSON.parse((await h.api.exportPayload("memory", { format: "json" })).text).partial, true);
+  await h.api.viewAction("dashboard-list", "module-memory");
+  assert.match((await h.api.viewData("dashboard-list")).scope.join(" "), /部分/);
+});

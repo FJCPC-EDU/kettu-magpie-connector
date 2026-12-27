@@ -782,6 +782,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
   const posted = [];
   const setItems = [];
   const fetches = [];
+  let attachmentBody = SKILL_BODY, library = SKILLS;
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
@@ -800,10 +801,10 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
           : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] }
           : p.startsWith("/v1/magpie/usage") ? USAGE
           : p === "/v1/models" ? MODELS
-          : p === "/v1/magpie/admin/library/skills" ? SKILLS
+          : p === "/v1/magpie/admin/library/skills" ? library
           : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
           : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call"
-            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: SKILL_BODY }] } }
+            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: attachmentBody }] } }
             : TOOLS)
           : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: MEMORY }] } }
           : {};
@@ -917,11 +918,76 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.0");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.1");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
+
+    // M20: the hint must not consume a slot or a notification when the skills fill the budget.
+    const names = ["alpha", "bravo", "charlie", "delta", "echo"];
+    library = { skills: names.map(name => ({ name })) };
+    const attach = (id, text) => answer("session.beforeSend", { sessionId: id, session: { projectKey: "fixture" }, text });
+    const full = await attach("five", "Magpie " + names.join(" "));
+    assert.equal(full.attach.length, 5);
+    assert.ok(full.attach.every(item => item.title.startsWith("Magpie 技能")));
+    assert.match((await attach("five", "next")).attach[0].title, /项目标签/);
+    attachmentBody = "字".repeat(18000);
+    const large = await attach("long", "Magpie alpha bravo charlie");
+    assert.deepEqual(large.attach.map(item => item.text.length), [16000, 16000]);
+    assert.match((await attach("long", "next")).attach[0].title, /项目标签/);
+    assert.deepEqual((await attach("long", "next")).attach, []);
+    attachmentBody = "x".repeat(15890);
+    const little = await attach("little", "Magpie alpha bravo");
+    assert.equal(little.attach.length, 2);
+    assert.match((await attach("little", "next")).attach[0].title, /项目标签/);
+
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];
     require(file);
   }
+});
+
+
+test("M08/M18 MCP search reuses the directory and counts; match only the actual tool name", async () => {
+  const { api, state } = makeHarness();
+  await api.panelData({ module: "mcp" });
+  const reads = state.requests.length;
+  assert.deepEqual((await api.panelData({ module: "mcp", query: "github" })).servers, []);
+  const hit = await api.panelData({ module: "mcp", query: "GET_FILE" });
+  assert.deepEqual(hit.servers[0].matched, ["github__get_file_contents"]);
+  await api.viewAction("dashboard-list", "module-mcp");
+  const miss = await api.viewData("dashboard-list", { mcpQuery: "github" });
+  assert.equal(miss.rows.some(r => r.id === "mcp:github"), false);
+  const list = await api.viewData("dashboard-list", { mcpQuery: "file_contents" });
+  assert.match(list.rows.find(r => r.id === "mcp:github").subtitle, /github__get_file_contents/);
+  assert.equal(state.requests.length, reads);
+});
+
+test("M12 same-query list and A/B detail replies cannot replace the latest route", () => {
+  const page = bootPanel();
+  const list = { sources: [{ name: "a", count: 1 }, { name: "b", count: 1 }] };
+  const click = selector => page.fire(page.doc.querySelector(selector), "click", { bubbles: true });
+  const reply = (seq, extra) => page.sendPanel(panelMessage("skill", "same", { seq, ...extra }));
+  reply(page.readies()[0].seq, list);
+  click('[data-key="source/a"]');
+  const a = page.routes().at(-1).seq;
+  click('[data-key="source/b"]');
+  const b = page.routes().at(-1).seq;
+  assert.ok(b > a);
+  reply(b, { source: "b", skills: [{ name: "current" }] });
+  reply(a, { source: "a", skills: [{ name: "late" }] });
+  assert.match(page.doc.querySelector("main").textContent, /current/);
+  click(".back");
+  reply(page.routes().at(-1).seq, list);
+  reply(b, { source: "b", skills: [{ name: "late" }] });
+  assert.ok(page.doc.querySelector('[data-key="source/a"]'));
+  assert.doesNotMatch(page.doc.querySelector("main").textContent, /late/);
+});
+
+test("M13 output already includes reasoning in the summary, shares and spark values", () => {
+  const row = { input: 10, output: 20, cacheRead: 3, cacheWrite: 2, reasoning: 15 };
+  const data = { summary: row, models: [row] };
+  const zh = model.createModel("zh-CN");
+  assert.equal(zh.usageTiles(data, "usd").find(t => t.label === "Token").value, "35");
+  assert.equal(zh.usageRows(data, "usd")[0].tokenShare, 100);
+  assert.equal(model.tokenTotal(row), 35);
 });

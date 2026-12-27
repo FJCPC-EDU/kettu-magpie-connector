@@ -62,6 +62,8 @@
       fetched: "已获取 {n} 个模型 · {time}", fetchFailed: "获取模型失败：{error}",
       injectNote: "注入后到 设置 → 模型服务商 为智能体开启",
       nativeTitle: "本机", nativeThis: "本机地址", nativeProxy: "本机代理", nativeNone: "未检测到代理", nativeSystem: "系统",
+      memoryPartial: "仅显示部分记忆，查找范围限于已加载的记录。", nativeTcpOnly: "仅 TCP 端口可连接，未验证网关类型",
+      exportFailed: "导出失败：{reason}", exportUnknown: "写入结果未确认，请先检查导出文件夹。", exportPartial: "仅部分记忆", exportTooLarge: "内容超过 200000 UTF-8 字节",
       nativeGateway: "网关探测", nativeGwUp: "Magpie 网关可达（未带密钥）", nativeGwOther: "有服务应答，但不像 Magpie 网关", nativeGwDown: "网关不可达",
       nativeCopyIp: "复制 IP", nativeCopyAll: "复制全部 IP", nativeCopyHost: "复制主机名与 IP", nativeCopied: "已复制",
       nativePort: "端口探测", nativePortCheck: "探测", nativePortFree: "可用性", nativePortOpen: "端口已开放", nativePortClosed: "端口未开放", nativePortIsFree: "端口空闲", nativePortInUse: "端口已被占用", nativePortFailed: "探测失败",
@@ -114,6 +116,8 @@
       fetched: "Fetched {n} models · {time}", fetchFailed: "Fetch failed: {error}",
       injectNote: "After injecting, turn it on for each agent in Settings › Model providers",
       nativeTitle: "This computer", nativeThis: "Local address", nativeProxy: "Local proxy", nativeNone: "No proxy detected", nativeSystem: "system",
+      memoryPartial: "Partial memories. Search only covers the loaded entries.", nativeTcpOnly: "TCP port reachable only; gateway type not verified",
+      exportFailed: "Export failed: {reason}", exportUnknown: "Write not confirmed. Check the export folder first.", exportPartial: "Partial memories", exportTooLarge: "Content exceeds 200000 UTF-8 bytes",
       nativeGateway: "Gateway probe", nativeGwUp: "Magpie gateway reachable (no key)", nativeGwOther: "Something answers, but not a Magpie gateway", nativeGwDown: "Gateway unreachable",
       nativeCopyIp: "Copy IP", nativeCopyAll: "Copy all IPs", nativeCopyHost: "Copy host and IP", nativeCopied: "Copied",
       nativePort: "Port check", nativePortCheck: "Probe", nativePortFree: "Port free?", nativePortOpen: "port open", nativePortClosed: "port closed", nativePortIsFree: "port is free", nativePortInUse: "port is in use", nativePortFailed: "probe failed",
@@ -246,7 +250,7 @@
     /** The headline tiles of the usage module. @param {Record<string, any>} data @param {string} currency */
     function usageTiles(data, currency) {
       var s = (data && data.summary) || {};
-      var total = (num(s.input) || 0) + (num(s.output) || 0) + (num(s.cacheRead) || 0) + (num(s.cacheWrite) || 0) + (num(s.reasoning) || 0);
+      var total = tokenTotal(s);
       return [
         { label: t("calls"), value: count(s.calls), note: num(s.errors) ? t("errors") + " " + count(s.errors) : "" },
         { label: t("cost"), value: money(s.cost, currency, data && data.rate), note: "" },
@@ -265,10 +269,10 @@
         return !q || [m.name, m.provider].some(function (part) { return String(part == null ? "" : part).toLowerCase().includes(q); });
       });
       var totalCalls = num(s.calls) || 0;
-      var totalTokens = (num(s.input) || 0) + (num(s.output) || 0) + (num(s.cacheRead) || 0) + (num(s.cacheWrite) || 0) + (num(s.reasoning) || 0);
+      var totalTokens = tokenTotal(s);
       return models.map(function (/** @type {Record<string, any>} */ m) {
         var calls = num(m.calls) || 0;
-        var own = (num(m.input) || 0) + (num(m.output) || 0) + (num(m.cacheRead) || 0) + (num(m.cacheWrite) || 0);
+        var own = tokenTotal(m);
         return {
           name: String(m.name || ""), provider: String(m.provider || ""), calls: calls, errors: num(m.errors) || 0,
           callsShare: totalCalls > 0 ? calls / totalCalls * 100 : 0,
@@ -298,5 +302,7 @@
     return { lang: zh ? "zh" : "en", t, barTitle, barMeta, visible, tiles, errorText, usageTiles, usageRows, filterModels, memoryBadges };
   }
 
-  return { TEXT, THRESHOLDS, MODULES, createModel, num, amount, percent, clock, toneOf, needsAttention, tokens, money, count };
+  /** Reasoning is already part of output. @param {Record<string, any>} s */
+  function tokenTotal(s) { return (num(s.input) || 0) + (num(s.output) || 0) + (num(s.cacheRead) || 0) + (num(s.cacheWrite) || 0); }
+  return { TEXT, THRESHOLDS, MODULES, createModel, tokenTotal, num, amount, percent, clock, toneOf, needsAttention, tokens, money, count };
 });

@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.0");
+  assert.equal(manifest.version, "0.22.1");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -95,7 +95,7 @@ test("N-002 the packaged companion speaks the JSON line protocol: hello, ids, un
   };
   const hello = await waitFor((m) => m.type === "hello");
   assert.equal(hello.program, "magpie-companion");
-  assert.equal(hello.version, "0.22.0");
+  assert.equal(hello.version, "0.22.1");
   assert.equal(hello.os, "windows", "runtime.GOOS is reported");
   // An unknown type gets no reply; ids (number and string) come back unchanged.
   child.stdin.write(JSON.stringify({ id: 1, type: "somethingNewer" }) + "\n");
@@ -237,6 +237,8 @@ test("N-006 a failed gateway read is explained by the companion's keyless probe 
   assert.ok(probe, "a reachable gateway with a refused key is named by the probe");
   assert.match(probe.value, /已响应/);
   assert.match(probe.value, /HTTP 401/);
+  const tcp = await api.viewData("status", {}, { native: { health: { reachable: true, reason: "https-tcp-only" } } });
+  assert.equal(tcp.fields.find(f => f.label === "本机探测").value, "仅 TCP 端口可连接，未验证网关类型");
   assert.equal(view.fields.find((f) => f.label === "本机局域网地址").value, "my-pc · 192.168.1.20");
   assert.equal(JSON.stringify(view).includes("test-key"), false);
 });
@@ -266,7 +268,9 @@ test("N-007 exports cover every module as Markdown or JSON, bounded in size, wit
   assert.equal((await api.saveExport({ name: "../evil.md", text: "x" })).code, "INPUT_INVALID");
   assert.equal((await api.saveExport({ name: "ok.md", text: "x".repeat(200001) })).code, "EXPORT_TOO_LARGE");
   assert.equal((await api.saveExport({ name: "ok.md", text: "x", dir: "relative/path" })).code, "INPUT_INVALID");
+  assert.equal((await api.saveExport({ name: "ok.md", text: "字".repeat(66667) })).code, "EXPORT_TOO_LARGE");
   assert.equal(written.length, before);
+  assert.equal((await api.saveExport({ name: "ok.md", text: "😀".repeat(50000) })).bytes, 200000);
   const withDir = await api.saveExport({ name: "ok.md", text: "hello", dir: "C:\\Users\\me\\Documents" });
   assert.equal(withDir.ok, true);
   assert.equal(written[written.length - 1].dir, "C:\\Users\\me\\Documents");
@@ -353,11 +357,13 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     assert.equal(native.starts, 1, "started once on demand");
     const panelReply = posted[posted.length - 1][0];
     assert.equal(native.sent.filter((m) => m.type === "lan" && m.id).length >= 1, true);
-    assert.equal(panelReply.native && panelReply.native.available, true);
     assert.equal(panelReply.type, "panel");
-    assert.equal(panelReply.native.available, true);
-    assert.equal(panelReply.native.lan.ipv4, "192.168.1.20");
-    assert.equal(native.sent.filter((m) => m.type === "lan" && m.id).length >= 1, true);
+    assert.equal(panelReply.native, undefined, "M15 ready completes before the delayed native answers");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const [diagnostics, target] = posted.find(([msg]) => msg.type === "nativeStatus");
+    assert.deepEqual(target, { frame });
+    assert.equal(diagnostics.native.available, true);
+    assert.equal(diagnostics.native.lan.ipv4, "192.168.1.20");
     // A reply for an unknown id is ignored; an unknown message type is ignored.
     await emit("native.message", { message: { type: "reply", id: "n999999", ok: true, data: { hostname: "evil" } } });
     await emit("native.message", { message: { type: "hello", program: "magpie-companion" } });
@@ -389,6 +395,7 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     assert.equal(impReply.error, "INPUT_INVALID");
     assert.match(impReply.hint, /设置/);
     // native.exited: a demand-started program is restarted with backoff, at most twice.
+    await new Promise(resolve => setTimeout(resolve, 20)); // auto-probe answered before this exit
     native.running = false;
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "ended" });
     const waitStarts = async (want) => {
@@ -397,12 +404,14 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
       return native.starts;
     };
     assert.equal(await waitStarts(2), 2, "the first restart happens after about a second");
+    await new Promise(resolve => setTimeout(resolve, 20)); // auto-probe answered before this exit
     native.running = false;
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "ended" });
     assert.equal(await waitStarts(3), 3, "the second restart happens after about two seconds");
+    await new Promise(resolve => setTimeout(resolve, 20)); // auto-probe answered before this exit
     native.running = false;
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "ended" });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 4200));
     assert.equal(native.starts, 3, "no third restart: the script gives up and falls back");
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "down" });
     // Kettu kept it down: no immediate restart.
@@ -494,5 +503,58 @@ test("N-011 the panel draws the native card only when the companion answered, an
     return Promise.resolve().then(() => new Promise((r) => setTimeout(r, 0)));
   }).then(() => {
     assert.match(page.doc.querySelector(".native-card").textContent, /3430 · 端口已开放/);
+    page.sendPanel({ type: "nativeStatus", native: { available: true, health: { reachable: true, reason: "https-tcp-only" } } });
+    assert.match(card.textContent, /仅 TCP 端口可连接，未验证网关类型/);
+    assert.doesNotMatch(card.textContent, /HTTP \?|不像 Magpie/);
+    page.fire(exportMd, "click", { bubbles: true });
+    assert.doesNotMatch(card.textContent, /x\.md/);
+    page.sendPanel({ type: "native", token: page.posted.at(-1).token, ok: false, error: "EXPORT_TOO_LARGE" });
+    return new Promise(resolve => setImmediate(resolve));
+  }).then(async () => {
+    assert.match(card.textContent, /导出失败.*UTF-8/);
+    page.fire(exportMd, "click", { bubbles: true });
+    page.win.runTimeouts();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(card.textContent, /未确认/);
+    assert.doesNotMatch(card.textContent, /导出失败|x\.md/);
   });
+});
+
+
+test("M03 --check compares in isolation, reporting a missing or stale target without repairing it", () => {
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "magpie-check-"));
+  const file = path.join(dir, "plugins/magpie-gateway/sh.kettu/bin", path.basename(BIN));
+  try {
+    fs.mkdirSync(path.join(dir, "scripts"));
+    fs.copyFileSync(path.join(ROOT, "../../scripts/build-native.mjs"), path.join(dir, "scripts/build-native.mjs"));
+    fs.cpSync(path.join(ROOT, "../../native"), path.join(dir, "native"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "plugins/magpie-gateway"), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, "plugin.json"), path.join(dir, "plugins/magpie-gateway/plugin.json"));
+    const run = (...flags) => spawnSync(process.execPath, [path.join(dir, "scripts/build-native.mjs"), "--all", ...flags], { encoding: "utf8" });
+    const missing = run("--check");
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /ENOENT/);
+    assert.ok(!fs.existsSync(path.dirname(file)));
+    const build = run();
+    assert.equal(build.status, 0, build.stderr);
+    const stamp = fs.statSync(file).mtimeMs;
+    assert.equal(run("--check").status, 0);
+    assert.equal(fs.statSync(file).mtimeMs, stamp);
+    fs.appendFileSync(file, "stale");
+    const expected = fs.readFileSync(file);
+    const stale = run("--check");
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stderr, /outdated native program/);
+    assert.deepEqual(fs.readFileSync(file), expected);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("M15 status does not wait for hung diagnostics beyond its remaining budget", async () => {
+  const { api } = makeHarness();
+  const start = Date.now();
+  const view = await api.viewData("status", {}, { deadline: start + 40, nativeRead: new Promise(() => {}) });
+  assert.ok(Date.now() - start < 500);
+  assert.equal(view.badges[0].text, "已连接");
+  assert.equal(view.fields.some(field => field.label === "本机探测"), false);
 });

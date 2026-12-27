@@ -3,7 +3,7 @@
 // It speaks one JSON value per line on stdin/stdout with the plugin script:
 //
 //	script -> program  {"id": 7, "type": "lan"}                 request, answered with the same id
-//	program -> script  {"type": "hello", "program": "magpie-companion", "version": "0.22.0", ...}
+//	program -> script  {"type": "hello", "program": "magpie-companion", "version": "0.22.1", ...}
 //	                   {"type": "reply", "id": 7, "ok": true, "data": {...}}
 //	                   {"type": "reply", "id": 7, "ok": false, "error": {"code": "INPUT_INVALID", "message": "..."}}
 //
@@ -49,13 +49,14 @@ import (
 
 const (
 	programName    = "magpie-companion"
-	programVersion = "0.22.0"
+	programVersion = "0.22.1"
 	// Kettu leaves out a line of more than 1 MB; accept up to the limit it passes on, and keep
 	// texts we write or return small enough that their JSON reply stays well under it.
-	maxLineBytes    = 1024 * 1024
-	maxWrittenBytes = 300 * 1024
-	maxReadBytes    = 200 * 1024
-	maxProbeBody    = 8192
+	maxLineBytes      = 1024 * 1024
+	maxWrittenBytes   = 200000
+	maxClipboardBytes = 300 * 1024
+	maxReadBytes      = 200 * 1024
+	maxProbeBody      = 8192
 )
 
 type hello struct {
@@ -79,7 +80,6 @@ type request struct {
 	Name     string          `json:"name"`
 	Path     string          `json:"path"`
 	Text     string          `json:"text"`
-	Append   bool            `json:"append"`
 	Internet bool            `json:"internet"`
 }
 
@@ -113,7 +113,7 @@ type machine struct {
 	dialTCP       func(address string, timeout time.Duration) (net.Conn, error)
 	getenv        func(string) string
 	registryProxy func() (enabled bool, server, override, autoConfig string, err error)
-	writeFile     func(path string, data []byte, appendTo bool) error
+	writeFile     func(path string, data []byte) error
 	readFile      func(path string) ([]byte, error)
 	stat          func(path string) (exists bool, isDir bool, err error)
 	defaultDir    func() string
@@ -157,23 +157,19 @@ var realMachine = machine{
 	},
 	getenv:        os.Getenv,
 	registryProxy: windowsRegistryProxy,
-	writeFile: func(path string, data []byte, appendTo bool) error {
+	writeFile: func(path string, data []byte) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-		flags := os.O_CREATE | os.O_WRONLY
-		if appendTo {
-			flags |= os.O_APPEND
-		} else {
-			flags |= os.O_TRUNC
-		}
-		f, err := os.OpenFile(path, flags, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		_, werr := f.Write(data)
-		return werr
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
 	},
 	readFile: func(path string) ([]byte, error) {
 		f, err := os.Open(path)
@@ -627,10 +623,24 @@ func (c *companion) writeFile(req request) (any, *rerr) {
 		}
 		target = filepath.Join(cleaned, req.Name)
 	}
-	if werr := c.m.writeFile(target, []byte(req.Text), req.Append); werr != nil {
-		return nil, &rerr{Code: "WRITE_FAILED", Message: "could not write the file"}
+	// Only the exclusive open decides the winner, including across companion processes.
+	ext := filepath.Ext(target)
+	base := strings.TrimSuffix(target, ext)
+	data := []byte(req.Text)
+	for n := 1; n <= 1000; n++ {
+		if n > 1 {
+			target = fmt.Sprintf("%s-%d%s", base, n, ext)
+		}
+		err := c.m.writeFile(target, data)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, &rerr{Code: "WRITE_FAILED", Message: "could not write the file"}
+		}
+		return map[string]any{"path": target, "bytes": len(data), "append": false}, nil
 	}
-	return map[string]any{"path": target, "bytes": len(req.Text), "append": req.Append}, nil
+	return nil, &rerr{Code: "WRITE_FAILED", Message: "no unused export name"}
 }
 
 // readFile reads a bounded UTF-8 text file the user named in the plugin settings.
@@ -660,8 +670,8 @@ func (c *companion) readFile(req request) (any, *rerr) {
 }
 
 func (c *companion) copy(req request) (any, *rerr) {
-	if req.Text == "" || len(req.Text) > maxWrittenBytes {
-		return nil, &rerr{Code: "INPUT_INVALID", Message: fmt.Sprintf("text must be 1..%d bytes", maxWrittenBytes)}
+	if req.Text == "" || len(req.Text) > maxClipboardBytes {
+		return nil, &rerr{Code: "INPUT_INVALID", Message: fmt.Sprintf("text must be 1..%d bytes", maxClipboardBytes)}
 	}
 	if cerr := c.m.copyText(req.Text); cerr != nil {
 		return nil, &rerr{Code: "COPY_FAILED", Message: "could not write the clipboard"}

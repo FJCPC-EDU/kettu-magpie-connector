@@ -100,7 +100,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.0";
+const PLUGIN_VERSION = "0.22.1";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -138,10 +138,10 @@ const NATIVE_REQUESTS = ["lan", "probe", "gatewayProbe", "proxy", "portIsFree", 
 const NATIVE_TIMEOUT_MS = 4000;
 /** How many times the script asks Kettu to start the program again after it ended by itself. */
 const NATIVE_RESTART_MAX = 2;
-/** A restart waits longer each time: 1s, 2s, 4s (never more than a few seconds). */
+/** A restart waits longer each time: 1s, 2s (never more than a few seconds). */
 const NATIVE_RESTART_BASE_MS = 1000;
-/** Exports are capped so one file is at most about 200 KiB (the program's own hard limit is 300 KiB). */
-const EXPORT_MAX_CHARS = 200000;
+/** Same UTF-8 byte limit as the companion. */
+const EXPORT_MAX_BYTES = 200000;
 /** Destination chosen in plugin settings for exports ("" = the program's default: Downloads, else home). */
 const EXPORT_DIR_SETTING = "exportDir";
 /** Setting that names a local text file (a Skill export, a memory list) to import into the app. */
@@ -161,6 +161,7 @@ function injectState(raw) {
   const outcome = (item) => {
     if (!object(item)) return null;
     return {
+      ...(INJECT_PROTOCOLS.includes(item.protocol) ? { protocol: item.protocol } : {}),
       at: stamp(item.at), ok: item.ok === true, count: Number.isInteger(item.count) && item.count >= 0 ? item.count : 0,
       provider: cutText(str(item.provider), 80), reason: ["manual", "auto", "fetch"].includes(str(item.reason)) ? str(item.reason) : "",
       error: cutText(str(item.error).replace(/\s+/g, " "), 200)
@@ -169,6 +170,7 @@ function injectState(raw) {
   return {
     protocol: INJECT_PROTOCOLS.includes(str(value.protocol)) ? str(value.protocol) : "anthropic",
     autoMinutes: Number.isInteger(value.autoMinutes) && value.autoMinutes >= 0 && value.autoMinutes <= INJECT_MINUTES_MAX ? value.autoMinutes : 0,
+    ...(INJECT_PROTOCOLS.includes(value.lastProtocol) ? { lastProtocol: value.lastProtocol } : {}),
     last: outcome(value.last), fetched: outcome(value.fetched)
   };
 }
@@ -207,11 +209,10 @@ function providerModelsFromGateway(rows) {
     /** @type {Result} */ const out = { id };
     const name = str(row.name || row.display_name).replace(/\s+/g, " ").trim();
     if (name && name !== id && name.length <= 128) out.name = name;
-    for (const [key, field] of [["context_window", "contextWindow"], ["context_length", "contextWindow"], ["max_input_tokens", "contextWindow"]]) {
+    for (const key of ["context_window", "context_length", "max_input_tokens"]) {
       const value = row[key];
       if (out.contextWindow === undefined && Number.isInteger(value) && value >= 1 && value <= 1e8) out.contextWindow = value;
     }
-    if (Number.isInteger(row.max_input_tokens) && row.max_input_tokens >= 1 && row.max_input_tokens <= 1e8 && out.contextWindow === undefined) out.contextWindow = row.max_input_tokens;
     if (Number.isInteger(row.max_output_tokens) && row.max_output_tokens >= 1 && row.max_output_tokens <= 1e8) out.maxOutputTokens = row.max_output_tokens;
     if (typeof row.reasoning === "boolean") out.reasoning = row.reasoning;
     return out;
@@ -388,6 +389,11 @@ function textMatches(query, ...parts) {
   if (!query) return true;
   const needle = query.toLowerCase();
   return parts.some((part) => str(part).toLowerCase().includes(needle));
+}
+/** Match only the tool suffix; keep its full wire name for display and calls.
+ * @param {Result[]} tools @param {string} query */
+function matchingTools(tools, query) {
+  return tools.map(tool => str(tool.name)).filter(name => textMatches(query, name.slice(name.indexOf("__") + 2)));
 }
 /** Whether a Skill matches the Skill find text (name, description or source).
  * @param {Input} skill @param {string} query @returns {boolean} */
@@ -735,9 +741,9 @@ function mcpToolBody(tools) {
 }
 /** Parse the plain lines of Magpie memory_search's answer (`[m_id] kind, where, #tag, time: text (why: ...)`)
  * into the flat entries the panel and query_memory use, keeping Magpie's tags.
- * @param {string} text @returns {Result[]} */
-function parseMemorySearch(text) {
-  return parseMemoryLines(text).map((entry) => ({
+ * @param {Result[]} entries @returns {Result[]} */
+function panelMemories(entries) {
+  return entries.map((entry) => ({
     id: entry.id,
     kind: entry.kind,
     scope: entry.where,
@@ -1343,7 +1349,7 @@ function createPluginApi(options = {}) {
     if (result.code) return result;
     if (!Array.isArray(result.entries)) return fail("RESPONSE_INVALID", "Memory entries must be an array");
     states.memory = { status: "ok" };
-    return { version: 1, entries: result.entries, query: "", total: result.entries.length };
+    return { version: 1, entries: result.entries, ...(result.partial ? { partial: true } : {}), query: "", total: result.entries.length };
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listModels(input = {}) {
@@ -1433,7 +1439,7 @@ function createPluginApi(options = {}) {
       let own = 0;
       for (const tool of list) {
         if (!object(tool) || typeof tool.name !== "string" || !tool.name) continue;
-        const item = { name: cutText(tool.name, 120), description: cutText(str(tool.description).replace(/\s+/g, " ").trim(), 120) };
+        const item = { name: tool.name, description: cutText(str(tool.description).replace(/\s+/g, " ").trim(), 120) };
         const cut = tool.name.indexOf("__");
         if (cut <= 0) { own += 1; continue; }
         const server = tool.name.slice(0, cut);
@@ -1472,12 +1478,12 @@ function createPluginApi(options = {}) {
     const first = Array.isArray(result.rows) ? result.rows[0] : null;
     return total !== null && total >= 0 && (total === 0 || (object(first) && str(first.req).startsWith(name + "__"))) ? total : null;
   }
-  /** @type {Map<string, { at: number, value: number|null }>} */ const callCounts = new Map();
+  /** @type {Map<string, { at: number, value: Promise<number|null> }>} */ const callCounts = new Map();
   /** @param {string} name @returns {Promise<number|null>} */
   async function mcpCallCountCached(name) {
     const hit = callCounts.get(name);
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-    const value = await mcpCallCount(name);
+    const value = mcpCallCount(name);
     callCounts.set(name, { at: Date.now(), value });
     return value;
   }
@@ -1488,17 +1494,22 @@ function createPluginApi(options = {}) {
     /** @type {Record<string, number|null>} */ const counts = {};
     for (const name of unique) counts[name] = null;
     const valid = unique.filter((name) => /^[A-Za-z0-9_.-]{1,64}$/.test(name));
-    if (valid.length) {
-      counts[valid[0]] = await mcpCallCountCached(valid[0]);
-      const rest = await Promise.all(valid.slice(1).map(mcpCallCountCached));
-      valid.slice(1).forEach((name, index) => { counts[name] = rest[index]; });
-    }
+    // Bound fan-out even when a broad search matches the entire hub.
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, valid.length) }, async () => {
+      while (next < valid.length) {
+        const name = valid[next++];
+        counts[name] = await mcpCallCountCached(name);
+      }
+    }));
     return { version: 1, counts };
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listResources(input = {}) {
     const off = disabled(); if (off) return off;
-    if (input.fresh) { cache.delete("mcp-tools"); callCounts.clear(); }
+    if (input.fresh) { cache.delete("mcp-tools"); cache.delete("library"); callCounts.clear(); }
+    const hit = cache.get("library");
+    if (input.reuse && hit && Date.now() - hit.at < CACHE_MS) return hit.value;
     const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs } : {});
     if (result.code) { states.resources = { status: result.code === "UNSUPPORTED" ? "unavailable" : "error", code: result.code }; return result; }
     if (!Array.isArray(result.resources)) return fail("RESPONSE_INVALID", "Expected resource list");
@@ -1510,7 +1521,10 @@ function createPluginApi(options = {}) {
       return row;
     });
     if (rejected.length) return fail("RESOURCE_PATH_REJECTED", "Unsafe resource entries rejected", { resources, rejected: rejected.length });
-    states.resources = { status: "ok" }; return { version: 1, resources };
+    states.resources = { status: "ok" };
+    const catalog = { version: 1, resources, ...(result.hubError ? { hubError: result.hubError } : {}) };
+    if (!input.resources && !result.hubError) cache.set("library", { at: Date.now(), value: catalog });
+    return catalog;
   }
   /** @param {string} name @param {Input} [input] @returns {Promise<Result>} */
   async function readSkill(name, input = {}) {
@@ -1571,7 +1585,7 @@ function createPluginApi(options = {}) {
       const body = `用户要求使用 Magpie 技能 ${name}（通过 Magpie 网关的 MCP 路由加载，未下载到本机）。请按下面的 SKILL.md 执行任务，不需要把全文复述给用户。\n\n${content}`;
       return { title, text: cutText(body, 16000) };
     }));
-    return { attach: items.slice(0, 5) };
+    return { attach: items };
   }
   /** @param {Input} input @returns {Promise<Result>} */
   async function queryMemory(input) {
@@ -1581,7 +1595,7 @@ function createPluginApi(options = {}) {
     if (result.code) return result;
     if (!Array.isArray(result.entries)) return fail("RESPONSE_INVALID", "Memory entries must be an array");
     states.memory = { status: "ok" };
-    return { version: 1, entries: result.entries, query: result.query, total: typeof result.total === "number" ? result.total : result.entries.length };
+    return { version: 1, entries: result.entries, ...(result.partial ? { partial: true } : {}), query: result.query, total: typeof result.total === "number" ? result.total : result.entries.length };
   }
   /** @param {Input} input @returns {Promise<Result>} */
   async function writeMemory(input) {
@@ -1595,10 +1609,12 @@ function createPluginApi(options = {}) {
     return { version: 1, status: "saved", id: result.id };
   }
   /** The gateway's Library skills and MCP servers, read fresh, as the slash-command mapping needs them. */
-  async function commandCatalog() {
+  /** @param {Result} [snapshot] */
+  async function commandCatalog(snapshot) {
     const off = disabled(); if (off) return off;
-    const result = await listResources({ fresh: true });
+    const result = snapshot || await listResources({ fresh: true });
     if (result.code) return result;
+    if (result.hubError) return fail(result.hubError, "Incomplete command catalog");
     const resources = Array.isArray(result.resources) ? result.resources : [];
     return {
       version: 1,
@@ -1608,11 +1624,11 @@ function createPluginApi(options = {}) {
   }
   /** Registers or updates Kettu's model provider for the gateway with the models the gateway lists now.
    * @param {Input} [input] @returns {Promise<Result>} */
-  async function injectModels(input = {}) {
+  async function injectModels(input = {}, listed = /** @type {Result|null} */ (null)) {
     const off = disabled(); if (off) return off;
     const bridge = host.providers;
     if (!bridge || typeof bridge.register !== "function") return fail("PROVIDERS_UNAVAILABLE", "Kettu's providers.register is not available in this host");
-    const listed = await listModels();
+    listed = listed || await listModels();
     if (listed.code) return listed;
     const built = providerRegistration(listed.models, { origin: input.origin === undefined ? defaultOrigin : input.origin, protocol: input.protocol });
     if (built.code) return built;
@@ -1954,7 +1970,7 @@ function createPluginApi(options = {}) {
     const result = await recentMemory({ limit: 100 });
     if (result.code) return { title: "读取失败", badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
     const entry = result.entries.find((/** @type {Input} */ item) => str(item.id) === id);
-    if (!entry) return { title: "未找到记忆", fields: [{ label: "ID", value: cutText(id || "—", VIEW_LIMITS.fieldValue) }], actions: back };
+    if (!entry) return { title: result.partial ? "部分结果中未找到记忆" : "未找到记忆", fields: [{ label: "ID", value: cutText(id || "—", VIEW_LIMITS.fieldValue) }], actions: back };
     const tags = memoryUserTags(entry.tags);
     const fields = [
       { label: "类型", value: memoryKindLabel(entry.kind) },
@@ -1997,7 +2013,7 @@ function createPluginApi(options = {}) {
         mono: true, badges: badges.slice(0, VIEW_LIMITS.badges)
       });
     }
-    const totalTokens = usage.input + usage.output + usage.cache_read + usage.cache_write + usage.reasoning;
+    const totalTokens = usage.input + usage.output + usage.cache_read + usage.cache_write; // Reasoning is a subset of output.
     const cacheTokens = usage.cache_read + usage.cache_write;
     const cacheRate = cachePercent(usage.input, usage.cache_read, usage.cache_write);
     const flow = `输入 ${fmtTokens(usage.input)} · 输出 ${fmtTokens(usage.output)} · 缓存 ${fmtTokens(cacheTokens)}${cacheRate === null ? "" : ` · ${cacheRate}%`}`;
@@ -2042,23 +2058,23 @@ function createPluginApi(options = {}) {
   async function mcpModuleView(params = {}) {
     const query = findQuery("mcp", params.mcpQuery);
     const from = "";
-    const result = await listResources();
+    const result = await listResources({ reuse: true });
     if (result.code) return problemView(result, "mcp");
     const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
     /** @type {Map<string, string[]>} */ const matchedTools = new Map();
-    if (query) {
+    if (query && !result.hubError) {
       const tools = await mcpTools();
       const toolList = tools.code || !object(tools.tools) ? null : tools.tools;
       for (const resource of allResources) {
         const list = toolList && Array.isArray(toolList[resource.name]) ? toolList[resource.name] : [];
-        const names = list.filter((/** @type {Result} */ tool) => object(tool) && textMatches(query, tool.name)).map((/** @type {Result} */ tool) => str(tool.name)).filter(Boolean);
+        const names = matchingTools(list, query);
         if (names.length) matchedTools.set(str(resource.name), [...new Set(names)]);
       }
     }
     // The MCP module lists servers, but Find matches tool names only, never a server's name or description.
     const resources = query ? allResources.filter((/** @type {Result} */ resource) => matchedTools.has(str(resource.name))) : allResources;
     const page = pageInfo("mcp", resources.length);
-    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [noteRow("mcp", "没有 MCP", "Magpie MCP Hub 里还没有 MCP 服务。")], actions: dashboardActions("mcp") };
+    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [noteRow("mcp", "没有 MCP", result.hubError ? "MCP Hub 暂时无法读取，请稍后刷新。" : "Magpie MCP Hub 里还没有 MCP 服务。")], actions: dashboardActions("mcp") };
     const pageResources = resources.slice(page.start, page.end);
     const calls = await mcpCallCounts(pageResources.map((/** @type {Result} */ resource) => str(resource.name)));
     /** @type {Record<string, number|null>} */ const todayCalls = calls.code ? {} : calls.counts;
@@ -2278,7 +2294,7 @@ function createPluginApi(options = {}) {
           actions: [{ id: "open", label: "查看完整记忆", icon: "info", open: openView("memory-detail", { id: entry.id, memoryQuery: query, from }) }]
         });
       });
-      const scope = pagedScope(page, `${total} 条`);
+      const scope = pagedScope(page, `${total} 条${result.partial ? "（仅部分记忆）" : ""}`);
       const find = findRow("memory-find", "记忆", "按正文、原因、类型或标签查找", query, openView("memory-search", { memoryQuery: query, from }));
       const rows = total
         ? [find, ...memoryRows]
@@ -2319,7 +2335,7 @@ function createPluginApi(options = {}) {
       };
     }
     if (module === "models") {
-      const result = await listModels();
+      const result = options.listed || await listModels();
       if (result.code) return failed(result);
       return {
         version: 1, ok: true, module,
@@ -2341,7 +2357,7 @@ function createPluginApi(options = {}) {
         const content = cutText(result.content, 100000);
         return { version: 1, ok: true, module, source, name, content, cut: content.length < result.content.length };
       }
-      const result = await listResources({ fresh });
+      const result = options.library || await listResources({ fresh, reuse: true });
       if (result.code) return failed(result);
       const skills = result.resources.filter((/** @type {Result} */ resource) => resource.type === "skill");
       if (source) {
@@ -2358,8 +2374,8 @@ function createPluginApi(options = {}) {
       return { version: 1, ok: true, module, sources: sources.map((key) => ({ name: key, count: grouped.get(key) })) };
     }
     if (module === "mcp") {
-      const result = await listResources({ fresh });
-      if (result.code) return failed(result);
+      const result = options.library || await listResources({ fresh, reuse: true });
+      if (result.code || result.hubError) return failed(result.code ? result : fail(result.hubError, "MCP Hub unavailable"));
       const servers = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
       const tools = await mcpTools();
       const toolList = tools.code || !object(tools.tools) ? {} : tools.tools;
@@ -2368,7 +2384,7 @@ function createPluginApi(options = {}) {
       /** @type {Map<string, string[]>} */ const matched = new Map();
       if (query) {
         for (const server of servers) {
-          const names = toolsOf(str(server.name)).filter((/** @type {Result} */ tool) => object(tool) && textMatches(query, tool.name)).map((/** @type {Result} */ tool) => str(tool.name)).filter(Boolean);
+          const names = matchingTools(toolsOf(str(server.name)), query);
           if (names.length) matched.set(str(server.name), [...new Set(names)]);
         }
       }
@@ -2403,9 +2419,10 @@ function createPluginApi(options = {}) {
     const id = str(route.id).trim();
     if (id) {
       const entry = result.entries.find((/** @type {Result} */ item) => str(item.id) === id);
+      if (!entry && result.partial) return failed(fail("MEMORY_PARTIAL", "Partial memory results"));
       return entry ? { version: 1, ok: true, module, entry: panelMemoryEntry(entry, true) } : { version: 1, ok: false, module, code: "NOT_FOUND", hint: locale.startsWith("en") ? "This memory is no longer in Magpie" : "Magpie 里已经没有这条记忆" };
     }
-    return { version: 1, ok: true, module, entries: entries.map((/** @type {Result} */ entry) => panelMemoryEntry(entry)) };
+    return { version: 1, ok: true, module, ...(result.partial ? { partial: true } : {}), entries: entries.map((/** @type {Result} */ entry) => panelMemoryEntry(entry)) };
   }
   /** One memory as the panel draws it: the reason as the title, the text below, and its badges.
    * A list entry carries a short excerpt; a detail entry the whole text.
@@ -2444,7 +2461,7 @@ function createPluginApi(options = {}) {
     const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: quotaReadAt });
     const data = module === "quotas"
       ? (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups })
-      : await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject });
+      : await panelData({ ...route, query }, { fresh, locale, currency: state.currency, inject: options.inject, library: options.library, listed: options.listed });
     /** @type {Result} */ const message = { type: "panel", ...data, query, state: { ...resolved, module }, status: panelStatusValue({ code: quotas.code, status }), at: new Date().toISOString() };
     // Tier 3: the companion's LAN/proxy/gateway health (only when it answered; absent otherwise).
     if (object(options.native) && options.native.available === true) message.native = options.native;
@@ -2477,6 +2494,7 @@ function createPluginApi(options = {}) {
    * never force a refresh; a failed or slow read becomes a hint instead of an error page.
    * @param {Input} [options] @returns {Promise<Result>} */
   async function statusView(options = {}) {
+    const deadline = options.deadline || Date.now() + STATUS_BUDGET_MS;
     const locale = str(options.locale) || "zh-CN";
     const zh = !/^en/i.test(locale);
     const t = (/** @type {string} */ cn, /** @type {string} */ en) => zh ? cn : en;
@@ -2502,15 +2520,22 @@ function createPluginApi(options = {}) {
     const field = (label, value, mono) => ({ label: cutText(label, VIEW_LIMITS.fieldLabel), value: cutText(str(value) || "—", VIEW_LIMITS.fieldValue), ...(mono ? { mono: true } : {}) });
     const interval = inject.autoMinutes > 0 ? injectIntervalText(inject.autoMinutes) : null;
     /** @type {Result|null} */ let injectBadge = null;
+    const injected = inject.lastProtocol || (inject.last?.ok && inject.last.protocol) || t("未知", "unknown");
     let injectionText;
-    if (inject.last && inject.last.ok) {
-      injectionText = t(`已注入 ${inject.last.count} 个模型 · 协议 ${inject.protocol}${interval ? ` · 每 ${interval} 自动注入` : ""}`, `Injected ${plural(inject.last.count, "model", "models")} · ${inject.protocol}${interval ? ` · auto every ${interval}` : ""}`);
+    if (options.injectUnavailable) {
+      injectionText = t("无法读取注入设置，请刷新重试", "Injection settings unavailable; refresh to retry");
+    } else if (inject.last && inject.last.ok) {
+      injectionText = t(`已注入 ${inject.last.count} 个模型 · 协议 ${injected}${interval ? ` · 每 ${interval} 自动注入` : ""}`, `Injected ${plural(inject.last.count, "model", "models")} · ${injected}${interval ? ` · auto every ${interval}` : ""}`);
       injectBadge = { text: cutText(t(`已注入 ${inject.last.count} 个模型`, `Injected ${plural(inject.last.count, "model", "models")}`), VIEW_LIMITS.badgeText), tone: "success" };
     } else if (inject.last && !inject.last.ok) {
       injectionText = t(`上次注入失败 · ${inject.last.error || "INJECT_FAILED"}`, `Last injection failed · ${inject.last.error || "INJECT_FAILED"}`);
       injectBadge = { text: t("注入失败", "Injection failed"), tone: "danger" };
     } else {
       injectionText = t("未注入（在 Magpie 面板的模型模块注入）", "Not injected (use Models in the Magpie panel)");
+    }
+    if (inject.last && (!inject.last.ok || injected !== inject.protocol)) {
+      if (!inject.last.ok && inject.lastProtocol) injectionText += t(` · 上次成功 ${injected}`, ` · last successful ${injected}`);
+      injectionText += t(` · 当前选择 ${inject.protocol}`, ` · selected ${inject.protocol}`);
     }
     /** @type {string} */ let problem = "";
     if (!origin) problem = "CONFIG_INVALID";
@@ -2556,10 +2581,10 @@ function createPluginApi(options = {}) {
       else {
         const list = Array.isArray(resourcesResult.resources) ? resourcesResult.resources : [];
         const skills = list.filter((/** @type {Input} */ item) => item.type === "skill");
-        sections.resources = { ok: true, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size, mcp: list.filter((/** @type {Input} */ item) => item.type === "mcp").length };
+        sections.resources = { ok: true, hubError: resourcesResult.hubError, skills: skills.length, sources: new Set(skills.map(skillSourceKey)).size, mcp: list.filter((/** @type {Input} */ item) => item.type === "mcp").length };
       }
       sections.memory = memoryResult.code ? { ok: false, code: str(memoryResult.code) }
-        : { ok: true, count: Array.isArray(memoryResult.entries) ? memoryResult.entries.length : 0 };
+        : { ok: true, partial: !!memoryResult.partial, count: Array.isArray(memoryResult.entries) ? memoryResult.entries.length : 0 };
       return sections;
     };
     /** @type {Result} */ let sections;
@@ -2574,7 +2599,7 @@ function createPluginApi(options = {}) {
       let timer;
       const answers = await Promise.race([
         reads,
-        new Promise((resolve) => { timer = setTimeout(() => resolve(null), STATUS_BUDGET_MS); })
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now())); })
       ]);
       if (timer) clearTimeout(timer);
       if (answers) {
@@ -2599,17 +2624,26 @@ function createPluginApi(options = {}) {
       field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) : failedText("quotas", sections.quotas)),
       field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) : failedText("models", sections.models)),
       field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) : failedText("resources", sections.resources)),
-      field(t("MCP 服务", "MCP servers"), sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) : failedText("resources", sections.resources)),
-      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) : failedText("memory", sections.memory)),
+      field(t("MCP 服务", "MCP servers"), sections.resources.hubError ? failedText("resources", { code: sections.resources.hubError }) : sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) : failedText("resources", sections.resources)),
+      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) + (sections.memory.partial ? t("（部分）", " (partial)") : "") : failedText("memory", sections.memory)),
       field(t("模型注入", "Model injection"), injectionText),
       field(t("插件版本", "Plugin version"), version, true)
     ];
     if (!connected) fields.push(field(t("修复提示", "Hint"), hintFor(code)));
     // Tier 3: when the gateway read failed, the companion's keyless probe can say whether the
     // gateway is up at the address (wrong key, not a dead address).  Absent without the companion.
+    if (options.nativeRead && Date.now() < deadline) {
+      let timer;
+      options.native = await Promise.race([options.nativeRead, new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), Math.min(200, Math.max(0, deadline - Date.now())));
+      })]);
+      if (timer) clearTimeout(timer);
+    }
     const health = object(options.native) && object(options.native.health) ? options.native.health : null;
     if (!connected && health && health.reachable === true) {
-      const up = t(`本机检测：${origin} 上的 Magpie 网关已响应（未带密钥，HTTP ${health.status || "?"}）${health.magpie === false ? "，但不像 Magpie 网关" : ""}`, `Local probe: something answers at ${origin} (no key, HTTP ${health.status || "?"})${health.magpie === false ? ", but it does not look like a Magpie gateway" : ""}`);
+      const up = health.reason === "https-tcp-only"
+        ? t("仅 TCP 端口可连接，未验证网关类型", "TCP port reachable only; gateway type not verified")
+        : t(`本机检测：${origin} 上的 Magpie 网关已响应（未带密钥，HTTP ${health.status || "?"}）${health.magpie === false ? "，但不像 Magpie 网关" : ""}`, `Local probe: something answers at ${origin} (no key, HTTP ${health.status || "?"})${health.magpie === false ? ", but it does not look like a Magpie gateway" : ""}`);
       fields.push(field(t("本机探测", "Local probe"), cutText(up, VIEW_LIMITS.fieldValue)));
     }
     const local = object(options.native) ? options.native : null;
@@ -2656,6 +2690,7 @@ function createPluginApi(options = {}) {
         // Kettu then asks view.data again; drop the caches so this reading is fresh, without waiting here.
         cache.delete("quotas");
         cache.delete("mcp-tools");
+        cache.delete("library");
         statusLast = null;
         if (nativeRetryHook) nativeRetryHook();
         return { notice: zh ? "状态已刷新" : "Status refreshed" };
@@ -2773,7 +2808,8 @@ function createPluginApi(options = {}) {
   }
   /** @param {{ query?: string, limit?: number, tags?: string[] }} input @param {number} [timeoutMs] @returns {Promise<Result>} */
   async function memorySearch(input, timeoutMs) {
-    let limit = Math.min(50, Math.max(1, Number(input.limit) || 10));
+    const requested = Math.min(50, Math.max(1, Number(input.limit) || 10));
+    let limit = requested;
     for (;;) {
       /** @type {Input} */ const args = { limit };
       if (input.query) args.query = input.query;
@@ -2787,7 +2823,9 @@ function createPluginApi(options = {}) {
       }
       const text = result.text.trim();
       if (/^(?:Nothing is remembered here yet\.|Nothing remembered matches )/.test(text)) return { entries: [] };
-      return { entries: parseMemoryLines(text) };
+      const entries = parseMemoryLines(text);
+      if (!entries.length) return fail("RESPONSE_INVALID", "Cannot read memory search results");
+      return { entries, partial: limit < requested || entries.length >= limit, reduced: limit < requested };
     }
   }
   /** @param {unknown} scope @returns {{ layer: string, tag: string|null }|null} */
@@ -2915,7 +2953,7 @@ function createPluginApi(options = {}) {
     const query = cutText((str(cached.entry.body).split("\n")[0] || str(cached.entry.title)).trim(), 120);
     if (!query) return null;
     const result = await memorySearch(layer.tag ? { query, limit: 20, tags: [layer.tag] } : { query, limit: 20 });
-    if (result.code) return null;
+    if (result.code) throw memoryReadError(result);
     const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
     return found ? cacheMemoryEntry(found) : null;
   }
@@ -2936,32 +2974,35 @@ function createPluginApi(options = {}) {
     if ([...text].length > MEMORY_MAX_TEXT) return { error: { ok: false, code: "invalid_params", message: `Magpie keeps a memory of at most ${MEMORY_MAX_TEXT} characters` } };
     return { text, why: description };
   }
+  // Magpie merges equal text globally. This queue only coordinates this plugin runtime, not other devices.
+  /** @type {Map<string, Promise<Result>>} */ const creating = new Map();
   /** @param {unknown} scope @param {unknown} draft @param {Input} [_source] @returns {Promise<Result>} */
   async function memoryCreate(scope, draft, _source = {}) {
     const layer = memoryLayerOf(scope); if (!layer) return { ok: false, code: "invalid_params", message: "Invalid memory scope" };
     const prepared = memoryDraftText(draft); if (prepared.error) return prepared.error;
-    // Magpie merges a save whose text matches one memory in the same scope, adding
-    // the tags; since every layer saves in scope global, the same text in another
-    // layer would move or be refused. Check first and report duplicate instead.
     const norm = memoryNorm(prepared.text);
-    let precheckFailed = false;
-    if (norm) {
-      const scan = await memorySearch({ query: prepared.text, limit: 50 });
-      if (scan.code) precheckFailed = true;
-      else {
-        let same = scan.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm) || null;
-        if (!same) {
-          // Magpie indexes words only, so a punctuation- or emoji-only text finds nothing
-          // by query; list the layer (and, for another layer, the unfiltered list) to compare.
-          const listed = await memorySearch(layer.tag ? { limit: 50, tags: [layer.tag] } : { limit: 50 });
-          if (!listed.code) same = listed.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm) || null;
-          if (!same && layer.tag) {
-            const all = await memorySearch({ limit: 50 });
-            if (!all.code) same = all.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm) || null;
-          }
-        }
-        if (same && !memoryTagsMatchLayer(same.tags, layer)) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
+    const prior = creating.get(norm);
+    const task = (async () => {
+      if (prior) await prior.catch(() => {});
+      return createChecked(layer, prepared, norm);
+    })();
+    creating.set(norm, task);
+    try { return await task; }
+    finally { if (creating.get(norm) === task) creating.delete(norm); }
+  }
+  /** @param {{layer:string, tag:string|null}} layer @param {Input} prepared @param {string} norm @returns {Promise<Result>} */
+  async function createChecked(layer, prepared, norm) {
+    // Wordless text needs a list fallback. Never let a failed check turn into a mutating merge.
+    const checks = [{ query: norm }, ...(layer.tag ? [{ tags: [layer.tag] }] : []), {}];
+    for (const check of checks) {
+      const scan = await memorySearch({ ...check, limit: 50 });
+      if (scan.code) return memoryFailure(scan);
+      const same = scan.entries.find((/** @type {Result} */ e) => memoryNorm(e.text) === norm);
+      if (same) {
+        if (!memoryTagsMatchLayer(same.tags, layer)) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
+        break;
       }
+      if (scan.reduced) return memoryFailure(fail("RESPONSE_INVALID", "Incomplete duplicate check; memory not saved"));
     }
     /** @type {Input} */ const args = { text: prepared.text, kind: "fact", scope: "global" };
     if (prepared.why) args.why = prepared.why;
@@ -2977,7 +3018,6 @@ function createPluginApi(options = {}) {
       if (merged) return { ok: false, code: "duplicate", message: "A memory with the same text already exists in another layer" };
       return { ok: false, code: "invalid_response", message: "Magpie saved the memory outside the requested layer" };
     }
-    if (merged && precheckFailed) return { ok: false, code: "duplicate", message: "A memory with the same text may already exist in another layer" };
     // Magpie's printed line cannot escape ` (why: `, so trust the values we sent
     // for the text (and why, when given) of our own write's confirmation.
     parsed.text = /** @type {string} */ (prepared.text);
@@ -3067,7 +3107,10 @@ function createPluginApi(options = {}) {
   async function nativeStatus(options = {}) {
     /** @type {Result} */ const out = { version: 1, available: false, companion: !!native };
     if (!native || typeof native.request !== "function") return out;
-    const lan = await nativeCall("lan", { internet: options.internet === true }, NATIVE_TIMEOUT_MS);
+    const [lan, proxy, health] = await Promise.all([
+      nativeCall("lan", { internet: options.internet === true }, NATIVE_TIMEOUT_MS),
+      nativeCall("proxy", {}, NATIVE_TIMEOUT_MS), nativeGatewayHealth()
+    ]);
     if (lan) {
       out.available = true;
       out.lan = {
@@ -3076,7 +3119,6 @@ function createPluginApi(options = {}) {
         loopback: str(lan.loopback) || "127.0.0.1", internet: lan.internet === true
       };
     }
-    const proxy = await nativeCall("proxy", {}, NATIVE_TIMEOUT_MS);
     if (proxy) {
       const system = object(proxy.system) ? proxy.system : {};
       out.proxy = {
@@ -3085,7 +3127,6 @@ function createPluginApi(options = {}) {
         system: { enabled: system.enabled === true, server: cutText(safeProxyText(system.server), 200), autoConfig: cutText(str(system.autoConfig), 200) }
       };
     }
-    const health = await nativeGatewayHealth();
     if (health) out.health = health;
     return out;
   }
@@ -3129,7 +3170,7 @@ function createPluginApi(options = {}) {
     const origin = input.origin ? originOf(input.origin) : null;
     if (origin) {
       const health = await nativeCall("gatewayProbe", { origin }, NATIVE_TIMEOUT_MS + 1000);
-      if (health) out.gateway = { origin, reachable: health.reachable === true, status: num(health.status) || 0, magpie: health.magpie === true, latencyMs: num(health.latencyMs) || 0 };
+      if (health) out.gateway = { origin, reason: cutText(str(health.reason), 40), reachable: health.reachable === true, status: num(health.status) || 0, magpie: health.magpie === true, latencyMs: num(health.latencyMs) || 0 };
     }
     return out;
   }
@@ -3144,7 +3185,7 @@ function createPluginApi(options = {}) {
     return { version: 1, environment: cleanEnv, httpProxy: cutText(safeProxyText(got.httpProxy), 200), httpsProxy: cutText(safeProxyText(got.httpsProxy), 200), noProxy: cutText(str(got.noProxy), 200), system: { enabled: system.enabled === true, server: cutText(safeProxyText(system.server), 200), override: cutText(str(system.override), 300), autoConfig: cutText(str(system.autoConfig), 200) } };
   }
   /** Export text for the panel's Export button: the current module's data as Markdown (default) or
-   * as JSON, bounded to EXPORT_MAX_CHARS so one file stays small.  Read-only gateway reads. */
+   * as JSON, bounded to EXPORT_MAX_BYTES so one file stays small.  Read-only gateway reads. */
   /** @param {string} module @param {Input} [input] @returns {Promise<Result>} */
   async function exportPayload(module, input = {}) {
     const id = MODULES.some((item) => item.id === module) ? module : "quotas";
@@ -3153,8 +3194,8 @@ function createPluginApi(options = {}) {
     /** @param {string} slug @param {unknown} payload */
     const offer = (slug, payload) => {
       const text = form === "json" ? JSON.stringify(payload, null, 2) : str(payload);
-      if (text.length > EXPORT_MAX_CHARS) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_CHARS });
-      return { version: 1, module: id, format: form, slug, name: exportBaseName(`magpie-${slug}-${stamp}`) + (form === "json" ? ".json" : ".md"), text, bytes: bytes(text) };
+      if (utf8Length(text) > EXPORT_MAX_BYTES) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_BYTES });
+      return { version: 1, module: id, format: form, slug, name: exportBaseName(`magpie-${slug}-${stamp}`) + (form === "json" ? ".json" : ".md"), text, bytes: utf8Length(text) };
     };
     const line = (/** @type {unknown} */ v) => str(v).replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|").trim();
     if (id === "quotas") {
@@ -3209,6 +3250,7 @@ function createPluginApi(options = {}) {
     if (id === "mcp") {
       const result = await listResources({ fresh: input.fresh === true });
       if (result.code) return result;
+      if (result.hubError) return fail(result.hubError, "MCP Hub unavailable");
       const servers = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
       const tools = await mcpTools();
       const toolList = tools.code || !object(tools.tools) ? {} : tools.tools;
@@ -3226,11 +3268,12 @@ function createPluginApi(options = {}) {
     if (result.code) return result;
     const entries = result.entries.map((/** @type {Result} */ entry) => panelMemoryEntry(entry, true));
     const lines = ["# Magpie 记忆", "", `导出时间：${new Date().toISOString()}`, ""];
+    if (result.partial) lines.push("> 仅导出部分记忆 / Partial memory export", "");
     for (const entry of entries) {
       lines.push(`## ${line(entry.title)}`, `- 类型：${line(entry.kind)}`, `- 层：${line(entry.layer)}`, `- 更新时间：${fmtTime(entry.updated)}${entry.tags && entry.tags.length ? `\n- 标签：${entry.tags.map(line).join(" ")}` : ""}`, "", str(entry.text), "");
       if (entry.why) lines.push(`原因：${entry.why}`, "");
     }
-    return offer("memory", form === "json" ? { at: new Date().toISOString(), entries } : lines.join("\n"));
+    return { ...offer("memory", form === "json" ? { at: new Date().toISOString(), entries, partial: !!result.partial } : lines.join("\n")), partial: !!result.partial };
   }
   /** Save an export the user clicked Export for: the companion writes it to the export folder chosen
    * in settings, or the program's default folder (Downloads, else home).  The path is returned so
@@ -3239,14 +3282,14 @@ function createPluginApi(options = {}) {
   async function saveExport(input = {}) {
     const text = str(input.text);
     const name = str(input.name);
-    if (!text || text.length > EXPORT_MAX_CHARS) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_CHARS });
+    if (!text || utf8Length(text) > EXPORT_MAX_BYTES) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_BYTES });
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(name)) return fail("INPUT_INVALID", "Invalid export file name");
     const dir = str(input.dir).trim();
     if (dir && !/^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/]|\/)/.test(dir)) return fail("INPUT_INVALID", "Export folder must be an absolute path");
-    const got = await nativeRequired("writeFile", "EXPORT_FAILED", "The file could not be written", { dir, name, text, append: input.append === true }, NATIVE_TIMEOUT_MS + 5000);
+    const got = await nativeRequired("writeFile", "EXPORT_FAILED", "The file could not be written", { dir, name, text }, 9000);
     if (got.code) return got;
     if (!str(got.path)) return fail("EXPORT_FAILED", "The file could not be written");
-    return { version: 1, ok: true, path: str(got.path), bytes: num(got.bytes) || bytes(text) };
+    return { version: 1, ok: true, path: str(got.path), bytes: num(got.bytes) || utf8Length(text) };
   }
   /** Read a local UTF-8 text file the user named in settings (a Skill's SKILL.md, a memory list)
    * after an explicit click.  Only reads; never changes the file. @param {Input} [input] @returns {Promise<Result>} */
@@ -3272,7 +3315,7 @@ function createPluginApi(options = {}) {
   }
 
   return {
-    memoryBackend,
+    memoryBackend, memorySearch,
     loadCredentials: async () => { const off = disabled(); if (off) return off; const value = await credential(); return value.code ? value : { version: 1, ok: true }; },
     buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, skillAttachment, queryMemory, writeMemory, mcpTools, mcpToolCall, callMcp, listMcpTools,
     listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, commandCatalog, injectModels,
@@ -3318,7 +3361,7 @@ function createGatewayAdapters(api) {
         if (!tools.code && object(tools.tools)) {
           for (const server of Object.keys(tools.tools).sort()) add("mcp", server, { toolCount: Array.isArray(tools.tools[server]) ? tools.tools[server].length : 0 });
         }
-        return { resources };
+        return { resources, ...(tools.code ? { hubError: tools.code } : {}) };
       },
       /** @param {Input} input @returns {Promise<Result>} */
       readSkill: async (input) => {
@@ -3336,12 +3379,12 @@ function createGatewayAdapters(api) {
       /** @param {Input} input @returns {Promise<Result>} */
       query: async (input) => {
         const wanted = Math.max(1, Number(input && input.limit) || 10);
-        const result = await api.mcpToolCall("/mcp/magpie/memory", "memory_search", { query: String(input && input.query || ""), limit: Math.min(50, wanted) }, Number(input && input.timeoutMs) || undefined);
+        const result = await api.memorySearch({ query: str(input.query), limit: wanted }, input.timeoutMs);
         if (result.code) return result;
-        const entries = parseMemorySearch(result.text);
+        const entries = panelMemories(result.entries);
         if (input && input.recent === true) entries.sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")));
         const sliced = entries.slice(0, wanted);
-        return { entries: sliced, query: input && input.query, total: sliced.length };
+        return { entries: sliced, partial: result.partial, query: input && input.query, total: sliced.length };
       }
     }
   };
@@ -3362,19 +3405,19 @@ function validateView(kind, value, views) {
   const L = VIEW_LIMITS;
   if (!object(value)) return "The answer must be an object";
   const viewSet = new Set(views);
-  /** @param {unknown} list @param {number} max @param {string} path */
-  const arr = (list, max, path) => { if (list === undefined || list === null) return []; if (!Array.isArray(list)) return null; return list.length > max ? null : list; };
+  /** @param {unknown} list @param {number} max */
+  const arr = (list, max) => { if (list === undefined || list === null) return []; if (!Array.isArray(list)) return null; return list.length > max ? null : list; };
   const opt = (/** @type {unknown} */ v, /** @type {number} */ max) => (v === undefined || v === null ? undefined : typeof v === "string" ? v.slice(0, max) : null);
   const req = (/** @type {unknown} */ v, /** @type {number} */ max) => { const t = opt(v, max); return typeof t !== "string" || t.trim() === "" ? null : t; };
   const flag = (/** @type {unknown} */ v) => (v === undefined || v === null ? undefined : typeof v === "boolean" ? v : null);
-  /** @param {unknown} list @param {number} max @param {string} path */
-  const badges = (list, max, path) => {
-    const items = arr(list, max, path); if (!items) return null;
+  /** @param {unknown} list @param {number} max */
+  const badges = (list, max) => {
+    const items = arr(list, max); if (!items) return null;
     return items.map((/** @type {unknown} */ item) => { if (!object(item) || req(item.text, L.badgeText) === null) return null; if (item.tone !== undefined && !["neutral", "info", "success", "warning", "danger"].includes(String(item.tone))) return null; return item; }).every(Boolean) ? items : null;
   };
   /** @param {unknown} list @param {number} max */
   const actions = (list, max) => {
-    const items = arr(list, max, "actions"); if (!items) return null;
+    const items = arr(list, max); if (!items) return null;
     const ids = new Set();
     let primary = 0;
     for (const item of items) {
@@ -3396,9 +3439,9 @@ function validateView(kind, value, views) {
     }
     return primary > 1 ? null : items;
   };
-  /** @param {unknown} list @param {string} path */
-  const rows = (list, path) => {
-    const items = arr(list, L.rows, path); if (!items) return null;
+  /** @param {unknown} list */
+  const rows = (list) => {
+    const items = arr(list, L.rows); if (!items) return null;
     const ids = new Set();
     for (const item of items) {
       if (!object(item) || typeof item.id !== "string" || item.id === "" || item.id.length > L.rowId) return null;
@@ -3408,7 +3451,7 @@ function validateView(kind, value, views) {
       for (const key of ["subtitle", "end"]) if (opt(item[key], key === "end" ? L.end : L.subtitle) === null) return null;
       if (flag(item.mono) === null) return null;
       if (item.icon !== undefined && !VIEW_ICONS.includes(String(item.icon))) return null;
-      if (badges(item.badges, L.badges, "badges") === null) return null;
+      if (badges(item.badges, L.badges) === null) return null;
       if (actions(item.actions, L.rowActions) === null) return null;
     }
     return items;
@@ -3416,21 +3459,21 @@ function validateView(kind, value, views) {
   const commonActions = actions(value.actions, L.actions);
   if (commonActions === null) return "actions do not fit";
   if (value.scope !== undefined && value.scope !== null) {
-    const scope = arr(value.scope, L.scope, "scope");
+    const scope = arr(value.scope, L.scope);
     if (!scope || scope.some((/** @type {unknown} */ item) => typeof item !== "string")) return "scope does not fit";
   }
   if (kind === "list") {
-    if (rows(value.rows, "rows") === null) return "rows do not fit";
+    if (rows(value.rows) === null) return "rows do not fit";
     if (value.empty !== undefined && value.empty !== null && (!object(value.empty) || req(value.empty.title, L.emptyTitle) === null || opt(value.empty.description, L.emptyDescription) === null)) return "empty does not fit";
     return null;
   }
   if (kind === "detail") {
     for (const key of ["title", "subtitle"]) if (opt(value[key], key === "title" ? L.title : L.subtitle) === null) return `${key} does not fit`;
     if (value.icon !== undefined && !VIEW_ICONS.includes(String(value.icon))) return "icon does not fit";
-    if (badges(value.badges, L.badges, "badges") === null) return "badges do not fit";
+    if (badges(value.badges, L.badges) === null) return "badges do not fit";
     if (opt(value.body, L.body) === null) return "body does not fit";
     if (value.fields !== undefined && value.fields !== null) {
-      const fields = arr(value.fields, L.fields, "fields");
+      const fields = arr(value.fields, L.fields);
       if (!fields) return "fields do not fit";
       for (const field of fields) if (!object(field) || req(field.label, L.fieldLabel) === null || opt(field.value, L.fieldValue) === null || flag(field.mono) === null) return "fields do not fit";
     }
@@ -3441,7 +3484,7 @@ function validateView(kind, value, views) {
     return opt(value.text, L.text) === null ? "text does not fit" : null;
   }
   if (kind === "form") {
-    const fields = arr(value.fields, L.formFields, "fields");
+    const fields = arr(value.fields, L.formFields);
     if (!fields || fields.length === 0) return "fields do not fit";
     const keys = new Set();
     for (const field of fields) {
@@ -3450,7 +3493,7 @@ function validateView(kind, value, views) {
       if (req(field.label, L.formLabel) === null || opt(field.description, L.formDescription) === null) return "fields do not fit";
       if (field.type === "switch") { if (flag(field.value) === null) return "fields do not fit"; continue; }
       if (field.type === "choice") {
-        const options = arr(field.options, L.options, "options");
+        const options = arr(field.options, L.options);
         if (!options || options.length === 0) return "fields do not fit";
         for (const option of options) if (!object(option) || req(option.value, L.optionValue) === null || req(option.label, L.formLabel) === null) return "fields do not fit";
         continue;
@@ -3508,7 +3551,7 @@ if (typeof kettu !== "undefined") {
   // ---- Tier 3 native companion client (lazy start, id correlation, timeout, bounded restart) ----
   /** Whether this Kettu host offers the native program calls at all. */
   const hasNativeApi = () => typeof kettu.call === "function";
-  /** @type {Map<string, { resolve: (value: any) => void, timer: any }>} */ const nativePending = new Map();
+  /** @type {Map<string, { resolve: (value: any) => void, timer: any, write: boolean }>} */ const nativePending = new Map();
   let nativeSeq = 0;
   /** Running state as the script understands it from native.start/exit events. */
   let nativeRunning = false;
@@ -3516,27 +3559,34 @@ if (typeof kettu !== "undefined") {
   let nativeUnavailableUntil = 0;
   let nativeRestarts = 0;
   /** @type {any} */ let nativeRestartTimer = null;
-  /** @type {Result|null} */ let nativeLast = null;
   /** The companion's answers are local and small; a timeout rejects the request, never the plugin. */
   /** @param {Input} message @param {number} [timeoutMs] @returns {Promise<Result|null>} */
   function nativeRequest(message, timeoutMs = NATIVE_TIMEOUT_MS) {
     if (!hasNativeApi() || !object(message) || typeof message.type !== "string" || !NATIVE_REQUESTS.includes(message.type)) return Promise.resolve(null);
-    if (Date.now() < nativeUnavailableUntil && !nativeRunning) return Promise.resolve(null);
+    if ((nativeRestartTimer || Date.now() < nativeUnavailableUntil) && !nativeRunning) return Promise.resolve(null);
     const ensure = nativeRunning ? Promise.resolve(true) : (nativeStarting || (nativeStarting = (async () => {
       try { await kettu.call("native.start"); nativeRunning = true; return true; }
       catch { nativeUnavailableUntil = Date.now() + 60000; return false; }
       finally { nativeStarting = null; }
     })()));
-    return ensure.then((/** @type {boolean} */ ok) => {
-      if (!ok) return null;
-      return new Promise((resolve) => {
-        const id = `n${++nativeSeq}`;
-        const timer = setTimeout(() => { nativePending.delete(id); resolve(null); }, timeoutMs);
-        nativePending.set(id, { resolve, timer });
-        Promise.resolve().then(() => kettu.call("native.send", { id, ...message })).catch(() => {
-          const held = nativePending.get(id);
-          if (held) { clearTimeout(held.timer); nativePending.delete(id); held.resolve(null); }
-        });
+    return new Promise((resolve) => {
+      const id = `n${++nativeSeq}`;
+      const write = message.type === "writeFile";
+      let sent = false;
+      const timer = setTimeout(() => {
+        nativePending.delete(id);
+        resolve(write && sent ? fail("EXPORT_UNCONFIRMED", "Write not confirmed") : null);
+      }, timeoutMs);
+      nativePending.set(id, { resolve, timer, write });
+      ensure.then((ok) => {
+        if (!nativePending.has(id)) return;
+        if (!ok) throw new Error("Native start failed");
+        sent = true;
+        return kettu.call("native.send", { id, ...message });
+      }).catch(() => {
+        clearTimeout(timer);
+        nativePending.delete(id);
+        resolve(null);
       });
     });
   }
@@ -3552,9 +3602,8 @@ if (typeof kettu !== "undefined") {
     if (!held) return;
     clearTimeout(held.timer);
     nativePending.delete(id);
-    nativeRestarts = 0;
-    if (message.ok === true && object(message.data)) { nativeLast = message.data; held.resolve(message.data); }
-    else held.resolve(null);
+    if (message.ok === true && object(message.data)) held.resolve(message.data);
+    else held.resolve(held.write ? fail("EXPORT_FAILED", "The companion refused the export", { reason: str(message.error?.code) }) : null);
   }
   /** The program ended.  A demand-started program is restarted by the script with a short backoff
    * (1s, 2s), at most NATIVE_RESTART_MAX times; "down" (Kettu kept it down) and "stopped" are final
@@ -3563,7 +3612,7 @@ if (typeof kettu !== "undefined") {
   function onNativeExited(raw) {
     const info = object(raw) ? raw : {};
     nativeRunning = false;
-    for (const [id, held] of nativePending) { clearTimeout(held.timer); held.resolve(null); nativePending.delete(id); }
+    for (const [id, held] of nativePending) { clearTimeout(held.timer); held.resolve(held.write ? fail("EXPORT_UNCONFIRMED", "Write not confirmed") : null); nativePending.delete(id); }
     const outcome = str(info.outcome) || "ended";
     if (nativeRestartTimer) { clearTimeout(nativeRestartTimer); nativeRestartTimer = null; }
     if (outcome === "stopped" || outcome === "down") { nativeUnavailableUntil = Date.now() + 60000; return; }
@@ -3577,7 +3626,12 @@ if (typeof kettu !== "undefined") {
   /** The native client passed to createPluginApi: same request, no host knowledge. */
   const nativeClient = { request: (/** @type {Input} */ message, /** @type {number} [timeoutMs] */ timeoutMs) => nativeRequest(message, timeoutMs) };
   /** Whether an explicit click should retry the companion even after a cooldown. */
-  function allowNativeRetry() { nativeUnavailableUntil = 0; nativeRestarts = 0; }
+  function allowNativeRetry() {
+    if (nativeRestartTimer) clearTimeout(nativeRestartTimer);
+    nativeRestartTimer = null;
+    nativeUnavailableUntil = 0;
+    nativeRestarts = 0;
+  }
   nativeRetryHook = allowNativeRetry;
   kettu.on("native.message", (/** @type {unknown} */ payload) => onNativeMessage(payload));
   kettu.on("native.exited", (/** @type {unknown} */ payload) => onNativeExited(payload));
@@ -3607,14 +3661,21 @@ if (typeof kettu !== "undefined") {
       return reply({ ok: !got.code, result: got.code ? null : got, error: got.code ? str(got.code) : "" });
     }
     if (op === "export") {
-      const built = await runtimeApi.exportPayload(str(message.module), { format: message.format, name: message.name, fresh: message.fresh === true });
+      // Budget: 20s to prepare (no writes), 9s to confirm the write, 30s in the panel.
+      /** @type {ReturnType<typeof setTimeout>|undefined} */ let timer;
+      const ready = await Promise.race([
+        Promise.all([runtimeApi.exportPayload(str(message.module), { format: message.format, name: message.name, fresh: message.fresh === true }), kettu.call("settings.get", EXPORT_DIR_SETTING)]),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 20000); })
+      ]).catch(() => null).finally(() => clearTimeout(timer));
+      if (!ready) return reply({ ok: false, error: "EXPORT_PREPARE_FAILED" });
+      const [built, folder] = ready;
       if (built.code) return reply({ ok: false, error: str(built.code) });
-      let exportDir = "";
-      try { exportDir = str(await kettu.call("settings.get", EXPORT_DIR_SETTING)).trim(); } catch {}
+      const exportDir = str(folder).trim();
       const saved = await runtimeApi.saveExport({ dir: exportDir, name: built.name, text: built.text });
-      if (saved.code) return reply({ ok: false, error: str(saved.code) });
-      try { await kettu.call("ui.toast", zh ? `已导出到 ${saved.path}` : `Exported to ${saved.path}`, "success"); } catch {}
-      return reply({ ok: true, path: saved.path, bytes: saved.bytes, module: built.module, format: built.format });
+      if (saved.code) return reply({ ok: false, error: str(saved.code), reason: str(saved.reason) });
+      const prefix = built.partial ? (zh ? "仅部分记忆 · " : "Partial memories · ") : "";
+      kettu.call("ui.toast", prefix + (zh ? `已导出到 ${saved.path}` : `Exported to ${saved.path}`), "success").catch(() => {});
+      return reply({ ok: true, partial: !!built.partial, path: saved.path, bytes: saved.bytes, module: built.module, format: built.format });
     }
     if (op === "import") {
       let file = "";
@@ -3646,6 +3707,7 @@ if (typeof kettu !== "undefined") {
   async function runtime() {
     if (!api) {
       const configured = await kettu.call("settings.get", "origin");
+      if (api) return api; // Concurrent first events share the same memory queue and caches.
       const host = {
         credentials: { read: async () => {
           /** @param {string} key */
@@ -3689,11 +3751,27 @@ async function panelStored() {
 }
   /** The injection switches and last results, kept apart from the panel's own switches. */
   async function injectStored() {
-    try { return injectState(await kettu.call("storage.get", INJECT_KEY)); }
-    catch { return injectState(null); }
+    return injectState(await kettu.call("storage.get", INJECT_KEY));
   }
-  /** @param {Result} state */
-  async function saveInject(state) { try { await kettu.call("storage.set", INJECT_KEY, injectState(state)); } catch {} }
+  // Only serialize the short read/modify/write step, never the gateway or provider call.
+  let injectionWrites = Promise.resolve();
+  /** @param {Input} patch */
+  function updateInject(patch) {
+    const write = injectionWrites.then(async () => {
+      const previous = await injectStored();
+      const next = injectState({ ...previous, ...patch });
+      const schedule = patch.autoMinutes !== undefined;
+      if (schedule) await applySchedule(next.autoMinutes);
+      try { await kettu.call("storage.set", INJECT_KEY, next); }
+      catch (error) {
+        if (schedule) await applySchedule(previous.autoMinutes);
+        throw error;
+      }
+      return next;
+    });
+    injectionWrites = write.then(() => {}, () => {});
+    return write;
+  }
   /** Pushes the composer status line to Kettu's status bar.
    * @param {unknown} status */
   async function pushStatusSlots(status) {
@@ -3705,18 +3783,15 @@ async function panelStored() {
     const state = await injectStored();
     if (reason === "auto" && state.autoMinutes <= 0) return { ok: true, skipped: true, state };
     const runtimeApi = await runtime();
-    if (reason === "fetch") {
-      const listed = await runtimeApi.listModels();
-      const next = { ...state, fetched: { at: new Date().toISOString(), ok: !listed.code, count: listed.code ? 0 : listed.models.length, provider: "", reason: "fetch", error: listed.code ? hideInjectError(listed, locale) : "" } };
-      await saveInject(next);
-      return { ok: !listed.code, state: next, count: listed.code ? 0 : listed.models.length, code: listed.code || "" };
-    }
-    const result = await runtimeApi.injectModels({ protocol: state.protocol });
+    const listed = await runtimeApi.listModels();
+    const result = reason === "fetch" || listed.code ? listed : await runtimeApi.injectModels({ protocol: state.protocol }, listed);
     const ok = !result.code;
-    const last = { at: new Date().toISOString(), ok, count: ok ? result.count : 0, provider: ok ? result.provider : INJECT_ID, reason, error: ok ? "" : hideInjectError(result, locale) };
-    const next = { ...state, last };
-    await saveInject(next);
-    return { ok, state: next, provider: last.provider, count: last.count, code: result.code || "" };
+    const outcome = { at: new Date().toISOString(), ok, count: ok ? (reason === "fetch" ? listed.models.length : result.count) : 0,
+      provider: reason === "fetch" ? "" : result.provider || INJECT_ID, reason, error: ok ? "" : hideInjectError(result, locale) };
+    const next = await updateInject(reason === "fetch" ? { fetched: outcome } : {
+      last: { ...outcome, protocol: state.protocol }, ...(ok ? { lastProtocol: state.protocol } : {})
+    });
+    return { ok, state: next, listed, code: result.code || "" };
   }
   /** An injection failure as the user reads it: the gateway's code and hint, never a secret or raw detail.
    * @param {Input} result @param {string} locale @returns {string} */
@@ -3725,14 +3800,10 @@ async function panelStored() {
     if (code === "INJECT_FAILED" || code === "PROVIDERS_UNAVAILABLE") return cutText(str(result.message) || code, 160);
     return cutText(`${code} · ${failureHint(code, locale)}`, 160);
   }
-  /** Keeps the background schedule equal to the stored auto-injection minutes; a no-op when it already is.
-   * @param {number} minutes */
+  /** @param {number} minutes */
   async function applySchedule(minutes) {
-    try {
-      if (minutes > 0) await kettu.call("background.schedule", INJECT_SCHEDULE, { every: `${minutes}m` });
-      else await kettu.call("background.cancel", INJECT_SCHEDULE);
-      return true;
-    } catch { return false; }
+    if (minutes > 0) await kettu.call("background.schedule", INJECT_SCHEDULE, { every: `${minutes}m` });
+    else await kettu.call("background.cancel", INJECT_SCHEDULE);
   }
   /** At script start the schedule is only added or fixed when it differs, so the interval is not restarted. */
   async function initBackground() {
@@ -3751,9 +3822,9 @@ async function panelStored() {
   let syncing = null;
   /** Maps the gateway's Library skills and MCP servers to Kettu slash commands (the script's own added commands
    * only), keeps what changed and drops what left the Library. Everything runs through the gateway tools.
-   * @param {boolean} force @returns {Promise<Result>} */
-  async function syncCommands(force) {
-    if (syncing) return syncing;
+   * @param {boolean} force @param {Result} [snapshot] @returns {Promise<Result>} */
+  async function syncCommands(force, snapshot) {
+    if (syncing) return force ? syncing.then(() => syncCommands(true, snapshot)) : syncing;
     syncing = (async () => {
       /** @type {Result} */ let state = {};
       try { const kept = await kettu.call("storage.get", COMMANDS_KEY); if (object(kept)) state = kept; } catch {}
@@ -3761,7 +3832,7 @@ async function panelStored() {
       const stamp = new Date().toISOString();
       try {
         const runtimeApi = await runtime();
-        const catalog = await runtimeApi.commandCatalog();
+        const catalog = await runtimeApi.commandCatalog(snapshot);
         if (catalog.code) { await kettu.call("storage.set", COMMANDS_KEY, { ...state, at: stamp, error: hideInjectError(catalog) }); return { ok: false, code: catalog.code }; }
         const plan = buildCommandPlan(catalog);
         const existingRaw = await kettu.call("extensions.list", { kind: "command" });
@@ -3801,8 +3872,11 @@ async function panelStored() {
     if (!allViews.includes(view)) return undefined;
     /** @type {Input} */ const options = { locale: str(request && request.locale) || "zh-CN" };
     if (view === STATUS_VIEW) {
-      options.inject = await injectStored();
-      try { options.native = await (await runtime()).nativeStatus({}); } catch { options.native = undefined; }
+      options.deadline = Date.now() + STATUS_BUDGET_MS;
+      const runtimeApi = await runtime();
+      // Optional diagnostics may enrich this snapshot, never extend the gateway budget.
+      options.nativeRead = runtimeApi.nativeStatus().catch(() => null);
+      try { options.inject = await injectStored(); } catch { options.injectUnavailable = true; }
     }
     try { return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}, options); }
     catch (error) { return failedView(viewKinds[view] || "list", String(error)); }
@@ -3826,25 +3900,21 @@ async function panelStored() {
       const query = typeof message.query === "string" ? message.query : undefined;
       if (message.type === "inject") {
         const op = str(message.op);
-        let state = await injectStored();
+        let state, listed;
         if (op === "protocol") {
           if (!INJECT_PROTOCOLS.includes(str(message.protocol))) return { ignored: true };
-          state = { ...state, protocol: str(message.protocol) };
-          await saveInject(state);
+          state = await updateInject({ protocol: str(message.protocol) });
         } else if (op === "auto") {
           const minutes = Number(message.minutes);
           if (!Number.isInteger(minutes) || minutes < 0 || minutes > INJECT_MINUTES_MAX) return { ignored: true };
-          state = { ...state, autoMinutes: minutes };
-          await saveInject(state);
-          await applySchedule(minutes);
+          state = await updateInject({ autoMinutes: minutes });
         } else if (op === "read" || op === "inject") {
-          await runInjection(op === "read" ? "fetch" : "manual", locale);
-          state = await injectStored();
+          ({ state, listed } = await runInjection(op === "read" ? "fetch" : "manual", locale));
         } else return { ignored: true };
         const next = runtimeApi.panelState({ ...stored, module: "models", query: { ...(object(stored.query) ? stored.query : {}), models: "" } });
         await kettu.call("storage.set", PANEL_KEY, next);
-        const said = await runtimeApi.panelMessage(next, { route: { module: "models" } }, locale, { fresh: true, inject: state });
-        await kettu.call("ui.postMessage", said, { frame: request.frame });
+        const said = await runtimeApi.panelMessage(next, { route: { module: "models" } }, locale, { fresh: true, inject: state, listed });
+        await kettu.call("ui.postMessage", { ...said, seq: message.seq }, { frame: request.frame });
         const status = panelStatusValue(said);
         await pushStatusSlots(status);
         return { sent: true };
@@ -3866,17 +3936,29 @@ async function panelStored() {
         next = runtimeApi.panelState({ ...stored, ...(object(message.state) ? message.state : {}), module, query: { ...(object(stored.query) ? stored.query : {}), [module]: query || "" } });
         await kettu.call("storage.set", PANEL_KEY, next);
       }
-      const said = await runtimeApi.panelMessage(next, { route, query }, locale, { fresh: message.type === "refresh", inject: await injectStored(), native: message.type === "ready" ? await runtimeApi.nativeStatus({}) : undefined });
-      await kettu.call("ui.postMessage", said, { frame: request.frame });
+      const library = message.type === "refresh" && route && (route.module === "skill" || route.module === "mcp")
+        ? await runtimeApi.listResources({ fresh: true }) : undefined;
+      const module = route?.module || (object(next) && next.module);
+      const inject = module === "models" ? await injectStored() : undefined;
+      const said = await runtimeApi.panelMessage(next, { route, query }, locale, { library, fresh: message.type === "refresh", inject });
+      await kettu.call("ui.postMessage", { ...said, seq: message.seq }, { frame: request.frame });
       const status = panelStatusValue(said);
       await pushStatusSlots(status);
       // The slash-command mapping follows the Library: checked when the panel opens, forced on a Skill/MCP refresh.
-      if (message.type === "ready") syncCommands(false).catch(() => {});
-      else if (message.type === "refresh" && route && (route.module === "skill" || route.module === "mcp")) syncCommands(true).catch(() => {});
+      if (message.type === "ready") {
+        runtimeApi.nativeStatus().then((/** @type {Result} */ native) => {
+          if (native.available) return kettu.call("ui.postMessage", { type: "nativeStatus", native }, { frame: request.frame });
+        }).catch(() => {});
+        syncCommands(false).catch(() => {});
+      }
+      else if (library) syncCommands(true, library).catch(() => {});
       return { sent: true };
     } catch (error) {
       // The page is told why, so it can show it; the listener still answers, or the page is stopped.
-      try { await kettu.call("ui.postMessage", { type: "panel", ok: false, code: "PAGE_FAILED", hint: cutText(String(error), 200) }, { frame: request.frame }); } catch {}
+      const injecting = message.type === "inject" || message.route?.module === "models";
+      const module = injecting ? "models" : message.route?.module;
+      const hint = injecting ? (/^en/i.test(locale) ? "Cannot confirm injection settings or schedule. Refresh and retry." : "无法确认注入设置或调度，请刷新后重试。") : "PAGE_FAILED";
+      try { await kettu.call("ui.postMessage", { type: "panel", module, query: message.query, seq: message.seq, ok: false, code: injecting ? "INJECT_STATE_FAILED" : "PAGE_FAILED", hint }, { frame: request.frame }); } catch {}
       return { failed: true };
     }
   });
@@ -3928,7 +4010,7 @@ async function panelStored() {
    * Attached on a project session's first message and again only for memory-related messages after
    * half an hour, so it stays a small, rare context block.
    * @param {Input} request @returns {Promise<{ title: string, text: string }|null>} */
-  async function memoryTagAttachment(request) {
+  async function memoryTagAttachment(request, remaining = 32000) {
     const session = object(request && request.session) ? request.session : null;
     const key = str(session && session.projectKey).trim();
     if (!key || key.length > 500) return null;
@@ -3940,6 +4022,11 @@ async function panelStored() {
     const now = Date.now();
     /** @type {Record<string, unknown>} */ let stored = {};
     try { const kept = await kettu.call("storage.get", MEMORY_TAG_KEY); if (object(kept) && object(kept.sessions)) stored = /** @type {Record<string, unknown>} */ (kept.sessions); } catch {}
+    const hint = {
+      title: `Magpie 项目标签 · ${name}`,
+      text: `Magpie memory project tag: ${tag} (project: ${name}). Project-related memories should carry this tag. Kettu's own remember tool adds it automatically in this session; if you save through Magpie's memory_save tool, pass tags: ["${tag}"]. Keep cross-project user facts untagged (global).`
+    };
+    if (hint.text.length > remaining) return null;
     const savedAt = num(stored[sessionId]) || 0;
     const memoryAt = sessionId ? memoryTagNotified.get(sessionId) || 0 : 0;
     const last = Math.max(savedAt, memoryAt);
@@ -3957,10 +4044,7 @@ async function panelStored() {
       }
       try { await kettu.call("storage.set", MEMORY_TAG_KEY, { sessions }); } catch {}
     }
-    return {
-      title: `Magpie 项目标签 · ${name}`,
-      text: `Magpie memory project tag: ${tag} (project: ${name}). Project-related memories should carry this tag. Kettu's own remember tool adds it automatically in this session; if you save through Magpie's memory_save tool, pass tags: ["${tag}"]. Keep cross-project user facts untagged (global).`
-    };
+    return hint;
   }
   kettu.on("session.beforeSend", async (/** @type {Input} */ request) => {
     const out = { attach: /** @type {{ title: string, text: string }[]} */ ([]) };
@@ -3968,7 +4052,15 @@ async function panelStored() {
       const said = await (await runtime()).skillAttachment(request || {});
       if (said && Array.isArray(said.attach)) out.attach.push(...said.attach);
     } catch {}
-    try { const hint = await memoryTagAttachment(request || {}); if (hint) out.attach.push(hint); } catch {}
+    let remaining = 32000;
+    for (const item of out.attach) {
+      item.text = item.text.slice(0, Math.min(16000, remaining)).replace(/[\uD800-\uDBFF]$/, "");
+      remaining -= item.text.length;
+    }
+    out.attach = out.attach.filter((item) => item.text).slice(0, 5);
+    if (out.attach.length < 5 && remaining) {
+      try { const hint = await memoryTagAttachment(request || {}, remaining); if (hint) out.attach.push(hint); } catch {}
+    }
     return out;
   });
   kettu.on("memory.getStatus", async () => {
@@ -4007,6 +4099,6 @@ async function panelStored() {
   /** @type {Record<string, any>} */ const exported = typeof module === "object" && module && module.exports ? module.exports : {};
   for (const name of ["list_models", "invoke_model", "list_resources", "read_skill", "query_memory", "list_quotas", "get_usage", "call_mcp", "list_mcp_tools"]) exported[name] = exportedTool(name);
   // With Kettu's background start the script is already loaded: keep the schedule and the command map fresh.
-  initBackground().catch(() => {});
+  injectionWrites = initBackground().catch(() => {});
   syncCommands(false).catch(() => {});
 }

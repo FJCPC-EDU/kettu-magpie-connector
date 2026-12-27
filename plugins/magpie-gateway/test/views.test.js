@@ -1355,7 +1355,7 @@ test("V-032 a reset-less single window keeps its text, capabilities are written 
 
 test("V-033 the plugin page is a native detail view with connection, counts and injection, no inner actions", async () => {
   const { api } = makeViewHarness();
-  const inject = { protocol: "gemini", autoMinutes: 30, last: { at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } };
+  const inject = { protocol: "gemini", autoMinutes: 30, last: { protocol: "gemini", at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } };
   const data = await api.viewData("status", {}, { locale: "zh-CN", inject });
   assert.equal(validateView("detail", data, IDS), null, validateView("detail", data, IDS));
   assert.equal(data.title, "Magpie");
@@ -1376,7 +1376,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(value("MCP 服务").value, "2 个");
   assert.equal(value("记忆（最近）").value, "2 条");
   assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
-  assert.equal(value("插件版本").value, "0.22.0");
+  assert.equal(value("插件版本").value, "0.22.1");
   assert.equal(value("插件版本").mono, true);
   assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
   assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
@@ -1393,7 +1393,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
-  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.0");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.1");
   assert.equal("actions" in english, false);
   const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");
@@ -1493,4 +1493,12 @@ test("V-036 the status view refreshes its caches without inner actions and names
   assert.equal("actions" in view, false);
   assert.match(view.fields.find((field) => field.label === "Skill").value, /可写资源库/);
   assert.match(view.fields.find((field) => field.label === "记忆（最近）").value, /任何电脑可用记忆/);
+});
+
+test("M11 status distinguishes selected, registered and unknown legacy protocols", async () => {
+  const { api } = makeViewHarness();
+  const status = async (last, lastProtocol) => (await api.viewData("status", {}, { inject: { protocol: "chat", last, lastProtocol } })).fields.find(f => f.label === "模型注入").value;
+  assert.match(await status({ ok: true, protocol: "responses" }), /协议 responses.*当前选择 chat/);
+  assert.match(await status({ ok: true }), /协议 未知.*当前选择 chat/);
+  assert.match(await status({ ok: false }, "responses"), /失败.*上次成功 responses.*当前选择 chat/);
 });
