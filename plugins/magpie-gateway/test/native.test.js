@@ -490,6 +490,22 @@ test("N-007 exports cover every module as Markdown or JSON, bounded in size, wit
   assert.equal(written[written.length - 1].dir, "C:\\Users\\me\\Documents");
 });
 
+test("Export accepts a complete Windows UNC folder including the share root", async () => {
+  const native = fakeNative(m => ({ path: m.dir + "\\fixture.md", bytes: 1 }));
+  const { api } = makeHarness(native);
+  const root = "\\\\fixture-server\\fixture-share";
+  for (const dir of [root, root + "\\", root + "\\subfolder"]) {
+    const saved = await api.saveExport({ dir, name: "fixture.md", text: "x" });
+    assert.equal(saved.ok, true, dir);
+    assert.equal(native.calls.at(-1).type, "writeFile");
+    assert.equal(native.calls.at(-1).dir, dir);
+  }
+  for (const dir of ["\\\\fixture-server", "\\\\fixture-server\\", "\\\\fixture-server\\\\subfolder", "\\\\fixture-server\\bad?share", "\\\\fixture-server\\..", "\\\\.\\fixture-share", "\\subfolder", "C:subfolder", "subfolder\\child"]) {
+    assert.equal((await api.saveExport({ dir, name: "fixture.md", text: "x" })).code, "INPUT_INVALID", dir);
+  }
+  assert.equal(native.calls.length, 3, "invalid folders never reach the companion");
+});
+
 test("N-008 import reads a local text file the user named and refuses empty or non-text files", async () => {
   const native = fakeNative((m) => {
     if (m.type !== "readFile") return null;
@@ -517,6 +533,95 @@ test("N-009 copy puts text on the clipboard through the companion and reports re
   assert.equal((await api.copyText("")).code, "INPUT_INVALID");
   const refusing = makeHarness(fakeNative(() => null));
   assert.equal((await refusing.api.copyText("x")).code, "COPY_FAILED");
+});
+
+test("A requested native stop survives passive refresh and late start completion until user recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const listeners = new Map();
+  let starts = 0, panelRead = null;
+  const start = Promise.withResolvers(), sent = [];
+  const emit = (event, payload) => listeners.get(event)(payload);
+  globalThis.kettu = {
+    on: (event, handler) => listeners.set(event, handler),
+    async call(name, key) {
+      if (name === "settings.get") return "http://192.0.2.10:3430";
+      if (name === "settings.secret") return "fixture-key";
+      if (name === "storage.get") return key === "panel" && panelRead ? panelRead.promise : null;
+      if (name === "native.start") { if (++starts === 1) await start.promise; return; }
+      if (name === "native.send") {
+        sent.push(key.type);
+        await emit("native.message", { message: { type: "reply", id: key.id, ok: true, data: key.type === "lan" ? { hostname: "fixture-box", ipv4: "192.0.2.55" } : {} } });
+      }
+      if (name === "network.fetch") return { status: 503, headers: {}, body: "{}" };
+      return null;
+    }
+  };
+  const file = require.resolve("../sh.kettu/main.js");
+  delete require.cache[file];
+  t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
+  require(file);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const read = () => emit("view.data", { view: "status", locale: "en" });
+  const refresh = () => emit("ui.message", { view: "dashboard", frame: "a".repeat(32), message: { type: "refresh", route: { module: "quotas" } } });
+  const hello = (pid, program = "magpie-companion") => emit("native.message", { message: { type: "hello", program, pid } });
+  const exit = outcome => emit("native.exited", { outcome });
+  const initial = read();
+  await tick();
+  assert.equal(starts, 1);
+  hello(11);
+  panelRead = Promise.withResolvers();
+  const lateRefresh = refresh();
+  await tick();
+  exit("stopped");
+  const held = panelRead;
+  panelRead = null;
+  t.mock.timers.tick(59000);
+  await read();
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(2000);
+  start.resolve();
+  held.resolve(null);
+  await Promise.all([initial, lateRefresh]);
+  hello(11); // The stopped instance cannot reopen itself.
+  hello(12, "unknown-program");
+  await read();
+  await refresh();
+  await emit("background.wake", { name: "default" });
+  t.mock.timers.tick(120000);
+  await read();
+  assert.equal(starts, 1, "passive reads must not restart a stopped companion after 60 seconds");
+  assert.deepEqual(sent, [], "neither the late start nor a duplicate hello marked the program running");
+
+  await emit("action.run", { action: "refresh-magpie-status", locale: "en" });
+  await read();
+  assert.equal(starts, 2, "an explicit Status retry permits a start");
+  hello(12);
+  exit("stopped");
+  hello(13);
+  const manual = await read();
+  assert.equal(starts, 2, "the user-started instance does not need a plugin start");
+  assert.match(manual.fields.find(row => row.label === "This computer's LAN address").value, /192\.0\.2\.55/);
+
+  exit("ended");
+  t.mock.timers.tick(999);
+  await read();
+  assert.equal(starts, 2);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(starts, 3);
+  exit("ended");
+  t.mock.timers.tick(1999);
+  assert.equal(starts, 3);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(starts, 4);
+  exit("ended");
+  t.mock.timers.tick(59999);
+  await read();
+  assert.equal(starts, 4, "the existing crash cooldown still applies");
+  t.mock.timers.tick(1);
+  await read();
+  assert.equal(starts, 5, "only the crash cooldown expires");
 });
 
 test("N-010 the script's native client starts on demand, correlates ids, times out, ignores unknown and restarts with backoff", async () => {

@@ -3374,7 +3374,7 @@ function createPluginApi(options = {}) {
     if (!text || utf8Length(text) > EXPORT_MAX_BYTES) return fail("EXPORT_TOO_LARGE", "Export text exceeds the file size limit", { limit: EXPORT_MAX_BYTES });
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(name)) return fail("INPUT_INVALID", "Invalid export file name");
     const dir = str(input.dir).trim();
-    if (dir && !/^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/]|\/)/.test(dir)) return fail("INPUT_INVALID", "Export folder must be an absolute path");
+    if (dir && !/^(?:[A-Za-z]:[\\/]|\\\\(?!\.{1,2}[\\/])[^\\/:*?"<>|\x00-\x1f]+[\\/](?!\.{1,2}(?:[\\/]|$))[^\\/:*?"<>|\x00-\x1f]+(?:[\\/]|$)|\/)/.test(dir)) return fail("INPUT_INVALID", "Export folder must be an absolute path");
     const got = await nativeRequired("writeFile", "EXPORT_FAILED", "The file could not be written", { dir, name, text }, 9000);
     if (got.code) return got;
     if (!str(got.path)) return fail("EXPORT_FAILED", "The file could not be written");
@@ -3655,7 +3655,8 @@ if (typeof kettu !== "undefined") {
   /** @type {Map<string, { resolve: (value: any) => void, timer: any, write: boolean, expire: () => void }>} */ const nativePending = new Map();
   let nativeSeq = 0;
   /** Running state as the script understands it from native.start/exit events. */
-  let nativeRunning = false;
+  let nativeRunning = false, nativeStopped = false;
+  let nativeEpoch = 0, nativePid = 0;
   /** @type {Promise<boolean>|null} */ let nativeStarting = null;
   let nativeUnavailableUntil = 0;
   let nativeRestarts = 0;
@@ -3664,11 +3665,20 @@ if (typeof kettu !== "undefined") {
   /** @param {Input} message @param {number} [timeoutMs] @returns {Promise<Result|null>} */
   function nativeRequest(message, timeoutMs = NATIVE_TIMEOUT_MS) {
     if (!hasNativeApi() || !object(message) || typeof message.type !== "string" || !NATIVE_REQUESTS.includes(message.type)) return Promise.resolve(null);
-    if ((nativeRestartTimer || Date.now() < nativeUnavailableUntil) && !nativeRunning) return Promise.resolve(null);
+    if (nativeStopped || (!nativeRunning && (nativeRestartTimer || Date.now() < nativeUnavailableUntil))) return Promise.resolve(null);
+    const epoch = nativeEpoch;
     const ensure = nativeRunning ? Promise.resolve(true) : (nativeStarting || (nativeStarting = (async () => {
-      try { await kettu.call("native.start"); nativeRunning = true; return true; }
-      catch { nativeUnavailableUntil = Date.now() + 60000; return false; }
-      finally { nativeStarting = null; }
+      try {
+        await kettu.call("native.start");
+        if (epoch !== nativeEpoch) return false;
+        nativeRunning = true;
+        return true;
+      } catch {
+        if (epoch === nativeEpoch) nativeUnavailableUntil = Date.now() + 60000;
+        return false;
+      } finally {
+        if (epoch === nativeEpoch) nativeStarting = null;
+      }
     })()));
     return new Promise((resolve) => {
       const id = `n${++nativeSeq}`;
@@ -3699,7 +3709,18 @@ if (typeof kettu !== "undefined") {
   function onNativeMessage(raw) {
     const message = object(raw) && "message" in raw ? raw.message : raw;
     if (!object(message)) return;
-    if (message.type === "hello") { nativeRunning = true; return; }
+    if (message.type === "hello") {
+      // Kettu delivers the stopped process's last message before its exit event. Only a
+      // fresh identity from the host's native event can reopen a stopped demand program.
+      if (!object(raw) || raw.message !== message || message.program !== "magpie-companion" || !Number.isSafeInteger(message.pid) || message.pid <= 0) return;
+      if (nativeStopped) {
+        if (message.pid === nativePid) return;
+        allowNativeRetry();
+      }
+      nativePid = message.pid;
+      nativeRunning = true;
+      return;
+    }
     if (message.type !== "reply") return;
     const id = typeof message.id === "string" ? message.id : typeof message.id === "number" ? String(message.id) : "";
     const held = id ? nativePending.get(id) : null;
@@ -3709,17 +3730,19 @@ if (typeof kettu !== "undefined") {
     if (message.ok === true && object(message.data)) held.resolve(message.data);
     else held.resolve(held.write ? fail("EXPORT_FAILED", "The companion refused the export", { reason: str(message.error?.code) }) : null);
   }
-  /** The program ended.  A demand-started program is restarted by the script with a short backoff
-   * (1s, 2s), at most NATIVE_RESTART_MAX times; "down" (Kettu kept it down) and "stopped" are final
-   * until the next explicit user action. */
+  /** Crash restarts have bounded backoff; a requested stop has no passive retry deadline. */
   /** @param {unknown} raw */
   function onNativeExited(raw) {
     const info = object(raw) ? raw : {};
+    nativeEpoch++;
+    nativeStarting = null;
     nativeRunning = false;
     for (const held of nativePending.values()) { clearTimeout(held.timer); held.expire(); }
     const outcome = str(info.outcome) || "ended";
     if (nativeRestartTimer) { clearTimeout(nativeRestartTimer); nativeRestartTimer = null; }
-    if (outcome === "stopped" || outcome === "down") { nativeUnavailableUntil = Date.now() + 60000; return; }
+    if (outcome === "stopped") nativeStopped = true;
+    if (nativeStopped) return;
+    if (outcome === "down") { nativeUnavailableUntil = Date.now() + 60000; return; }
     if (nativeRestarts >= NATIVE_RESTART_MAX) { nativeUnavailableUntil = Date.now() + 60000; nativeRestarts = 0; return; }
     nativeRestarts += 1;
     nativeRestartTimer = setTimeout(() => {
@@ -3729,8 +3752,9 @@ if (typeof kettu !== "undefined") {
   }
   /** The native client passed to createPluginApi: same request, no host knowledge. */
   const nativeClient = { request: (/** @type {Input} */ message, /** @type {number} [timeoutMs] */ timeoutMs) => nativeRequest(message, timeoutMs) };
-  /** Whether an explicit click should retry the companion even after a cooldown. */
+  /** Reopen on an explicit action or a fresh host-delivered hello, not a passive read. */
   function allowNativeRetry() {
+    nativeStopped = false;
     if (nativeRestartTimer) clearTimeout(nativeRestartTimer);
     nativeRestartTimer = null;
     nativeUnavailableUntil = 0;
