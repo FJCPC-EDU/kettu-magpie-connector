@@ -30,8 +30,10 @@
   // A page inside Kettu has asked for its data and is waiting; one opened elsewhere never gets any.
   let busy = host !== null;
   // Switch writes do not invalidate in-flight route data. Order their snapshots separately.
-  let prefSeq = 0, appliedPrefs = 0;
+  let prefSeq = 0, appliedPrefs = 0, prefError = 0;
   const pendingPrefs = new Map();
+  // Costs use the last acknowledged currency/rate pair while a switch is pending.
+  let usageCurrency = "usd", usageRate = 0;
   /** A panel (or status) reply arrived while hidden and still waits for the visible flush. */
   let deferred = false;
   let previewDeferred = false;
@@ -533,8 +535,9 @@
     { key: "tokens", icon: ICONS.database, field: M.tokenTotal },
     { key: "cacheRate", icon: ICONS.bolt }
   ];
-  function usageTilesV() {
-    const base = model.usageTiles(data || {}, state.currency);
+  /** @param {Record<string, any>} usage */
+  function usageTilesV(usage) {
+    const base = model.usageTiles(usage, usageCurrency);
     const all = data && Array.isArray(data.models) ? data.models : [];
     const s = (data && data.summary) || {};
     return base.map((item, index) => {
@@ -548,8 +551,9 @@
   }
   function usageView() {
     const all = (data && data.models) || [];
-    const rows = model.usageRows(data || {}, state.currency, query);
-    const tiles = usageTilesV();
+    const usage = { ...data, rate: usageRate };
+    const rows = model.usageRows(usage, usageCurrency, query);
+    const tiles = usageTilesV(usage);
     if (!rows.length) return { tiles, body: [all.length ? noMatch() : emptyState(t("emptyUsage"), t("emptyUsageText"))] };
     const shownCalls = rows.reduce((sum, row) => sum + (M.num(row.calls) || 0), 0);
     const totalShare = rows.reduce((sum, row) => sum + (M.num(row.callsShare) || 0), 0);
@@ -905,7 +909,7 @@
     setAttr(tileBox, "data-n", String(tiles.length));
     setAttr(tileBox, "data-module", data && data.ok ? data.module : state.module);
     setAttr(tileBox, "aria-label", t("overview"));
-    const direct = [];
+    const direct = prefError ? [v("p", { role: "alert", key: "pref-error" }, t("prefWriteFailed"))] : [];
     const stackKids = [];
     for (let i = 0; i < view.body.length; i++) {
       const node = view.body[i];
@@ -1125,7 +1129,7 @@
   }
   // Another frame may already have changed any switch this event did not touch.
   function save(key) {
-    send({ type: "state", state: { [key]: state[key] } });
+    send({ type: "state", module: state.module, state: { [key]: state[key] } });
   }
   /** The route the panel shows now, with the keyword of the current module. */
   function currentRoute() {
@@ -1181,15 +1185,25 @@
     }
     if (msg.state) appliedPrefs = seq;
     if (!pendingPrefs.has("pinned") && !pendingPrefs.has("mode")) status = msg.status && typeof msg.status === "object" ? msg.status : null;
-    const { mode, currency, onlyWarn, opened } = state;
+    const { mode, onlyWarn, opened } = state;
+    const oldCurrency = usageCurrency, oldRate = usageRate, hadError = prefError;
+    if (prefError && seq > prefError) prefError = 0;
+    if (value.currency === "usd" || (value.currency === "cny" && typeof msg.rate === "number" && msg.rate > 0)) {
+      usageCurrency = value.currency;
+      usageRate = msg.rate || 0;
+    }
+    applySwitches(value);
+    return hadError !== prefError || (state.module === "usage" ? oldCurrency !== usageCurrency || oldRate !== usageRate : state.module === "quotas" &&
+      (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
+  }
+  /** @param {Record<string, any>} value */
+  function applySwitches(value) {
     if (value.mode === "used" || value.mode === "remaining") state.mode = value.mode;
     if (value.currency === "usd" || value.currency === "cny") state.currency = value.currency;
     if (typeof value.auto === "boolean") state.auto = value.auto;
     if (typeof value.onlyWarn === "boolean") state.onlyWarn = value.onlyWarn;
     if (typeof value.pinned === "string") state.pinned = value.pinned;
     if (Array.isArray(value.opened)) state.opened = value.opened.filter((id) => typeof id === "string");
-    return state.module === "usage" ? currency !== state.currency : state.module === "quotas" &&
-      (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i]));
   }
   /** @param {string} id */
   function toggleGroup(id) {
@@ -1281,6 +1295,18 @@
   function receive(message) {
     if (!message || typeof message !== "object") return;
     const msg = /** @type {Record<string, any>} */ (message);
+    if (msg.type === "prefError") {
+      if (!Number.isSafeInteger(msg.prefSeq)) return;
+      const failed = Object.entries(msg.state || {});
+      const rollback = failed.filter(([key]) => pendingPrefs.get(key) === msg.prefSeq);
+      if (!rollback.length && (failed.length || msg.seq !== routeSeq)) return;
+      for (const [key] of rollback) pendingPrefs.delete(key);
+      applySwitches(Object.fromEntries(rollback));
+      prefError = Math.max(prefError, msg.prefSeq);
+      if (doc.visibilityState === "hidden") deferred = true;
+      else { renderMain(); syncChrome(); }
+      return;
+    }
     if (msg.type === "status") {
       const redraw = applyPreferences(msg);
       if (doc.visibilityState === "hidden") { if (redraw) deferred = true; else previewDeferred = true; return; }

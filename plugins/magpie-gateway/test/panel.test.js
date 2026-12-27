@@ -976,18 +976,37 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
   const setItems = [];
   const fetches = [];
   let attachmentBody = SKILL_BODY, library = SKILLS;
+  let rejectPanelWrite = false, usageGate, fxGate;
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
       if (name === "settings.get") return "http://192.0.2.10:3430";
       if (name === "settings.secret") return "test-key";
       if (name === "storage.get") return storage.has(args[0]) ? storage.get(args[0]) : null;
-      if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
+      if (name === "storage.set") {
+        if (args[0] === "panel" && rejectPanelWrite) {
+          rejectPanelWrite = false;
+          throw new Error("Synthetic storage rejection");
+        }
+        storage.set(args[0], args[1]);
+        return null;
+      }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
       if (name === "ui.setItem") { setItems.push(args); return null; }
       if (name === "network.fetch") {
         fetches.push(args[0]);
+        if (args[0] === "https://open.er-api.com/v6/latest/USD") {
+          assert.equal(args[1].timeoutMs, 8000);
+          if (fxGate) await fxGate.promise;
+          return { status: 200, body: JSON.stringify({ rates: { CNY: 6.8 } }) };
+        }
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
+        if (usageGate && p.startsWith("/v1/magpie/usage")) {
+          const gate = usageGate;
+          usageGate = null;
+          gate.started.resolve();
+          await gate.release.promise;
+        }
         let rpc = null;
         if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse((args[1] && args[1].body) || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS
@@ -1139,8 +1158,10 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
       const message = panel.posted.at(-1);
       const frame = (panel === a ? "c" : "d").repeat(32);
       if (key) assert.deepEqual(Object.keys(message.state), [key]);
+      const start = posted.length;
       await answer("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" });
-      const [reply, target] = posted.at(-1);
+      const [reply, target] = posted.slice(start).findLast(([reply, target]) => reply.prefSeq === message.prefSeq && target.frame === frame) || [];
+      assert.ok(reply, "the originating frame received an acknowledgement");
       assert.equal(target.frame, frame);
       assert.equal(reply.prefSeq, message.prefSeq);
       return reply;
@@ -1172,10 +1193,39 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     await deliver(b, "opened");
     assert.equal(b.doc.querySelector('[data-value="used"]').getAttribute("aria-pressed"), "true");
     assert.equal(a.doc.getElementById("auto").checked, true);
-    change(a, '.tab[data-module="usage"]');
+    for (const panel of [a, b]) {
+      change(panel, '.tab[data-module="usage"]');
+      await deliver(panel);
+      assert.match(panel.doc.getElementById("tiles").textContent, /\$22\.50/);
+    }
+    const fxReads = () => fetches.filter(url => url === "https://open.er-api.com/v6/latest/USD").length;
+    assert.equal(fxReads(), 0, "USD views never fetch a CNY rate");
+    const usage = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    usageGate = usage;
+    change(a, "#refresh");
+    let aSettled = false;
+    const aRefresh = deliver(a).then(() => { aSettled = true; });
+    await usage.started.promise;
+    fxGate = Promise.withResolvers();
+    change(b, '[data-value="cny"]');
+    const bSwitch = deliver(b, "currency");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fxReads(), 1);
+    usage.release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(aSettled, false, "A waits for B's rate instead of showing the fallback");
+    fxGate.resolve();
+    await Promise.all([aRefresh, bSwitch]);
+    for (const panel of [a, b]) {
+      assert.equal(panel.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+      assert.match(panel.doc.getElementById("tiles").textContent, /¥153\.00/);
+    }
+    assert.equal(fxReads(), 1, "both responses share one bounded rate request");
+    change(a, "#refresh");
     await deliver(a);
-    change(a, '[data-value="cny"]');
-    await deliver(a, "currency");
+    assert.equal(fxReads(), 1, "a later CNY refresh reuses the cached rate");
+    change(b, '.tab[data-module="quotas"]');
+    await deliver(b);
     change(b, "#only-bad", { checked: true });
     await deliver(b, "onlyWarn");
     const saved = storage.get("panel");
@@ -1208,6 +1258,53 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(pin(b), "none");
     assert.equal(setItems.at(-1)[1], null);
 
+    change(b, "#pin-select", { value: "auto" });
+    await deliver(b, "pinned");
+    change(b, "#refresh");
+    await deliver(b);
+    rejectPanelWrite = true;
+    change(b, "#pin-select", { value: "none" });
+    const failedPin = await capture(b, "pinned");
+    assert.equal(failedPin.code, "PREF_WRITE_FAILED");
+    assert.deepEqual(failedPin.state, { pinned: "auto" });
+    assert.equal(storage.get("panel").pinned, "auto");
+    change(b, "#auto", { checked: true });
+    b.sendPanel(failedPin);
+    assert.equal(pin(b), "auto", "the active page rolls back only the failed pin");
+    assert.equal(b.doc.getElementById("auto").checked, true, "the later Auto edit is untouched");
+    assert.match(b.doc.querySelector('[role="alert"]').textContent, /无法保存面板偏好/);
+    assert.equal(a.doc.querySelector('[role="alert"]'), null);
+    assert.equal(b.doc.querySelector('.tab[data-module="quotas"]').getAttribute("aria-selected"), "true");
+    await deliver(b, "auto");
+    assert.equal(storage.get("panel").auto, true);
+
+    rejectPanelWrite = true;
+    change(b, "#pin-select", { value: "none" });
+    const olderFailure = await capture(b, "pinned");
+    change(b, "#pin-select", { value: "provider:codex" });
+    b.sendPanel(olderFailure);
+    assert.equal(pin(b), "provider:codex", "a failed older write cannot roll back a newer pending pin");
+    await deliver(b, "pinned");
+    assert.equal(storage.get("panel").pinned, "provider:codex");
+
+    change(a, '.tab[data-module="usage"]');
+    await deliver(a);
+    rejectPanelWrite = true;
+    const beforeReject = posted.length;
+    change(a, '[data-value="usd"]');
+    const usageAfterFailure = await capture(a, "currency");
+    const [[currencyError, currencyTarget], [currentUsage]] = posted.slice(beforeReject);
+    assert.equal(currencyError.type, "prefError");
+    assert.equal(currentUsage, usageAfterFailure);
+    assert.deepEqual(currencyTarget, { frame: "c".repeat(32) });
+    assert.equal(currencyError.prefSeq, a.posted.at(-1).prefSeq);
+    assert.deepEqual(currencyError.state, { currency: "cny" });
+    a.sendPanel(currencyError);
+    a.sendPanel(usageAfterFailure);
+    assert.equal(a.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+    assert.match(a.doc.getElementById("tiles").textContent, /¥153\.00/);
+    assert.match(a.doc.querySelector('[role="alert"]').textContent, /无法保存面板偏好/);
+    assert.equal(storage.get("panel").currency, "cny");
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];

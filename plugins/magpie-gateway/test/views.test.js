@@ -1596,6 +1596,58 @@ test("Status timeout uses the newest successful section even when another sectio
   }
 });
 
+test("A newer status timeout can reuse a section before the older status settles, unless invalidated", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const invalidate of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const modelGate = Promise.withResolvers(), memoryGate = Promise.withResolvers();
+    const models = view => view.fields.find(row => row.label === "Models").value;
+    const original = host.network.request;
+    if (invalidate) {
+      assert.equal(models(await api.viewData("status", {}, { locale: "en" })), "1");
+      t.mock.timers.tick(11000);
+    }
+    let pass = 1, attempts = 0, olderSettled = false;
+    host.network.request = async req => {
+      if (req.path === "/v1/models") {
+        attempts++;
+        if (pass === 1) {
+          await modelGate.promise;
+          return { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) };
+        }
+        if (pass === 2) return new Promise(() => {});
+        return original(req);
+      }
+      if (pass === 2) return { status: 403, headers: {}, body: "{}" };
+      return original(req);
+    };
+    const query = host.memory.query;
+    host.memory.query = input => pass === 1 ? memoryGate.promise : pass === 2 ? Promise.resolve({ code: "AUTH_UNAUTHORIZED" }) : query(input);
+    const status = (ms = 200) => api.viewData("status", {}, { locale: "en", deadline: Date.now() + ms });
+    const older = status().then(view => { olderSettled = true; return view; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    if (invalidate) await api.viewAction("status", "refresh");
+    pass = 2;
+    const newer = status(25);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 2);
+    modelGate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(olderSettled, false, "the first status still waits on Memory");
+    t.mock.timers.tick(25);
+    const fallback = await newer;
+    assert.equal(models(fallback), invalidate ? "Timed out" : "2 (cached)");
+    assert.equal(fallback.badges[0].text, "Connection failed");
+    pass = 3;
+    assert.equal(models(await status()), "1", "an incomplete status must permit immediate recovery");
+    memoryGate.resolve({ entries: [] });
+    assert.equal(models(await older), "1", "an older completion cannot replace the newer snapshot");
+    assert.equal(models(await status()), "1");
+    assert.equal(attempts, 3);
+  }
+});
+
 test("The five-second status request timer uses the prior count and permits immediate recovery", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
   const field = (view, label) => view.fields.find(row => row.label === label).value;
