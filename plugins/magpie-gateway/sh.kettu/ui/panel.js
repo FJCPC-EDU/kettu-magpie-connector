@@ -978,7 +978,7 @@
         for (const [value, text] of choices) box.appendChild(dom("button", { type: "button", text, "data-value": value, "aria-pressed": value === current ? "true" : "false", onclick: () => pick(value) }));
         tools.appendChild(box);
       };
-      if (state.module === "quotas") segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { if (state.mode === value) return; state.mode = value; save(); renderMain(); syncChrome(); });
+      if (state.module === "quotas") segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { if (state.mode === value) return; state.mode = value; save("mode"); renderMain(); syncChrome(); });
       if (state.module === "usage") segment(t("currency"), [["usd", t("usd")], ["cny", t("cny")]], state.currency, (value) => { if (state.currency === value) return; state.currency = value; go({ module: "usage" }, { currency: value }); });
       const box = dom("div", { class: "search" });
       box.appendChild(dom("span", { class: "search__icon", "aria-hidden": "true" }, iconDom(ICONS.search, "ico")));
@@ -1016,11 +1016,11 @@
       tools.appendChild(box);
       if (state.module === "quotas") {
         const check = dom("label", { class: "check" }, dom("input", { type: "checkbox", id: "only-bad" }), dom("span", { text: t("onlyWarn") }));
-        check.querySelector("input").addEventListener("change", (event) => { state.onlyWarn = event.target.checked === true; save(); renderMain(); syncChrome(); });
+        check.querySelector("input").addEventListener("change", (event) => { state.onlyWarn = event.target.checked === true; save("onlyWarn"); renderMain(); syncChrome(); });
         tools.appendChild(check);
       }
       const auto = dom("label", { class: "check" }, dom("input", { type: "checkbox", id: "auto" }), dom("span", { text: t("auto") }));
-      auto.querySelector("input").addEventListener("change", (event) => { state.auto = event.target.checked === true; save(); });
+      auto.querySelector("input").addEventListener("change", (event) => { state.auto = event.target.checked === true; save("auto"); });
       tools.appendChild(auto);
       $("pin-label").textContent = t("pinLabel");
       select.textContent = "";
@@ -1114,9 +1114,10 @@
       send({ type: "native", op, token, ...(fields || {}) });
     });
   }
-  function save() {
+  // Another frame may already have changed any switch this event did not touch.
+  function save(key) {
     dirty = true;
-    send({ type: "state", state: { mode: state.mode, currency: state.currency, auto: state.auto, onlyWarn: state.onlyWarn, opened: state.opened, pinned: state.pinned } });
+    send({ type: "state", state: { [key]: state[key] } });
   }
   /** The route the panel shows now, with the keyword of the current module. */
   function currentRoute() {
@@ -1180,7 +1181,7 @@
     if (filterActive) return;
     const next = !state.opened.includes(id);
     state.opened = next ? state.opened.concat(id) : state.opened.filter((item) => item !== id);
-    save();
+    save("opened");
     renderMain();
   }
   /** @param {Record<string, any>} action */
@@ -1484,7 +1485,7 @@
   }
 
   $("refresh").addEventListener("click", () => refresh());
-  $("pin-select").addEventListener("change", (event) => { state.pinned = String(event.target.value || "auto"); save(); });
+  $("pin-select").addEventListener("change", (event) => { state.pinned = String(event.target.value || "auto"); save("pinned"); });
   $("crumbs").addEventListener("click", (event) => { const btn = event.target.closest ? event.target.closest("button.back") : null; if (btn) back(); });
   $("tabs").addEventListener("keydown", (event) => {
     const at = MODULES.indexOf(state.module);

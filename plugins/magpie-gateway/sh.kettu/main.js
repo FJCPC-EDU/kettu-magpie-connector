@@ -1230,13 +1230,13 @@ function createPluginApi(options = {}) {
     if (controller) { controllers.add(controller); req.signal = controller.signal; }
     const abort = () => { if (controller) controller.abort(); };
     if (input.signal) { if (input.signal.aborted) return fail("GATEWAY_UNAVAILABLE", "Call cancelled", { origin }); input.signal.addEventListener("abort", abort); }
-    let timer;
+    let timer, timedOut = false;
     try {
       const timeout = Math.min(Math.max(input.timeoutMs || 20000, 1), 60000, remaining);
       req.timeoutMs = timeout;
       const response = await Promise.race([
+        new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; reject(new Error("timeout")); abort(); }, timeout); }),
         host.network.request(req),
-        new Promise((_, reject) => { timer = setTimeout(() => { abort(); reject(new Error("timeout")); }, timeout); }),
         new Promise((_, reject) => { if (controller) controller.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }); })
       ]);
       if (!enabled) return fail("PLUGIN_DISABLED", "Plugin disabled during call");
@@ -1248,6 +1248,7 @@ function createPluginApi(options = {}) {
       if (error) return { ...error, endpointTried: req.path, method: req.method };
       return { response };
     } catch (err) {
+      if (input.deadline !== undefined && timedOut) return fail("STATUS_TIMEOUT", "Status read timed out");
       const detail = safeDetail(err);
       return fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later", detail ? { origin, detail } : { origin });
     }
@@ -1269,7 +1270,10 @@ function createPluginApi(options = {}) {
   /** @param {string} key @param {number} ttl @param {() => Promise<Result>} load @returns {Promise<Result>} */
   async function cached(key, ttl, load) {
     const hit = cache.get(key);
-    if (ttl && hit && Date.now() - hit.at < ttl) return hit.value;
+    if (ttl && hit && Date.now() - hit.at < ttl) {
+      // A quota cache hit is useful for display but proves nothing about current connectivity.
+      return key === "quotas" ? { ...hit.value, cached: true } : hit.value;
+    }
     const revision = ++readSequence;
     const value = await load();
     if (revision < (revisions.get(key) || 0)) {
@@ -2628,7 +2632,7 @@ function createPluginApi(options = {}) {
       sections.models = modelsResult.code ? { ok: false, code: str(modelsResult.code) }
         : { ok: true, count: Array.isArray(modelsResult.models) ? modelsResult.models.length : models.size };
       sections.quotas = quotasResult.code ? { ok: false, code: str(quotasResult.code) }
-        : { ok: true, providers: new Set(quotasResult.entries.map((/** @type {Input} */ entry) => str(entry.provider) || str(entry.name))).size, accounts: quotasResult.entries.length };
+        : { ok: true, cached: !!quotasResult.cached, providers: new Set(quotasResult.entries.map((/** @type {Input} */ entry) => str(entry.provider) || str(entry.name))).size, accounts: quotasResult.entries.length };
       if (resourcesResult.code) sections.resources = { ok: false, code: str(resourcesResult.code) };
       else {
         const list = Array.isArray(resourcesResult.resources) ? resourcesResult.resources : [];
@@ -2656,12 +2660,17 @@ function createPluginApi(options = {}) {
       if (statusLast && statusLast.revision > revision) sections = statusLast.sections;
       else {
         sections = sectionsOf(answers);
-        const unfinished = keys.filter(key => sections[key].code === "STATUS_TIMEOUT");
-        for (const key of unfinished) {
+        const complete = keys.every(key => sections[key].ok) && !sections.resources.hubError;
+        for (const key of keys) {
           const prior = statusLast?.sections[key];
-          if (prior?.ok) sections[key] = { ...prior, cached: true };
+          if (sections[key].code === "STATUS_TIMEOUT" && prior?.ok) sections[key] = { ...prior, cached: true };
         }
-        if (!unfinished.length && revision === statusRevision) statusLast = { at: Date.now(), revision, sections };
+        // A Hub timeout need not discard the live Skill count from the same library read.
+        const prior = statusLast?.sections.resources;
+        if (sections.resources.hubError === "STATUS_TIMEOUT" && prior?.ok && !prior.hubError) {
+          sections.resources = { ...sections.resources, hubError: null, mcp: prior.mcp, mcpCached: true };
+        }
+        if (complete && revision === statusRevision) statusLast = { at: Date.now(), revision, sections };
       }
     }
     const connected = Object.values(sections).some(item => item.ok && !item.cached);
@@ -2669,18 +2678,17 @@ function createPluginApi(options = {}) {
     /** @param {string} kind @param {Result} section @returns {string} */
     const failedText = (kind, section) => section.code === "STATUS_TIMEOUT" ? t("读取超时", "Timed out")
       : t(`读取失败：${section.code}（${hintFor(section.code, kind)}）`, `Unavailable: ${section.code} (${hintFor(section.code, kind)})`);
-    /** @param {Result} section */
-    const cachedNote = section => section.cached ? t("（上次读数）", " (cached)") : "";
+    const cachedNote = t("（上次读数）", " (cached)");
     /** @type {Result[]} */ const badges = [connected ? { text: t("已连接", "Connected"), tone: "success" } : { text: t("连接失败", "Connection failed"), tone: "danger" }];
     if (injectBadge) badges.push(injectBadge);
     const fields = [
       field(t("运行状态", "Status"), connected ? t("已连接", "Connected") : t(`连接失败（${code}）`, `Connection failed (${code})`)),
       field(t("网关地址", "Gateway address"), origin, true),
-      field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) + cachedNote(sections.quotas) : failedText("quotas", sections.quotas)),
-      field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) + cachedNote(sections.models) : failedText("models", sections.models)),
-      field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) + cachedNote(sections.resources) : failedText("resources", sections.resources)),
-      field(t("MCP 服务", "MCP servers"), sections.resources.hubError ? failedText("resources", { code: sections.resources.hubError }) : sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) + cachedNote(sections.resources) : failedText("resources", sections.resources)),
-      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) + (sections.memory.partial ? t("（部分）", " (partial)") : "") + cachedNote(sections.memory) : failedText("memory", sections.memory)),
+      field(t("额度读数", "Quota readings"), sections.quotas.ok ? t(`${sections.quotas.providers} 个供应商 · ${sections.quotas.accounts} 个账号`, `${plural(sections.quotas.providers, "provider", "providers")} · ${plural(sections.quotas.accounts, "account", "accounts")}`) + (sections.quotas.cached ? cachedNote : "") : failedText("quotas", sections.quotas)),
+      field(t("模型数", "Models"), sections.models.ok ? t(`${sections.models.count} 个`, `${sections.models.count}`) + (sections.models.cached ? cachedNote : "") : failedText("models", sections.models)),
+      field("Skill", sections.resources.ok ? t(`${sections.resources.sources} 个来源 · ${sections.resources.skills} 个 Skill`, `${plural(sections.resources.sources, "source", "sources")} · ${plural(sections.resources.skills, "skill", "skills")}`) + (sections.resources.cached ? cachedNote : "") : failedText("resources", sections.resources)),
+      field(t("MCP 服务", "MCP servers"), sections.resources.hubError ? failedText("resources", { code: sections.resources.hubError }) : sections.resources.ok ? t(`${sections.resources.mcp} 个`, `${sections.resources.mcp}`) + (sections.resources.cached || sections.resources.mcpCached ? cachedNote : "") : failedText("resources", sections.resources)),
+      field(t("记忆（最近）", "Memories (latest)"), sections.memory.ok ? t(`${sections.memory.count} 条`, `${sections.memory.count}`) + (sections.memory.partial ? t("（部分）", " (partial)") : "") + (sections.memory.cached ? cachedNote : "") : failedText("memory", sections.memory)),
       field(t("模型注入", "Model injection"), injectionText),
       field(t("插件版本", "Plugin version"), version, true)
     ];
@@ -2948,11 +2956,12 @@ function createPluginApi(options = {}) {
   }
   /** @param {Result} result @returns {Error} */
   function memoryReadError(result) { return new Error(memoryFailure(result).message); }
-  /** @param {{ layer: string, tag: string|null }} layer @param {string} query @returns {Promise<Result[]>} */
+  /** @param {{ layer: string, tag: string|null }} layer @param {string} query @returns {Promise<{entries: Result[], partial: boolean}>} */
   async function loadMemoryLayer(layer, query) {
     const result = await memorySearch(layer.tag ? { query, limit: 50, tags: [layer.tag] } : { query, limit: 50 });
     if (result.code) throw memoryReadError(result);
-    return result.entries.filter((/** @type {Result} */ e) => memoryTagsMatchLayer(e.tags, layer));
+    const entries = result.entries.filter((/** @type {Result} */ e) => memoryTagsMatchLayer(e.tags, layer));
+    return { entries, partial: !!result.partial };
   }
   /** Kettu lists memories newest-updated-first when there is no keyword query. @param {Result[]} entries @returns {Result[]} */
   function memorySortedByUpdate(entries) {
@@ -2995,7 +3004,7 @@ function createPluginApi(options = {}) {
     const limit = Number.isInteger(payload.limit) && Number(payload.limit) > 0 ? Math.min(100, Number(payload.limit)) : 10;
     const query = str(payload.query).trim();
     if (query.length > 200) throw new Error("Memory query is too long");
-    const parsed = await loadMemoryLayer(layer, query);
+    const { entries: parsed } = await loadMemoryLayer(layer, query);
     const ordered = query ? parsed : memorySortedByUpdate(parsed);
     return { items: ordered.slice(offset, offset + limit).map(cacheMemoryEntry), hasMore: parsed.length > offset + limit };
   }
@@ -3003,17 +3012,20 @@ function createPluginApi(options = {}) {
    * The cache only supplies the text for a retry when the id sits past the layer's first 50.
    * @param {{ layer: string, tag: string|null }} layer @param {string} id @returns {Promise<Result|null>} */
   async function memoryResolve(layer, id) {
-    const parsed = await loadMemoryLayer(layer, "");
-    for (const item of parsed) if (item.id === id) return cacheMemoryEntry(item);
+    const first = await loadMemoryLayer(layer, "");
+    for (const item of first.entries) if (item.id === id) return cacheMemoryEntry(item);
     const cached = memoryCache.get(id);
-    if (!cached || !memoryTagsMatchLayer(cached.tags, layer)) return null;
-    const query = cutText((str(cached.entry.body).split("\n")[0] || str(cached.entry.title)).trim(), 120);
-    if (!query) return null;
-    const result = await memorySearch(layer.tag ? { query, limit: 20, tags: [layer.tag] } : { query, limit: 20 });
-    if (result.code) throw memoryReadError(result);
-    const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
-    if (found) return cacheMemoryEntry(found);
-    if (result.partial) throw new Error("Incomplete memory lookup: the search returned only a partial page");
+    const query = cached && memoryTagsMatchLayer(cached.tags, layer)
+      ? cutText((str(cached.entry.body).split("\n")[0] || str(cached.entry.title)).trim(), 120) : "";
+    let partial = first.partial;
+    if (query && /[\p{L}\p{N}]/u.test(query)) {
+      const result = await memorySearch(layer.tag ? { query, limit: 20, tags: [layer.tag] } : { query, limit: 20 });
+      if (result.code) throw memoryReadError(result);
+      const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
+      if (found) return cacheMemoryEntry(found);
+      partial = !!result.partial;
+    }
+    if (partial) throw new Error("Incomplete memory lookup: the search returned only a partial page");
     return null;
   }
   /** @param {unknown} scope @param {unknown} id @returns {Promise<Result|null>} */

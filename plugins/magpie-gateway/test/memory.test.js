@@ -492,6 +492,38 @@ test("M-013 oversized search pages retry with fewer lines under the 256 KiB cap"
   assert.equal(context.total, 25);
 });
 
+test("Cold memory lookup preserves partial after the 256 KiB retry and layer filter", async () => {
+  const scope = { layer: "global" };
+  for (const size of [43, 44]) {
+    const seed = Array.from({ length: size }, (_, i) => ({
+      id: `m_${i + 1}`, text: `row${i + 1}\n` + "字".repeat(1994),
+      tags: i === 0 ? ["kettu-project-alpha"] : [],
+      updated: `2026-12-20T10:${String(59 - i).padStart(2, "0")}+08:00`
+    }));
+    const h = makeMemoryHarness(seed);
+    const backend = h.api.memoryBackend;
+    if (size === 43) {
+      assert.equal((await backend.get(scope, "m_31")).id, "m_31");
+      assert.deepEqual(calls(h, "memory_search").map(p => p.arguments.limit), [50]);
+      assert.equal(await backend.get(scope, "m_missing"), null);
+      assert.equal((await backend.update(scope, "m_missing", { title: "edit" })).code, "not_found");
+      assert.deepEqual(await backend.delete(scope, "m_missing"), { ok: true, deleted: false });
+    } else {
+      await assert.rejects(backend.get(scope, "m_31"), /incomplete/i);
+      assert.deepEqual(calls(h, "memory_search").map(p => p.arguments.limit), [50, 25]);
+      await assert.rejects(backend.update(scope, "m_31", { title: "edit" }), /incomplete/i);
+      await assert.rejects(backend.delete(scope, "m_31"), /incomplete/i);
+      assert.equal((await backend.get(scope, "m_2")).id, "m_2", "an exact hit on the partial page is usable");
+      assert.equal((await backend.list(scope, { query: "row31" })).items[0].id, "m_31");
+      assert.equal((await backend.get(scope, "m_31")).id, "m_31", "a cached first line enables a reliable retry");
+    }
+    assert.equal(calls(h, "memory_save").length, 0);
+    assert.equal(calls(h, "memory_forget").length, 0);
+    assert.equal(h.memories.get("m_31").text, seed[30].text);
+    assert.equal(h.memories.get("m_31").status, "active");
+  }
+});
+
 test("M01 each required duplicate read must succeed before any save", async () => {
   for (const step of [1, 2, 3]) {
     let reads = 0;

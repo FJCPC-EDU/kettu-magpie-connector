@@ -756,6 +756,40 @@ test("Copy distinguishes refusal, unconfirmed replies and timeout in both locale
   }
 });
 
+test("The preview echoes Models request numbers so Fetch unlocks the controls and Refresh still runs", async (t) => {
+  // Exercise the actual generated preview script without opening a listening socket.
+  let html;
+  const listen = t.mock.method(require("node:http").Server.prototype, "listen", function () {
+    this.emit("request", { url: "/panel.html" }, { writeHead() {}, end(body) { html = body; } });
+    return this;
+  });
+  await import("../../../scripts/preview-panel.mjs");
+  listen.mock.restore();
+  const window = {};
+  require("node:vm").runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    window, document: { documentElement: { dataset: {}, style: { setProperty() {} } } },
+    location: { search: "?module=models" }, URLSearchParams, setTimeout: fn => fn()
+  });
+  const page = bootPanel();
+  const preview = window.kettu;
+  const replies = [];
+  preview.onMessage(msg => { replies.push(msg); page.sendPanel(msg); });
+  preview.postMessage(page.readies()[0]);
+  const fetch = () => page.doc.querySelector('[data-op="read"]');
+  page.fire(fetch(), "click", { bubbles: true });
+  const read = page.posted.at(-1);
+  assert.equal(read.op, "read");
+  assert.equal(fetch().disabled, true);
+  preview.postMessage(read);
+  assert.equal(replies.at(-1).seq, read.seq);
+  assert.equal(fetch().disabled, false);
+  page.fire(page.doc.getElementById("refresh"), "click", { bubbles: true });
+  assert.equal(page.refreshes().length, 1);
+  preview.postMessage(page.refreshes()[0]);
+  assert.equal(replies.at(-1).seq, page.refreshes()[0].seq);
+  assert.equal(fetch().disabled, false);
+});
+
 test("A Models refresh waits for registration and shows success or failure without duplicate writes", () => {
   for (const ok of [true, false]) {
     const page = bootPanel({ locale: "en" });
@@ -1058,7 +1092,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(validateView("detail", status, IDS), null, "the plugin page is answered as a native detail view");
     assert.equal(status.title, "Magpie");
     assert.deepEqual(status.badges[0], { text: "已连接", tone: "success" });
-    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
+    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
     assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.1");
@@ -1081,6 +1115,46 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     const little = await attach("little", "Magpie alpha bravo");
     assert.equal(little.attach.length, 2);
     assert.match((await attach("little", "next")).attach[0].title, /项目标签/);
+
+    // Drive two independent pages through the real binding, including their stale local switches.
+    storage.set("panel", { module: "quotas", pinned: "auto", mode: "remaining", currency: "usd" });
+    const a = bootPanel(), b = bootPanel();
+    const deliver = async (panel, key) => {
+      const message = panel.posted.at(-1);
+      const frame = (panel === a ? "c" : "d").repeat(32);
+      if (key) assert.deepEqual(Object.keys(message.state), [key]);
+      await answer("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" });
+      const [reply, target] = posted.at(-1);
+      assert.equal(target.frame, frame);
+      panel.sendPanel(reply);
+    };
+    await deliver(a);
+    await deliver(b);
+    const change = (panel, selector, props) => {
+      const el = panel.doc.querySelector(selector);
+      if (props) Object.assign(el, props);
+      panel.fire(el, props ? "change" : "click", { bubbles: true });
+    };
+    change(a, "#pin-select", { value: "none" });
+    await deliver(a, "pinned");
+    assert.equal(setItems.at(-1)[1], null);
+    change(b, "#auto", { checked: true });
+    await deliver(b, "auto");
+    assert.equal(storage.get("panel").pinned, "none");
+    assert.equal(setItems.at(-1)[1], null);
+    change(a, '[data-value="used"]');
+    await deliver(a, "mode");
+    change(b, '[data-group="workbuddy"]');
+    await deliver(b, "opened");
+    change(a, '.tab[data-module="usage"]');
+    await deliver(a);
+    change(a, '[data-value="cny"]');
+    await deliver(a, "currency");
+    change(b, "#only-bad", { checked: true });
+    await deliver(b, "onlyWarn");
+    const saved = storage.get("panel");
+    assert.deepEqual([saved.pinned, saved.mode, saved.currency, saved.auto, saved.onlyWarn, ...saved.opened], ["none", "used", "cny", true, true, "workbuddy"]);
+    assert.equal(setItems.at(-1)[1], null);
 
   } finally {
     delete globalThis.kettu;

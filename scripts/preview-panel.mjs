@@ -325,9 +325,12 @@ const stub = `
   }
 
   const listeners = [];
-  const emit = (message) => setTimeout(() => listeners.forEach((fn) => fn(message)), 15);
   function handle(message) {
     if (!message || typeof message !== "object") return;
+    const emit = (reply) => {
+      if (reply.type === "panel") reply.seq = message.seq;
+      setTimeout(() => listeners.forEach((fn) => fn(reply)), 15);
+    };
     if (message.type === "ready") {
       emit(messageFor(state.module, state.query[state.module] || ""));
     } else if (message.type === "route") {

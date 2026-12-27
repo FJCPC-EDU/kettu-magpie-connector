@@ -1550,6 +1550,64 @@ test("One stalled status section preserves completed reads and only falls back f
   }
 });
 
+test("The five-second status request timer uses the prior count and permits immediate recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const field = (view, label) => view.fields.find(row => row.label === label).value;
+  for (const path of ["/v1/models", "/mcp/magpie/hub"]) {
+    const { api, host } = makeViewHarness();
+    const status = () => api.viewData("status", {}, { locale: "en" });
+    const prior = await status();
+    assert.equal(field(prior, "Models"), "1");
+    t.mock.timers.tick(61000);
+    const original = host.network.request;
+    let attempts = 0;
+    host.network.request = async req => {
+      if (req.path !== path) return original(req);
+      if (++attempts === 1) return new Promise(() => {});
+      if (path.endsWith("/hub")) return original(req);
+      return { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) };
+    };
+    const started = Date.now();
+    const slow = status();
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5000);
+    const result = await slow;
+    assert.equal(Date.now() - started, 5000);
+    assert.equal(result.badges[0].text, "Connected");
+    const label = path.endsWith("/hub") ? "MCP servers" : "Models";
+    assert.equal(field(result, label), field(prior, label) + " (cached)");
+    assert.equal(field(result, "Skill"), field(prior, "Skill"));
+    const retry = await status();
+    assert.equal(attempts, 2, "a timeout is not a fresh status snapshot");
+    assert.equal(field(retry, label), label === "Models" ? "2" : field(prior, label));
+    t.mock.timers.tick(61000);
+    host.network.request = async req => { if (req.path === path) throw new Error("offline"); return original(req); };
+    assert.match(field(await status(), label), /Unavailable: GATEWAY_UNAVAILABLE/, "ordinary errors are not timeouts");
+  }
+});
+
+test("A warm quota cache cannot establish a live connection or hide the repair hint", async () => {
+  for (const warm of [false, true]) {
+    const { api, host } = makeViewHarness();
+    if (warm) await api.quotasStatus();
+    const original = host.network.request;
+    const calls = [];
+    host.network.request = async req => { calls.push(req.path); throw new Error("offline"); };
+    const offline = await api.viewData("status", {}, { locale: "en" });
+    assert.equal(offline.badges[0].text, "Connection failed");
+    assert.ok(offline.fields.find(row => row.label === "Hint"));
+    const quota = offline.fields.find(row => row.label === "Quota readings").value;
+    if (warm) assert.equal(quota, "4 providers · 5 accounts (cached)");
+    else assert.match(quota, /Unavailable: GATEWAY_UNAVAILABLE/);
+    assert.equal(calls.filter(path => path.includes("/quotas")).length, warm ? 0 : 1);
+    assert.equal(calls.length, warm ? 5 : 6);
+    host.network.request = original;
+    const live = await api.viewData("status");
+    assert.equal(live.badges[0].text, "已连接");
+    assert.equal(live.fields.find(row => row.label === "额度读数").value, "4 个供应商 · 5 个账号" + (warm ? "（上次读数）" : ""));
+  }
+});
+
 test("The status deadline includes initial and per-request credential reads", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
   for (const slowFirst of [true, false]) {
