@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.1");
+  assert.equal(manifest.version, "0.22.2");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -95,7 +95,7 @@ test("N-002 the packaged companion speaks the JSON line protocol: hello, ids, un
   };
   const hello = await waitFor((m) => m.type === "hello");
   assert.equal(hello.program, "magpie-companion");
-  assert.equal(hello.version, "0.22.1");
+  assert.equal(hello.version, "0.22.2");
   assert.equal(hello.os, "windows", "runtime.GOOS is reported");
   // An unknown type gets no reply; ids (number and string) come back unchanged.
   child.stdin.write(JSON.stringify({ id: 1, type: "somethingNewer" }) + "\n");

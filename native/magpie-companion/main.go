@@ -3,7 +3,7 @@
 // It speaks one JSON value per line on stdin/stdout with the plugin script:
 //
 //	script -> program  {"id": 7, "type": "lan"}                 request, answered with the same id
-//	program -> script  {"type": "hello", "program": "magpie-companion", "version": "0.22.1", ...}
+//	program -> script  {"type": "hello", "program": "magpie-companion", "version": "0.22.2", ...}
 //	                   {"type": "reply", "id": 7, "ok": true, "data": {...}}
 //	                   {"type": "reply", "id": 7, "ok": false, "error": {"code": "INPUT_INVALID", "message": "..."}}
 //
@@ -49,7 +49,7 @@ import (
 
 const (
 	programName    = "magpie-companion"
-	programVersion = "0.22.1"
+	programVersion = "0.22.2"
 	// Kettu leaves out a line of more than 1 MB; accept up to the limit it passes on, and keep
 	// texts we write or return small enough that their JSON reply stays well under it.
 	maxLineBytes      = 1024 * 1024

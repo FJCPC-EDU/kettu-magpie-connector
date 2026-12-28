@@ -102,7 +102,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.1";
+const PLUGIN_VERSION = "0.22.2";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -295,6 +295,15 @@ function buildCommandPlan(catalog) {
     out.push({ name, text: mcpCommandText(base, count) });
   }
   return out;
+}
+/** Kettu slot IDs are harness or harness~account. Use only a known product token,
+ * never the account suffix, a model name, a session ID or tool-supplied headers.
+ * Magpie's AgentOf reads the first User-Agent product, including on the MCP Hub.
+ * @param {unknown} slot */
+function callerProduct(slot) {
+  if (typeof slot !== "string") return "";
+  const match = /^(codex|claude-code|claude|hermes|gemini-cli|gemini|opencode|pi|goose|cursor|droid|kimi|copilot|qwen|omp)(?:~[A-Za-z0-9_.-]+)?$/.exec(slot);
+  return match ? match[1] : "";
 }
 /** Kettu source tag plus reserved tags mapping project and Bot layers onto shared Magpie memory. */
 const MEMORY_SOURCE_TAG = "kettu";
@@ -1183,6 +1192,8 @@ function createPluginApi(options = {}) {
     quotas: { status: "unknown" }, usage: { status: "unknown" }
   };
   /** @type {Set<string>} */ const models = new Set();
+  // A client-specific catalog cannot authorize calls by another harness or the panel.
+  /** @type {Map<string, { revision: number, ids: Set<string> }>} */ const clientModels = new Map();
   let modelSequence = 0, modelRevision = 0;
   /** @type {Set<AbortController>} */ const controllers = new Set();
   /** @returns {Result|null} */ const disabled = () => enabled ? null : fail("PLUGIN_DISABLED", "Plugin is disabled");
@@ -1231,6 +1242,10 @@ function createPluginApi(options = {}) {
       const value = await credential(); if (value.code) return value;
       req.headers.Authorization = value.authorization;
     }
+    // The configured gateway alone receives the host-confirmed product identity.
+    // Do not forward raw headers, synthesize a version, or change the gateway key.
+    const product = callerProduct(input.client);
+    if (product) req.headers["User-Agent"] = product;
     const remaining = input.deadline === undefined ? 60000 : input.deadline - Date.now();
     if (remaining <= 0) return fail("GATEWAY_UNAVAILABLE", "Read deadline expired");
     if (!host.network) return fail("GATEWAY_UNAVAILABLE", "Network adapter unavailable; retry after configuration", { origin });
@@ -1315,11 +1330,12 @@ function createPluginApi(options = {}) {
    * @param {Input} [input] @returns {Promise<Result>} */
   async function readQuotas(input = {}) {
     const off = disabled(); if (off) return off;
+    if (input.client) return loadQuotas(input);
     return cached("quotas", input.fresh ? 0 : CACHE_MS, () => loadQuotas(input));
   }
   /** @param {Input} input @returns {Promise<Result>} */
   async function loadQuotas(input) {
-    const result = await request({ path: "/v1/magpie/quotas?kept=1", timeoutMs: input.timeoutMs, deadline: input.deadline });
+    const result = await request({ path: "/v1/magpie/quotas?kept=1", client: input.client, timeoutMs: input.timeoutMs, deadline: input.deadline });
     if (result.code) return result;
     if (!Array.isArray(result.data)) return fail("RESPONSE_INVALID", "Quota data must be an array");
     /** @type {Result[]} */ const entries = [];
@@ -1351,8 +1367,8 @@ function createPluginApi(options = {}) {
    * @param {Input} [input] @returns {Promise<Result>} */
   async function getUsage(input = {}) {
     const off = disabled(); if (off) return off;
-    return cached("usage", input.fresh ? 0 : CACHE_MS, async () => {
-      const result = await fetchJson({ path: "/v1/magpie/usage?period=today", timeoutMs: input.timeoutMs });
+    const load = async () => {
+      const result = await fetchJson({ path: "/v1/magpie/usage?period=today", client: input.client, timeoutMs: input.timeoutMs });
       if (result.code) return result;
       const pick = (/** @type {unknown} */ list) => (Array.isArray(list) ? list : []).filter(object).map((/** @type {Input} */ item) => ({
         name: str(item.name) || str(item.model) || str(item.id), provider: str(item.provider), calls: num(item.calls) ?? 0, errors: num(item.errors) ?? 0, cost: num(item.cost) ?? 0,
@@ -1377,7 +1393,8 @@ function createPluginApi(options = {}) {
         credits: num(result.credits) ?? 0, unpriced: num(result.unpriced) ?? 0,
         models: [...folded.values()], providers: pick(result.providers), agents: pick(result.agents)
       } };
-    });
+    };
+    return input.client ? load() : cached("usage", input.fresh ? 0 : CACHE_MS, load);
   }
   /** The most recently updated memories, read-only.
    * @param {Input} [input] @returns {Promise<Result>} */
@@ -1394,9 +1411,10 @@ function createPluginApi(options = {}) {
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listModels(input = {}) {
     const revision = ++modelSequence;
+    const client = callerProduct(input.client);
     const result = await request({ ...input, path: "/v1/models" });
     if (result.code) {
-      if (revision > modelRevision) states.models = { status: "error", code: result.code };
+      if (!client && revision > modelRevision) states.models = { status: "error", code: result.code };
       return result;
     }
     if (!Array.isArray(result.data)) return fail("RESPONSE_INVALID", "Model data must be an array");
@@ -1437,7 +1455,9 @@ function createPluginApi(options = {}) {
       if (typeof item.type === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(item.type)) row.type = item.type;
       output.push(row); next.add(item.id);
     }
-    if (revision > modelRevision) {
+    if (client) {
+      if (revision > (clientModels.get(client)?.revision || 0)) clientModels.set(client, { revision, ids: next });
+    } else if (revision > modelRevision) {
       modelRevision = revision;
       models.clear(); for (const id of next) models.add(id);
       states.models = { status: "ok" };
@@ -1445,12 +1465,13 @@ function createPluginApi(options = {}) {
     return { version: 1, models: output };
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
-  async function invokeModel(input = {}) {
+  async function invokeModel(input = {}, client = "") {
     const off = disabled(); if (off) return off;
     if (input.accountPin !== undefined) return fail("OPTIONAL_CAPABILITY_UNAVAILABLE", "Account selection is not enabled");
     if (!text(input.modelId, 512) || !text(input.prompt, 10000)) return fail("INPUT_INVALID", "Model and prompt are required");
-    if (!models.has(input.modelId)) return fail("MODEL_NOT_ALLOWED", "Select a model from the current gateway directory");
-    const result = await raw({ path: "/v1/chat/completions", method: "POST", body: JSON.stringify({ model: input.modelId, stream: false, messages: [{ role: "user", content: input.prompt }] }) });
+    const allowed = client ? clientModels.get(client)?.ids : models;
+    if (!allowed?.has(input.modelId)) return fail("MODEL_NOT_ALLOWED", "Select a model from the current gateway directory");
+    const result = await raw({ path: "/v1/chat/completions", client, method: "POST", body: JSON.stringify({ model: input.modelId, stream: false, messages: [{ role: "user", content: input.prompt }] }) });
     if (result.code) return result;
     const parsed = parseResponse(result.response.body, { required: ["choices"], allowed: ["id", "choices", "usage"] });
     if (parsed.code || !Array.isArray(parsed.choices) || !parsed.choices.length || !object(parsed.choices[0].message) || typeof parsed.choices[0].message.content !== "string") return fail("RESPONSE_INVALID", "Invalid chat completion response");
@@ -1475,10 +1496,10 @@ function createPluginApi(options = {}) {
   /** The tools the gateway's MCP hub offers, grouped by the server that provides them.
    * Only the read-only JSON-RPC `tools/list` is sent; no tool is ever called.
    * @param {number} [timeoutMs] @param {number} [deadline] @param {boolean} [fresh] @returns {Promise<Result>} */
-  async function mcpTools(timeoutMs, deadline, fresh = false) {
+  async function mcpTools(timeoutMs, deadline, fresh = false, client = "") {
     const off = disabled(); if (off) return off;
-    return cached("mcp-tools", fresh ? 0 : CACHE_MS, async () => {
-      const result = await fetchJson({ path: "/mcp/magpie/hub", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000, deadline });
+    const load = async () => {
+      const result = await fetchJson({ path: "/mcp/magpie/hub", client, method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000, deadline });
       if (result.code) return result;
       const list = object(result.result) && Array.isArray(result.result.tools) ? result.result.tools : null;
       if (!list || (result.result.nextCursor != null && result.result.nextCursor !== "")) return fail("RESPONSE_INVALID", "MCP hub did not answer a complete tool list");
@@ -1493,15 +1514,17 @@ function createPluginApi(options = {}) {
         (tools[server] = tools[server] || []).push(item);
       }
       return { version: 1, tools, own };
-    });
+    };
+    // A session must not reuse or replace another client's tool visibility.
+    return client ? load() : cached("mcp-tools", fresh ? 0 : CACHE_MS, load);
   }
   /** A read-only JSON-RPC `tools/call` to a Magpie-hosted MCP server (get_skill, memory_search).
    * Only these documented read-only tools are ever called; the answer must be plain text.
    * @param {string} path @param {string} tool @param {Input} args @param {number} [timeoutMs] @returns {Promise<Result>} */
-  async function mcpToolCall(path, tool, args, timeoutMs) {
+  async function mcpToolCall(path, tool, args, timeoutMs, client = "") {
     const off = disabled(); if (off) return off;
     const result = await fetchJson({
-      path, method: "POST",
+      path, client, method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
       timeoutMs: timeoutMs || 15000
@@ -1564,12 +1587,15 @@ function createPluginApi(options = {}) {
   async function listResources(input = {}) {
     const off = disabled(); if (off) return off;
     if (input.fresh) { invalidate("mcp-tools", "library"); callCounts.clear(); }
-    if (input.resources) return loadResources(input);
+    if (input.resources || input.client) return loadResources(input);
     return cached("library", input.reuse ? CACHE_MS : 0, () => loadResources(input));
   }
   /** @param {Input} input @returns {Promise<Result>} */
   async function loadResources(input) {
-    const result = input.resources ? { resources: input.resources } : await adapter("library", "list", input.timeoutMs ? { timeoutMs: input.timeoutMs, deadline: input.deadline } : {});
+    const result = input.resources ? { resources: input.resources } : await adapter("library", "list", {
+      ...(input.timeoutMs ? { timeoutMs: input.timeoutMs, deadline: input.deadline } : {}),
+      ...(input.client ? { client: input.client } : {})
+    });
     if (result.code) return result;
     if (!Array.isArray(result.resources)) return fail("RESPONSE_INVALID", "Expected resource list");
     const rejected = result.resources.filter(unsafeResource);
@@ -1589,7 +1615,7 @@ function createPluginApi(options = {}) {
   async function readSkill(name, input = {}) {
     const off = disabled(); if (off) return off;
     if (!text(name, 200) || /[\\/:]/.test(name) || name.includes("..")) return fail("INPUT_INVALID", "Invalid skill name");
-    const result = input.files ? { files: input.files } : await adapter("library", "readSkill", { name });
+    const result = input.files ? { files: input.files } : await adapter("library", "readSkill", { name, ...(input.client ? { client: input.client } : {}) });
     if (result.code) return result;
     if (!Array.isArray(result.files) || result.files.some(unsafeResource)) return fail("SKILL_INVALID", "Unsafe or absent skill files");
     const file = result.files.find((/** @type {Result} */ f) => f.path === "SKILL.md");
@@ -1600,28 +1626,30 @@ function createPluginApi(options = {}) {
    * @type {{ at: number, names: string[] }|null} */
   let skillNamesCache = null;
   /** @param {number} [timeoutMs] @returns {Promise<string[]|null>} */
-  async function knownSkillNames(timeoutMs = 200) {
-    if (skillNamesCache && Date.now() - skillNamesCache.at < 5 * 60 * 1000) return skillNamesCache.names;
-    const result = await fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs });
-    if (result.code) return skillNamesCache ? skillNamesCache.names : null;
+  async function knownSkillNames(timeoutMs = 200, client = "") {
+    if (!client && skillNamesCache && Date.now() - skillNamesCache.at < 5 * 60 * 1000) return skillNamesCache.names;
+    const result = await fetchJson({ path: "/v1/magpie/admin/library/skills", client, timeoutMs });
+    if (result.code) return !client && skillNamesCache ? skillNamesCache.names : null;
     const skills = Array.isArray(result.skills) ? result.skills : [];
     /** @type {string[]} */ const names = [];
     for (const skill of skills) {
       const name = object(skill) ? str(skill.name) : "";
       if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(name) && !names.some((item) => item.toLowerCase() === name.toLowerCase())) names.push(name);
     }
-    skillNamesCache = { at: Date.now(), names };
+    if (!client) skillNamesCache = { at: Date.now(), names };
     return names;
   }
   /** Any user message containing Magpie (case-insensitive) looks for Library skills: names in
    * an explicit phrase plus standalone skill-name tokens; each matching SKILL.md is loaded
    * through the gateway's MCP hub and attached, without downloading skill folders locally.
    * @param {Input} request @returns {Promise<{ attach: { title: string, text: string }[] }>} */
-  async function skillAttachment(request = {}) {
+  async function skillAttachment(request = {}, fallbackClient = "") {
     const source = str(request && request.text);
     if (!/magpie/i.test(source)) return { attach: [] };
     const explicit = skillNamesFromPrompt(source);
-    const known = await knownSkillNames(200);
+    const session = request.session;
+    const client = session?.id && session.id === request.sessionId ? callerProduct(session.agent) : fallbackClient;
+    const known = await knownSkillNames(200, client);
     /** @type {Map<string, string>} */ const lookup = new Map((known || []).map((name) => [name.toLowerCase(), name]));
     /** @type {string[]} */ const names = [];
     const add = (/** @type {string} */ name) => {
@@ -1636,7 +1664,7 @@ function createPluginApi(options = {}) {
     const selected = names.slice(0, 5);
     if (!selected.length) return { attach: [] };
     const items = await Promise.all(selected.map(async (name) => {
-      const result = await mcpToolCall("/mcp/magpie/hub", "get_skill", { name }, 300);
+      const result = await mcpToolCall("/mcp/magpie/hub", "get_skill", { name }, 300, client);
       const title = cutText(`Magpie 技能 ${name}`, 200);
       if (result.code) return { title, text: cutText(`无法通过 Magpie 网关加载技能 ${name}：${describeFailure(result)}`, 16000) };
       const content = stripSkillPreamble(result.text).trim();
@@ -1647,10 +1675,10 @@ function createPluginApi(options = {}) {
     return { attach: items };
   }
   /** @param {Input} input @returns {Promise<Result>} */
-  async function queryMemory(input) {
+  async function queryMemory(input, client = "") {
     const off = disabled(); if (off) return off;
     if (!input || !text(input.query) || (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100))) return fail("INPUT_INVALID", "Invalid memory query or limit");
-    const result = await adapter("memory", "query", { query: input.query, limit: input.limit || 10 });
+    const result = await adapter("memory", "query", { query: input.query, limit: input.limit || 10, ...(client ? { client } : {}) });
     if (result.code) return result;
     if (!Array.isArray(result.entries)) return fail("RESPONSE_INVALID", "Memory entries must be an array");
     states.memory = { status: "ok" };
@@ -1703,7 +1731,7 @@ function createPluginApi(options = {}) {
   }
   /** Calls one tool of a gateway MCP server through the hub, after checking the hub lists it.
    * @param {Input} input @returns {Promise<Result>} */
-  async function callMcp(input) {
+  async function callMcp(input, client = "") {
     const off = disabled(); if (off) return off;
     if (!object(input)) return fail("INPUT_INVALID", "server and tool are required");
     const server = str(input.server).trim(), tool = str(input.tool).trim();
@@ -1714,23 +1742,23 @@ function createPluginApi(options = {}) {
       try { args = JSON.parse(input.arguments); } catch { return fail("INPUT_INVALID", "arguments must be JSON"); }
       if (!object(args)) return fail("INPUT_INVALID", "arguments must be a JSON object");
     } else if (object(input.arguments)) args = input.arguments;
-    const hub = await mcpTools();
+    const hub = await mcpTools(undefined, undefined, false, client);
     if (hub.code) return hub;
     const listed = object(hub.tools) && Array.isArray(hub.tools[server]) ? hub.tools[server] : null;
     if (!listed) return fail("NOT_FOUND", "The gateway MCP Hub lists no such server");
     const full = `${server}__${tool}`;
     if (!listed.some((/** @type {Input} */ item) => object(item) && item.name === full)) return fail("NOT_FOUND", "The gateway MCP Hub lists no such tool on this server");
-    const result = await mcpToolCall("/mcp/magpie/hub", full, args, 60000);
+    const result = await mcpToolCall("/mcp/magpie/hub", full, args, 60000, client);
     if (result.code) return result;
     return { version: 1, ok: true, server, tool, text: cutText(result.text, 90000), cut: result.text.length > 90000 };
   }
   /** The tools one gateway MCP server offers, from the hub's cached tool list.
    * @param {Input} input @returns {Promise<Result>} */
-  async function listMcpTools(input) {
+  async function listMcpTools(input, client = "") {
     const off = disabled(); if (off) return off;
     const server = str(input && (input.server || input.name)).trim();
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(server)) return fail("INPUT_INVALID", "server is required");
-    const hub = await mcpTools();
+    const hub = await mcpTools(undefined, undefined, false, client);
     if (hub.code) return hub;
     const listed = object(hub.tools) && Array.isArray(hub.tools[server]) ? hub.tools[server] : null;
     if (!listed) return fail("NOT_FOUND", "The gateway MCP Hub lists no such server");
@@ -1738,18 +1766,18 @@ function createPluginApi(options = {}) {
   }
   const tools = ["list_models", "invoke_model", "list_resources", "read_skill", "query_memory", "list_quotas", "get_usage", "call_mcp", "list_mcp_tools"];
   /** @param {string} name @param {Input} input @returns {Promise<Result>} */
-  async function invokeTool(name, input) {
+  async function invokeTool(name, input, client = "") {
     const off = disabled(); if (off) return off;
     switch (name) {
-      case "list_models": return listModels();
-      case "invoke_model": return invokeModel(input);
-      case "list_resources": return listResources();
-      case "read_skill": return readSkill(input && input.name);
-      case "query_memory": return queryMemory(input);
-      case "list_quotas": return listQuotas();
-      case "get_usage": return getUsage();
-      case "call_mcp": return callMcp(input);
-      case "list_mcp_tools": return listMcpTools(input);
+      case "list_models": return listModels({ client });
+      case "invoke_model": return invokeModel(input, client);
+      case "list_resources": return listResources({ client });
+      case "read_skill": return readSkill(input && input.name, { client });
+      case "query_memory": return queryMemory(input, client);
+      case "list_quotas": return listQuotas({ client });
+      case "get_usage": return getUsage({ client });
+      case "call_mcp": return callMcp(input, client);
+      case "list_mcp_tools": return listMcpTools(input, client);
       default: return fail("INPUT_INVALID", "Unknown tool");
     }
   }
@@ -2858,12 +2886,13 @@ function createPluginApi(options = {}) {
   }
   // ---- Kettu pluggable memory backend: Magpie shared memory as the store ----
   /** @type {Map<string, { entry: Result, tags: string[] }>} */ const memoryCache = new Map();
-  /** Call a tool of Magpie's memory MCP server, naming this client Kettu. @param {string} tool @param {Input} args @param {number} [timeoutMs] @param {number} [deadline] @returns {Promise<Result>} */
-  async function memoryMcp(tool, args, timeoutMs, deadline) {
+  /** The MemoryClientHeader belongs only to Magpie Memory, not the Hub or model APIs.
+   * @param {string} tool @param {Input} args @param {{ client?: string, timeoutMs?: number, deadline?: number }} [options] @returns {Promise<Result>} */
+  async function memoryMcp(tool, args, { client = "", timeoutMs, deadline } = {}) {
     const off = disabled(); if (off) return off;
     const result = await fetchJson({
-      path: "/mcp/magpie/memory", method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Magpie-Mcp-Client": "Kettu" },
+      path: "/mcp/magpie/memory", method: "POST", client,
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-Magpie-Mcp-Client": callerProduct(client) || "Kettu" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: args } }),
       timeoutMs: timeoutMs || 15000, deadline
     });
@@ -2876,7 +2905,7 @@ function createPluginApi(options = {}) {
     if (!text) return fail("RESPONSE_INVALID", "Memory MCP call returned no text");
     return { text, structured: object(result.result.structuredContent) ? result.result.structuredContent : undefined };
   }
-  /** @param {{ query?: string, limit?: number, tags?: string[], deadline?: number }} input @param {number} [timeoutMs] @returns {Promise<Result>} */
+  /** @param {{ query?: string, limit?: number, tags?: string[], deadline?: number, client?: string }} input @param {number} [timeoutMs] @returns {Promise<Result>} */
   async function memorySearch(input, timeoutMs) {
     const requested = Math.min(50, Math.max(1, Number(input.limit) || 10));
     let limit = requested;
@@ -2884,7 +2913,7 @@ function createPluginApi(options = {}) {
       /** @type {Input} */ const args = { limit };
       if (input.query) args.query = input.query;
       if (input.tags && input.tags.length) args.tags = input.tags;
-      const result = await memoryMcp("memory_search", args, timeoutMs, input.deadline);
+      const result = await memoryMcp("memory_search", args, { timeoutMs, deadline: input.deadline, client: input.client });
       if (result.code) {
         // A page of full memory lines can pass the plugin's 256 KiB response cap;
         // ask for fewer lines so large memories still list instead of failing.
@@ -2962,8 +2991,8 @@ function createPluginApi(options = {}) {
   /** @param {Result} result @returns {Error} */
   function memoryReadError(result) { return new Error(memoryFailure(result).message); }
   /** @param {{ layer: string, tag: string|null }} layer @param {string} query @returns {Promise<{entries: Result[], partial: boolean}>} */
-  async function loadMemoryLayer(layer, query) {
-    const result = await memorySearch(layer.tag ? { query, limit: 50, tags: [layer.tag] } : { query, limit: 50 });
+  async function loadMemoryLayer(layer, query, client = "") {
+    const result = await memorySearch({ query, limit: 50, tags: layer.tag ? [layer.tag] : undefined, client });
     if (result.code) throw memoryReadError(result);
     const entries = result.entries.filter((/** @type {Result} */ e) => memoryTagsMatchLayer(e.tags, layer));
     return { entries, partial: !!result.partial };
@@ -2975,7 +3004,7 @@ function createPluginApi(options = {}) {
   /** @returns {Promise<Result>} */
   async function memoryGetStatus() {
     const off = disabled(); if (off) return { healthy: false, summary: "插件已停用" };
-    const result = await memoryMcp("memory_context", {}, 4000);
+    const result = await memoryMcp("memory_context", {}, { timeoutMs: 4000 });
     if (result.code) return { healthy: false, summary: cutText(str(result.message) || str(result.code) || "Magpie memory unavailable", 500) };
     const structured = object(result.structured) ? result.structured : {};
     const server = object(structured.server) ? structured.server : {};
@@ -3016,15 +3045,15 @@ function createPluginApi(options = {}) {
   /** Freshly resolve one id inside a layer, so edits, archives and removals elsewhere show up.
    * The cache only supplies the text for a retry when the id sits past the layer's first 50.
    * @param {{ layer: string, tag: string|null }} layer @param {string} id @returns {Promise<Result|null>} */
-  async function memoryResolve(layer, id) {
-    const first = await loadMemoryLayer(layer, "");
+  async function memoryResolve(layer, id, client = "") {
+    const first = await loadMemoryLayer(layer, "", client);
     for (const item of first.entries) if (item.id === id) return cacheMemoryEntry(item);
     const cached = memoryCache.get(id);
     const query = cached && memoryTagsMatchLayer(cached.tags, layer)
       ? cutText((str(cached.entry.body).split("\n")[0] || str(cached.entry.title)).trim(), 120) : "";
     let partial = first.partial;
     if (query && /[\p{L}\p{N}]/u.test(query)) {
-      const result = await memorySearch(layer.tag ? { query, limit: 20, tags: [layer.tag] } : { query, limit: 20 });
+      const result = await memorySearch({ query, limit: 20, tags: layer.tag ? [layer.tag] : undefined, client });
       if (result.code) throw memoryReadError(result);
       const found = result.entries.find((/** @type {Result} */ e) => e.id === id && memoryTagsMatchLayer(e.tags, layer));
       if (found) return cacheMemoryEntry(found);
@@ -3053,27 +3082,28 @@ function createPluginApi(options = {}) {
   }
   // Magpie merges equal text globally. This queue only coordinates this plugin runtime, not other devices.
   /** @type {Map<string, Promise<Result>>} */ const creating = new Map();
-  /** @param {unknown} scope @param {unknown} draft @param {Input} [_source] @returns {Promise<Result>} */
-  async function memoryCreate(scope, draft, _source = {}) {
+  /** @param {unknown} scope @param {unknown} draft @param {Input} [source] @returns {Promise<Result>} */
+  async function memoryCreate(scope, draft, source = {}) {
     const layer = memoryLayerOf(scope); if (!layer) return { ok: false, code: "invalid_params", message: "Invalid memory scope" };
     const prepared = memoryDraftText(draft); if (prepared.error) return prepared.error;
+    const client = callerProduct(source?.agentId);
     const norm = memoryNorm(prepared.text);
     const prior = creating.get(norm);
     const task = (async () => {
       if (prior) await prior.catch(() => {});
-      return createChecked(layer, prepared, norm);
+      return createChecked(layer, prepared, norm, client);
     })();
     creating.set(norm, task);
     try { return await task; }
     finally { if (creating.get(norm) === task) creating.delete(norm); }
   }
-  /** @param {{layer:string, tag:string|null}} layer @param {Input} prepared @param {string} norm @returns {Promise<Result>} */
-  async function createChecked(layer, prepared, norm) {
+  /** @param {{layer:string, tag:string|null}} layer @param {Input} prepared @param {string} norm @param {string} client @returns {Promise<Result>} */
+  async function createChecked(layer, prepared, norm, client) {
     // A full keyword page (like wordless text) needs a conclusive global fallback.
     const search = { query: norm }, globalList = {};
     let needsGlobal = !/[\p{L}\p{N}]/u.test(norm);
     for (const check of [search, ...(layer.tag ? [{ tags: [layer.tag] }] : []), globalList]) {
-      const scan = await memorySearch({ ...check, limit: 50 });
+      const scan = await memorySearch({ ...check, limit: 50, client });
       if (scan.code) return memoryFailure(scan);
       let exact = false;
       for (const entry of scan.entries) {
@@ -3093,7 +3123,7 @@ function createPluginApi(options = {}) {
     // Kettu-origin memories always get a visible source tag. Project/Bot scope stays separate
     // in its reserved tag, so the dashboard can show both `kettu` and the layer badge.
     args.tags = layer.tag ? [MEMORY_SOURCE_TAG, layer.tag] : [MEMORY_SOURCE_TAG];
-    const result = await memoryMcp("memory_save", args);
+    const result = await memoryMcp("memory_save", args, { client });
     if (result.code) return memoryFailure(result);
     const merged = /^Already remembered, merged: /.test(result.text);
     const parsed = parseMemoryLines(result.text.replace(/^(?:Remembered|Already remembered, merged|Changed): /, ""))[0];
@@ -3108,12 +3138,13 @@ function createPluginApi(options = {}) {
     parsed.why = /** @type {string} */ (prepared.why);
     return { ok: true, entry: cacheMemoryEntry(parsed) };
   }
-  /** @param {unknown} scope @param {unknown} id @param {unknown} draft @param {Input} [_source] @returns {Promise<Result>} */
-  async function memoryUpdate(scope, id, draft, _source = {}) {
+  /** @param {unknown} scope @param {unknown} id @param {unknown} draft @param {Input} [source] @returns {Promise<Result>} */
+  async function memoryUpdate(scope, id, draft, source = {}) {
     const layer = memoryLayerOf(scope); if (!layer) return { ok: false, code: "invalid_params", message: "Invalid memory scope" };
     if (typeof id !== "string" || !MEMORY_ENTRY_ID.test(id)) return { ok: false, code: "invalid_params", message: "Invalid memory id" };
     const prepared = memoryDraftText(draft); if (prepared.error) return prepared.error;
-    const existing = await memoryResolve(layer, id);
+    const client = callerProduct(source?.agentId);
+    const existing = await memoryResolve(layer, id, client);
     if (!existing) return { ok: false, code: "not_found", message: "Memory not found in this layer" };
     /** @type {Input} */ const args = { id, text: prepared.text };
     if (prepared.why) args.why = prepared.why;
@@ -3121,7 +3152,7 @@ function createPluginApi(options = {}) {
     // Backfill the visible source tag when Kettu edits a pre-existing untagged memory, while
     // sending all known tags so Magpie's update does not replace the project's layer tags.
     if (!keptTags.includes(MEMORY_SOURCE_TAG)) args.tags = [...keptTags, MEMORY_SOURCE_TAG];
-    const result = await memoryMcp("memory_save", args);
+    const result = await memoryMcp("memory_save", args, { client });
     if (result.code) return memoryFailure(result);
     const parsed = parseMemoryLines(result.text.replace(/^(?:Changed|Remembered|Already remembered, merged): /, ""))[0];
     if (!parsed || str(parsed.id) !== id) return { ok: false, code: "invalid_response", message: "Magpie did not confirm the change" };
@@ -3414,7 +3445,7 @@ function createPluginApi(options = {}) {
     /** @param {Input} [input] */
     getStatus: async (input = {}) => input.models ? { version: 1, initialized, enabled, ...input } : ({ version: 1, initialized, enabled, ...states }),
     inspectState: async () => ({ version: 1, enabled, initialized, modelCount: models.size, cacheKeys: [...cache.keys()] }),
-    close: async () => { enabled = false; for (const c of controllers) c.abort(); models.clear(); cache.clear(); return { ok: true }; },
+    close: async () => { enabled = false; for (const c of controllers) c.abort(); models.clear(); clientModels.clear(); cache.clear(); return { ok: true }; },
     enable: async () => { enabled = true; initialized = false; return { ok: true }; }, invokeTool
   };
 }
@@ -3431,7 +3462,7 @@ function stripSkillPreamble(text) {
 function createGatewayAdapters(api) {
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listSkills(input = {}) {
-    const result = await api.fetchJson({ path: "/v1/magpie/admin/library/skills", timeoutMs: input.timeoutMs, deadline: input.deadline });
+    const result = await api.fetchJson({ path: "/v1/magpie/admin/library/skills", client: input.client, timeoutMs: input.timeoutMs, deadline: input.deadline });
     if (result.code) return result;
     if (!Array.isArray(result.skills) || result.skills.some((/** @type {unknown} */ s) => !object(s) || !str(s.name).trim())) return fail("RESPONSE_INVALID", "Expected a list of named skills");
     return { resources: result.skills.map((/** @type {Input} */ skill) => ({
@@ -3447,11 +3478,11 @@ function createGatewayAdapters(api) {
       /** @param {Input} [input] @returns {Promise<Result>} */
       list: async (input = {}) => {
         const timeoutMs = Math.min(Math.max(Number(input && input.timeoutMs) || 10000, 1000), 30000);
-        const { deadline } = input;
+        const { deadline, client } = input;
         const [skills, instructions, tools] = await Promise.all([
-          listSkills({ timeoutMs, deadline }),
-          api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs, deadline }),
-          api.mcpTools(timeoutMs, deadline)
+          listSkills({ timeoutMs, deadline, client }),
+          api.fetchJson({ path: "/v1/magpie/admin/library/instructions", timeoutMs, deadline, client }),
+          api.mcpTools(timeoutMs, deadline, false, client)
         ]);
         if (skills.code) return skills;
         if (instructions.code) return instructions;
@@ -3467,7 +3498,7 @@ function createGatewayAdapters(api) {
       /** @param {Input} input @returns {Promise<Result>} */
       readSkill: async (input) => {
         const name = String(input && input.name || "");
-        const result = await api.mcpToolCall("/mcp/magpie/hub", "get_skill", { name });
+        const result = await api.mcpToolCall("/mcp/magpie/hub", "get_skill", { name }, undefined, input.client);
         if (result.code) return result;
         const content = stripSkillPreamble(result.text);
         if (!content.trim()) return fail("SKILL_INVALID", "Skill has no readable SKILL.md");
@@ -3480,7 +3511,7 @@ function createGatewayAdapters(api) {
       /** @param {Input} input @returns {Promise<Result>} */
       query: async (input) => {
         const wanted = Math.max(1, Number(input && input.limit) || 10);
-        const result = await api.memorySearch({ query: str(input.query), limit: wanted, deadline: input.deadline }, input.timeoutMs);
+        const result = await api.memorySearch({ query: str(input.query), limit: wanted, deadline: input.deadline, client: input.client }, input.timeoutMs);
         if (result.code) return result;
         const entries = panelMemories(result.entries);
         if (input && input.recent === true) entries.sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")));
@@ -3851,7 +3882,7 @@ if (typeof kettu !== "undefined") {
           } catch {}
           return { authorization: /^Bearer\s+/i.test(token) ? token : "Bearer " + token };
         } },
-        network: { request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, { method: req.method, headers: req.headers, body: req.body, timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) }) },
+        network: { request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, { method: req.method, headers: req.headers, body: req.body, redirect: "manual", timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) }) },
         fx: { rate: async () => {
           try {
             const response = await kettu.call("network.fetch", FX_URL, { method: "GET", headers: { Accept: "application/json" }, timeoutMs: 8000 });
@@ -4055,11 +4086,27 @@ if (typeof kettu !== "undefined") {
     })();
     return syncing;
   }
+  /** Only look up an id supplied by Kettu, never one in the tool's arguments.
+   * @param {unknown} id */
+  async function sessionProduct(id) {
+    if (typeof id !== "string" || !id) return "";
+    try {
+      const session = await kettu.call("sessions.get", id);
+      return session?.id === id ? callerProduct(session.agent) : "";
+    } catch { return ""; }
+  }
+  /** @param {Input} request */
+  async function memorySource(request) {
+    const source = request?.source;
+    return source?.agentId == null && source?.sessionId
+      ? { agentId: await sessionProduct(source.sessionId) } : source;
+  }
   /** One of the plugin's agent tools, exported by name as Kettu expects, over the same gateway API.
    * @param {string} name @returns {(input: Input, context?: Input) => Promise<Result>} */
   function exportedTool(name) {
-    return async (input) => {
-      try { return await (await runtime()).invokeTool(name, object(input) ? input : {}); }
+    return async (input, context) => {
+      const client = await sessionProduct(context?.session);
+      try { return await (await runtime()).invokeTool(name, object(input) ? input : {}, client); }
       catch (error) { return fail("TOOL_FAILED", cutText(error instanceof Error ? error.message : String(error), 300)); }
     };
   }
@@ -4259,7 +4306,8 @@ if (typeof kettu !== "undefined") {
   kettu.on("session.beforeSend", async (/** @type {Input} */ request) => {
     const out = { attach: /** @type {{ title: string, text: string }[]} */ ([]) };
     try {
-      const said = await (await runtime()).skillAttachment(request || {});
+      const client = request?.session || !/magpie/i.test(str(request?.text)) ? "" : await sessionProduct(request?.sessionId);
+      const said = await (await runtime()).skillAttachment(request || {}, client);
       if (said && Array.isArray(said.attach)) out.attach.push(...said.attach);
     } catch {}
     let remaining = 32000;
@@ -4284,11 +4332,11 @@ if (typeof kettu !== "undefined") {
   kettu.on("memory.list", async (/** @type {Input} */ request) => (await (await runtime()).memoryBackend.list(request && request.scope, request || {})));
   kettu.on("memory.get", async (/** @type {Input} */ request) => (await (await runtime()).memoryBackend.get(request && request.scope, request && request.id)));
   kettu.on("memory.create", async (/** @type {Input} */ request) => {
-    try { return await (await runtime()).memoryBackend.create(request && request.scope, request && request.draft, request && request.source); }
+    try { return await (await runtime()).memoryBackend.create(request && request.scope, request && request.draft, await memorySource(request)); }
     catch (error) { return { ok: false, code: "failed", message: cutText((error instanceof Error ? error.message : String(error)), 500) }; }
   });
   kettu.on("memory.update", async (/** @type {Input} */ request) => {
-    try { return await (await runtime()).memoryBackend.update(request && request.scope, request && request.id, request && request.draft, request && request.source); }
+    try { return await (await runtime()).memoryBackend.update(request && request.scope, request && request.id, request && request.draft, await memorySource(request)); }
     catch (error) { return { ok: false, code: "failed", message: cutText((error instanceof Error ? error.message : String(error)), 500) }; }
   });
   kettu.on("memory.delete", async (/** @type {Input} */ request) => {
