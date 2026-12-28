@@ -662,3 +662,123 @@ test("M06 panel, query and both export formats label reduced memory pages", asyn
   await h.api.viewAction("dashboard-list", "module-memory");
   assert.match((await h.api.viewData("dashboard-list")).scope.join(" "), /部分/);
 });
+
+
+test("M-014 only the current host session identifies plugin requests on the wire", async t => {
+  const http = require("node:http");
+  const h = makeMemoryHarness();
+  const other = [];
+  const agents = new Map([["one", "codex~private-slot"], ["two", "claude-code"], ["three", "hermes"], ["four", "opencode"]]);
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (req.url !== "/mcp/magpie/memory") {
+      other.push({ url: req.url, headers: req.headers, body });
+      const payload = req.url === "/v1/models" ? { data: [{ id: "synthetic" }] }
+        : req.url === "/v1/chat/completions" ? { choices: [{ message: { content: "ok" } }] }
+        : req.url === "/mcp/magpie/hub" ? { result: { tools: [{ name: "sample__read" }], content: [{ type: "text", text: "ok" }] } }
+        : req.url.endsWith("/skills") ? { skills: [{ name: "example" }] } : { data: [] };
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(payload));
+    }
+    const reply = await h.host.network.request({ url: origin + req.url, headers: req.headers, body });
+    res.writeHead(reply.status, reply.headers).end(reply.body);
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  t.after(() => server.close());
+  const handlers = new Map();
+  const host = {
+    on(name, fn) { handlers.set(name, fn); },
+    async call(name, arg, options) {
+      if (name === "settings.get") return origin;
+      if (name === "settings.secret") return "test-key";
+      if (name === "storage.get" && arg === "commands") return { at: new Date().toISOString() };
+      if (name === "sessions.get") {
+        if (arg === "hidden") throw new Error("unavailable");
+        return { id: arg === "mismatch" ? "different" : arg, agent: agents.get(arg) || "unknown", model: "codex" };
+      }
+      if (name === "network.fetch") {
+        assert.equal(new URL(arg).origin, origin);
+        assert.equal(options.redirect, "manual");
+        const response = await fetch(arg, { method: options.method, headers: options.headers, body: options.body, redirect: "error" });
+        return { status: response.status, headers: {}, body: await response.text() };
+      }
+      return null;
+    }
+  };
+  const exported = {};
+  require("node:vm").runInNewContext(fs.readFileSync(require.resolve("../sh.kettu/main.js"), "utf8"), {
+    kettu: host, exports: exported, module: { exports: exported }, setTimeout, clearTimeout
+  });
+  const headers = { Authorization: "Bearer untrusted", Cookie: "untrusted", "X-Magpie-Mcp-Client": "untrusted" };
+  const source = { agentId: "codex~private-slot", sessionId: "private-session", headers };
+  const scope = { layer: "global" };
+  const draft = { title: "synthetic", body: "first" };
+  function check(client, tools) {
+    const batch = h.requests.splice(0);
+    assert.deepEqual(batch.map(r => JSON.parse(r.body).params.name), tools);
+    for (const request of batch) {
+      assert.equal(request.headers["x-magpie-mcp-client"], client);
+      if (client !== "Kettu") assert.equal(request.headers["user-agent"], client);
+      assert.equal(request.headers.authorization, "Bearer test-key");
+      assert.doesNotMatch(JSON.stringify(request), /private-slot|private-session|untrusted/);
+    }
+  }
+  const created = await handlers.get("memory.create")({ scope, source, draft });
+  assert.equal(created.ok, true);
+  check("codex", ["memory_search", "memory_search", "memory_save"]);
+  const edit = { scope, draft: { ...draft, body: "edited" }, id: created.entry.id };
+  for (const agentId of ["codex", "claude", "claude-code~private-slot", "hermes", "opencode", "codex-other", "codex~", "codex\r\ninvalid", "other~codex", null]) {
+    assert.equal((await handlers.get("memory.update")({ ...edit, source: { agentId, headers } })).ok, true);
+    check(["codex", "claude", "claude-code~private-slot", "hermes", "opencode"].includes(agentId) ? agentId.split("~")[0] : "Kettu", ["memory_search", "memory_save"]);
+  }
+  assert.equal((await handlers.get("memory.update")({ ...edit, source: { agentId: null, sessionId: "two" } })).ok, true);
+  check("claude-code", ["memory_search", "memory_save"]);
+  agents.set("mismatch", "codex");
+  const clients = { one: "codex", two: "claude-code", three: "hermes", four: "opencode" };
+  const sessions = [...Object.keys(clients), "mismatch", "hidden", "unknown", null];
+  await Promise.all(sessions.map(session => exported.query_memory({
+    query: session || "none", source, headers, client: "codex", session: "one"
+  }, { session })));
+  assert.equal(h.requests.length, sessions.length);
+  for (const request of h.requests) {
+    const query = JSON.parse(request.body).params.arguments.query;
+    assert.equal(request.headers["x-magpie-mcp-client"], clients[query] || "Kettu");
+    assert.equal(request.headers.authorization, "Bearer test-key");
+    assert.doesNotMatch(JSON.stringify(request), /private-slot|private-session|untrusted/);
+  }
+  h.requests.length = 0;
+  await handlers.get("memory.getStatus")();
+  check("Kettu", ["memory_context"]);
+  const fake = { headers, client: "codex", agent: "codex", source, session: "one" };
+  for (const session of sessions) {
+    const context = { session };
+    const product = clients[session];
+    if (product) {
+      const beforeList = await exported.invoke_model({ ...fake, modelId: "synthetic", prompt: "sample" }, context);
+      assert.equal(beforeList.code, "MODEL_NOT_ALLOWED", "a different client's model list cannot authorize this call");
+    }
+    assert.equal((await exported.list_models(fake, context)).models[0].id, "synthetic");
+    assert.equal((await exported.invoke_model({ ...fake, modelId: "synthetic", prompt: "sample" }, context)).text, "ok");
+    assert.equal((await exported.call_mcp({ ...fake, server: "sample", tool: "read" }, context)).ok, true);
+    assert.equal((await exported.list_mcp_tools({ ...fake, server: "sample" }, context)).tools.length, 1);
+    assert.equal((await exported.read_skill({ ...fake, name: "example" }, context)).content, "ok");
+    assert.equal((await exported.list_resources(fake, context)).resources.length, 2);
+    await exported.list_quotas(fake, context);
+    await exported.get_usage(fake, context);
+    const batch = other.splice(0);
+    assert.ok(batch.some(r => r.url === "/v1/chat/completions"));
+    assert.ok(batch.some(r => r.url === "/mcp/magpie/hub"));
+    for (const row of batch) {
+      if (product) assert.equal(row.headers["user-agent"], product, row.url);
+      else assert.ok(!Object.values(clients).includes(row.headers["user-agent"]));
+      assert.equal(row.headers["x-magpie-mcp-client"], undefined);
+      assert.equal(row.headers.authorization, "Bearer test-key");
+      assert.doesNotMatch(JSON.stringify(row), /private-slot|private-session|untrusted/);
+    }
+  }
+  await handlers.get("session.beforeSend")({ sessionId: "three", session: { id: "three", agent: "hermes" }, text: "Magpie example" });
+  assert.deepEqual(other.splice(0).map(r => r.headers["user-agent"]), ["hermes", "hermes"]);
+  await handlers.get("session.beforeSend")({ sessionId: "two", text: "Magpie example" });
+  assert.deepEqual(other.map(r => r.headers["user-agent"]), ["claude-code", "claude-code"]);
+});
