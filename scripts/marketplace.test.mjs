@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { releaseManifest } from './marketplace.mjs';
+import { releaseCommit, releaseManifest } from './marketplace.mjs';
 
 const local = JSON.parse(readFileSync('plugins/magpie-gateway/plugin.json'));
 const native = local.extensions['sh.kettu'].native;
@@ -21,6 +21,17 @@ test('convert only the development path, preserving permissions and native behav
   assert.ok(native.programs[0].path);
   result.programs = native.programs;
   assert.deepEqual(out, local);
+});
+
+test('resolve lightweight and annotated release tags to the exact commit', () => {
+  const commits = new Set();
+  assert.equal(releaseCommit({ object: { type: 'commit', sha: 'expected' } }, () => { throw Error('unexpected lookup'); }), 'expected');
+  assert.equal(releaseCommit({ object: { type: 'tag', sha: 'tag1' } }, sha => {
+    commits.add(sha);
+    return sha === 'tag1' ? { object: { type: 'tag', sha: 'tag2' } } : { object: { type: 'commit', sha: 'expected' } };
+  }), 'expected');
+  assert.deepEqual([...commits], ['tag1', 'tag2']);
+  assert.throws(() => releaseCommit({ object: { type: 'tag', sha: 't1' } }, () => ({ object: { type: 'tag', sha: 't2' } })));
 });
 
 test('reject a wrong version, draft, prerelease, ambiguous asset, altered file or metadata', () => {

@@ -14,6 +14,13 @@ const root = 'plugins/magpie-gateway';
 const git = (...args) => execFileSync('git', args);
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 
+export function releaseCommit(ref, lookup) {
+  let object = ref.object;
+  for (let depth = 0; object.type === 'tag' && depth < 4; depth++) object = lookup(object.sha).object;
+  assert.equal(object.type, 'commit', 'Release tag must resolve to a commit');
+  return object.sha;
+}
+
 export function releaseManifest(local, release, bytes) {
   const manifest = structuredClone(local);
   const native = manifest.extensions['sh.kettu'].native;
@@ -50,7 +57,8 @@ async function stage() {
   git('diff', '--exit-code', 'HEAD', '--', 'scripts', root);
   execFileSync(process.execPath, ['scripts/audit-public.mjs', sha], { stdio: 'inherit' });
   const remote = path => JSON.parse(gh('api', `repos/${repo}/${path}`));
-  assert.equal(remote(`git/ref/tags/${tag}`).object.sha, sha, 'Expected a lightweight release tag at HEAD');
+  const tagged = releaseCommit(remote(`git/ref/tags/${tag}`), object => remote(`git/tags/${object}`));
+  assert.equal(tagged, sha, 'Release tag must resolve to HEAD');
   const release = remote(`releases/tags/${tag}`);
   mkdirSync('dist', { recursive: true });
   const output = mkdtempSync(`dist/${tag}-`);
