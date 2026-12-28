@@ -1,0 +1,97 @@
+name: Magpie native release
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Reviewed main commit (full SHA)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PROGRAM: plugins/magpie-gateway/sh.kettu/bin/magpie-companion-win32-x64.exe
+  MAGPIE_TEST_SECRET: ''
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Check public tree, Windows build and plugin
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:native -- --all
+          npm run build:native -- --all --check
+          node scripts/audit-public.mjs HEAD --built
+          npm run typecheck
+          npm run validate
+          npm test
+          node --test scripts/marketplace.test.mjs
+          go -C native/magpie-companion test -count=1 ./...
+          go -C native/magpie-companion vet ./...
+          test -z "$(gofmt -l native/magpie-companion)"
+          git diff --exit-code
+
+  release:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'FJCPC-EDU/kettu-magpie-connector' && github.ref == 'refs/heads/main' && inputs.commit == github.sha
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build the exact merged source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/build-native.mjs --all
+          node scripts/build-native.mjs --all --check
+          node scripts/audit-public.mjs HEAD --built
+          git diff --exit-code
+          sha256sum "$PROGRAM"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ env.PROGRAM }}
+      - name: Create a new release at the attested commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./plugins/magpie-gateway/plugin.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          existing=$(git ls-remote --tags origin "refs/tags/v$version")
+          test -z "$existing"
+          node -e 'const notes = require("node:fs").readFileSync("CHANGELOG.md", "utf8").split(/^## /m)[1]; if (!notes.startsWith(process.argv[1]+" ")) process.exit(1); console.log("## "+notes.trim())' "$version" > release-notes.md
+          gh release create "v$version" "$PROGRAM" --target "$GITHUB_SHA" \
+            --title "Magpie $version" --notes-file release-notes.md

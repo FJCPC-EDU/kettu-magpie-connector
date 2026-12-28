@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.22.2 — Request attribution and native release
+
+- Derive the gateway User-Agent from the trusted Kettu session client, not tool input. Send X-Magpie-Mcp-Client only to Memory. Do not forward account suffixes or session IDs.
+- Isolate client-specific catalogues and keep panel/background calls separate.
+- Publish the Windows x64 companion (version handshake updated) with GitHub Actions build provenance. Local development still uses the source build.
+
 ## 0.22.1 — Reliability fixes
 
 - Fail closed on memory checks, serialize matching creates and label partial reads and exports.
