@@ -49,11 +49,15 @@ jobs:
           go -C native/magpie-companion test -count=1 ./...
       - name: Vet native source
         run: go -C native/magpie-companion vet ./...
-      - name: Check Go formatting
+      - name: Check committed Go formatting
         run: |
           set -euo pipefail
-          unformatted="$(gofmt -l native/magpie-companion)"
-          if [[ -n "$unformatted" ]]; then printf 'Unformatted Go files:\n%s\n' "$unformatted"; exit 1; fi
+          failed=0
+          while IFS= read -r file; do
+            diff="$(git show "HEAD:$file" | gofmt -d)"
+            if [[ -n "$diff" ]]; then printf 'Unformatted committed Go file: %s\n%s\n' "$file" "$diff"; failed=1; fi
+          done < <(git ls-files 'native/magpie-companion/*.go')
+          test "$failed" -eq 0
       - name: Confirm build did not alter tracked files
         run: |
           set -euo pipefail
