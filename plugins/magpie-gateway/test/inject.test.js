@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const core = require("../sh.kettu/main.js");
-const { createPluginApi, createGatewayAdapters, providerRegistration, providerModelsFromGateway, injectState, injectIntervalText, injectIntervalMinutes, buildCommandPlan, skillCommandText, mcpCommandText, injectProviderBase } = core;
+const { createPluginApi, createGatewayAdapters, providerRegistration, providerModelsFromGateway, injectState, injectIntervalText, injectIntervalMinutes, buildCommandPlan, skillCommandText, mcpCommandText, injectProviderBase, validateView, validateActionResult } = core;
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
 const ext = manifest.extensions["sh.kettu"];
@@ -57,7 +57,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.21.7");
+  assert.equal(manifest.version, "0.22.1");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -186,6 +186,170 @@ test("I-007 the models panel carries the injection state", async () => {
   assert.equal(message.models.length, 5, "the models panel still lists the gateway's catalogue");
 });
 
+test("Shared bindings order catalog writes and apply current quota preferences across frames", async (t) => {
+  const file = require.resolve("../sh.kettu/main.js");
+  const handlers = new Map(), installed = new Map(), edits = [], posted = [], slots = [];
+  const storage = new Map([["commands", { at: new Date().toISOString() }]]);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  let skills = [], hub = { tools: [] }, listGate, addGate, quotaGate, failInstructions = false;
+  let quotaUsed = 12, failPanelRead = false, panelWrites = 0;
+  globalThis.kettu = {
+    on(name, fn) { handlers.set(name, fn); },
+    async call(name, arg, value) {
+      if (name === "settings.get") return ORIGIN;
+      if (name === "settings.secret") return "test-key";
+      if (name === "storage.get" && arg === "panel" && failPanelRead) throw new Error("read unavailable");
+      if (name === "storage.get") return storage.get(arg);
+      if (name === "storage.set") { if (arg === "panel") panelWrites++; storage.set(arg, value); return; }
+      if (name === "ui.postMessage") { posted.push(arg); return 1; }
+      if (name === "ui.setItem") { slots.push(value); return; }
+      if (name === "extensions.list") { await listGate; return [...installed.values()]; }
+      if (name === "extensions.addCommand") { edits.push("+" + arg.name); await addGate; installed.set(arg.name, arg); return; }
+      if (name === "extensions.remove") { edits.push("-" + arg.name); installed.delete(arg.name); return; }
+      if (name === "network.fetch") {
+        const path = new URL(arg).pathname;
+        if (failInstructions && path.endsWith("/instructions")) return { status: 503, headers: {}, body: "{}" };
+        const used = quotaUsed;
+        if (path.endsWith("/quotas")) await quotaGate;
+        const body = path.endsWith("/skills") ? { skills: await skills }
+          : path.endsWith("/hub") ? { jsonrpc: "2.0", id: 1, result: await hub }
+          : path.endsWith("/quotas") ? { data: [{ provider: "sample", name: "Sample", windows: [{ used, remaining: 100 - used, name: "week" }] }] } : {};
+        return { status: 200, headers: {}, body: JSON.stringify(body) };
+      }
+      if (name === "native.start") throw new Error("mock has no companion");
+      return null;
+    }
+  };
+  delete require.cache[file];
+  t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
+  require(file);
+  const page = (message, frame = "a") => handlers.get("ui.message")({ view: "dashboard", frame: frame.repeat(32), message, locale: "en" });
+  const refresh = async (module = "skill", frame) => {
+    assert.deepEqual(await page({ type: "refresh", route: { module }, seq: 1 }, frame), { sent: true });
+    await tick();
+  };
+  hub = { tools: [{ name: "one__read" }, { name: "two__read" }] };
+  await refresh();
+  assert.deepEqual([...installed.keys()].sort(), ["mcp-one", "mcp-two"]);
+  for (hub of [{ tools: [{ name: "one__read" }, {}] }, { tools: [{ name: "one__read" }], nextCursor: "more" }]) {
+    edits.length = 0;
+    await refresh();
+    assert.ok(storage.get("commands").error);
+    assert.deepEqual(edits, []);
+    assert.equal(installed.size, 2);
+  }
+  hub = { tools: [] };
+  failInstructions = true;
+  edits.length = 0;
+  await refresh();
+  assert.match(storage.get("commands").error, /GATEWAY_SERVER_ERROR/);
+  assert.deepEqual(edits, [], "an incomplete catalog cannot remove existing commands");
+  assert.equal(installed.size, 2);
+  failInstructions = false;
+  await refresh();
+  assert.equal(installed.size, 0);
+  assert.equal(storage.get("commands").error, "");
+
+  for (const oldFirst of [false, true]) {
+    const oldName = oldFirst ? "old-a" : "old-b", latest = oldFirst ? "current-a" : "current-b";
+    const oldSkills = Promise.withResolvers(), oldHub = Promise.withResolvers(), newSkills = Promise.withResolvers();
+    skills = oldSkills.promise;
+    hub = oldHub.promise;
+    edits.length = 0;
+    const old = refresh();
+    await tick();
+    skills = newSkills.promise;
+    hub = { tools: [{ name: latest + "__read" }] };
+    const newer = refresh("skill", "b");
+    await tick();
+    const releaseOld = async () => {
+      oldSkills.resolve([{ name: oldName }]);
+      oldHub.resolve({ tools: [{ name: oldName + "__read" }] });
+      await old;
+    };
+    if (oldFirst) { await releaseOld(); assert.deepEqual(edits, []); }
+    newSkills.resolve([{ name: latest }]);
+    await newer;
+    if (!oldFirst) await releaseOld();
+    assert.deepEqual([...installed.keys()].sort(), [latest, "mcp-" + latest].sort());
+    assert.ok(edits.every(edit => !edit.includes(oldName)));
+    assert.equal(storage.get("commands").count, 2);
+    await page({ type: "route", route: { module: "mcp" }, query: "read" });
+    assert.deepEqual(posted.at(-1).servers.map(s => s.name), [latest], "library and tool caches agree");
+  }
+  // Supersede a sync in extensions.list and another one already waiting in the queue.
+  const blocked = Promise.withResolvers();
+  listGate = blocked.promise;
+  hub = { tools: [] };
+  edits.length = 0;
+  for (const name of ["first", "second", "last"]) { skills = [{ name }]; await refresh(); }
+  blocked.resolve();
+  await tick();
+  assert.deepEqual([...installed.keys()], ["last"]);
+  assert.deepEqual(edits.filter(edit => edit.startsWith("+")), ["+last"]);
+  const adding = Promise.withResolvers();
+  addGate = adding.promise;
+  skills = [{ name: "last", description: "temporary" }, { name: "stale" }];
+  await refresh();
+  assert.equal(edits.at(-1), "+last");
+  skills = [{ name: "last" }];
+  await refresh();
+  adding.resolve();
+  await tick();
+  assert.equal(edits.includes("+stale"), false);
+  assert.equal(installed.get("last").text.includes("temporary"), false);
+
+  for (const changes of [{ pinned: "none" }, { pinned: "auto", mode: "used" }]) {
+    const gate = Promise.withResolvers();
+    quotaGate = gate.promise;
+    const slow = refresh("quotas");
+    await tick();
+    await page({ type: "state", state: changes }, "b");
+    gate.resolve();
+    await slow;
+    const response = posted.at(-1);
+    assert.equal(response.module, "quotas");
+    assert.equal(response.groups.length, 1);
+    assert.equal(response.state.pinned, changes.pinned);
+    assert.deepEqual(response.status, slots.at(-1));
+    if (changes.pinned === "none") assert.equal(response.status, null);
+    else assert.equal(response.status.value, "used 12%");
+  }
+
+  const slowQuota = Promise.withResolvers();
+  quotaGate = slowQuota.promise;
+  quotaUsed = 10;
+  const first = refresh("quotas");
+  await tick();
+  quotaGate = null;
+  quotaUsed = 90;
+  await refresh("quotas", "b");
+  assert.equal(slots.at(-1).value, "used 90%");
+  slowQuota.resolve();
+  await first;
+  assert.equal(posted.at(-1).groups[0].bars[0].used, 90);
+  assert.equal(slots.at(-1).value, "used 90%");
+  const slot = () => handlers.get("slot.item")({ slot: "statusbar.item", id: "quota-status", locale: "en" });
+  quotaUsed = 33;
+  assert.equal((await slot()).value, "used 90%");
+
+  await page({ type: "state", state: { pinned: "none", mode: "used", currency: "cny" } });
+  const previous = storage.get("panel"), writesBefore = panelWrites;
+  failPanelRead = true;
+  assert.deepEqual(await page({ type: "route", route: { module: "models" } }), { failed: true });
+  assert.equal(panelWrites, writesBefore);
+  assert.deepEqual(storage.get("panel"), previous);
+  assert.equal(slots.at(-1), null);
+  assert.equal(await slot(), null, "a failed read cannot assume the slot is visible");
+  failPanelRead = false;
+  await page({ type: "route", route: { module: "quotas" } });
+  assert.deepEqual(storage.get("panel"), { ...previous, module: "quotas" });
+  assert.equal(await slot(), null);
+  storage.delete("panel");
+  assert.deepEqual(await page({ type: "route", route: { module: "quotas" } }), { sent: true });
+  assert.equal(storage.get("panel").module, "quotas");
+});
+
 test("I-008 the Kettu binding injects providers, schedules auto injection, maps commands and answers the status bar", async () => {
   const listeners = new Map();
   const storage = new Map();
@@ -198,18 +362,22 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
   const scheduled = [];
   const cancelled = [];
   let networkCalls = 0;
+  const paths = [];
+  let blockRegister, failCall, hubTimeout = false, modelReply = MODELS;
+  let skillResponse = { skills: [{ name: "ponytail", description: "Keep it small", repo: "acme/skills" }] };
   const emit = (name, payload) => Promise.all([...(listeners.get(name) || [])].map((listener) => listener(payload)));
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
       calls.push(name);
+      if (failCall === name && (!name.startsWith("storage.") || args[0] === "inject")) throw new Error("simulated failure");
       if (name === "settings.get") return ORIGIN;
       if (name === "settings.secret") return "test-key";
       if (name === "storage.get") return storage.has(args[0]) ? JSON.parse(JSON.stringify(storage.get(args[0]))) : null;
       if (name === "storage.set") { storage.set(args[0], JSON.parse(JSON.stringify(args[1]))); return null; }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
       if (name === "ui.setItem") { setItems.push(args); return null; }
-      if (name === "providers.register") { registered.push(args[0]); return { provider: `p0123456789ab-${args[0].id}` }; }
+      if (name === "providers.register") { registered.push(args[0]); if (blockRegister) await blockRegister; return { provider: `p0123456789ab-${args[0].id}` }; }
       if (name === "providers.list") return [{ id: "p0123456789ab-magpie", name: "Magpie", endpoints: {}, models: [] }];
       if (name === "extensions.list") return addedCommands.map((item) => ({ kind: "command", name: item.name, description: "", on: true, agents: "all" }));
       if (name === "extensions.addCommand") { addedCommands.push(args[0]); return { kind: "command", name: args[0].name, description: "", on: true, agents: "all" }; }
@@ -220,13 +388,16 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
       if (name === "network.fetch") {
         networkCalls += 1;
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
+        paths.push(p);
+        if (hubTimeout && p === "/mcp/magpie/hub") throw new Error("timeout");
         let rpc = null;
-        if (p === "/mcp/magpie/hub") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
+        if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse(args[1].body || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? { data: [{ provider: "codex", name: "ChatGPT", user: "u", windows: [{ name: "5 hours", used: 12, remaining: 88 }] }] }
-          : p === "/v1/models" ? MODELS
-          : p === "/v1/magpie/admin/library/skills" ? { skills: [{ name: "ponytail", description: "Keep it small" }] }
+          : p === "/v1/models" ? await modelReply
+          : p === "/v1/magpie/admin/library/skills" ? skillResponse
           : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
           : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call" ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ok" }] } } : HUB_TOOLS)
+          : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: rpc && rpc.id, result: { content: [{ type: "text", text: "[m_1] fact, everywhere, 2026-12-20T10:00+08:00: 记忆正文\n" }] } }
           : {};
         return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
       }
@@ -252,6 +423,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(registered[0].baseUrl, `${ORIGIN}/v1`);
     assert.equal(registered[0].keySetting, "credential");
     assert.deepEqual(registered[0].models.map((model) => model.id), ["group/china", "ar/gemini-4-neon"]);
+    assert.equal(paths.filter(path => path === "/v1/models").length, 1, "M19 inject and redraw use one catalogue");
     const injected = posted[posted.length - 1][0];
     assert.equal(injected.module, "models");
     assert.equal(injected.inject.last.ok, true);
@@ -261,7 +433,9 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
 
     assert.deepEqual(await page({ type: "inject", op: "protocol", protocol: "responses" }), { sent: true });
     assert.equal(storage.get("inject").protocol, "responses");
+    paths.length = 0;
     assert.deepEqual(await page({ type: "inject", op: "read" }), { sent: true });
+    assert.equal(paths.filter(path => path === "/v1/models").length, 1, "M19 fetch and redraw use one catalogue");
     assert.equal(posted[posted.length - 1][0].inject.fetched.ok, true);
     assert.equal(posted[posted.length - 1][0].inject.fetched.count, 5, "the fetch reports the gateway catalogue as listed; injection later keeps the chat models Kettu accepts");
 
@@ -282,29 +456,160 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(registered.length, before + 1);
     assert.equal(registered[registered.length - 1].protocol, "responses");
 
-    // The two status bar lines and the macOS island line answer; clicking a bar opens the panel.
-    assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean).text, "ChatGPT");
+    // The one composer status bar line and the macOS island line answer; clicking the bar opens the panel.
+    const statusItem = (await emit("slot.item", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN" })).find(Boolean);
+    assert.equal(statusItem.text, "ChatGPT");
+    assert.equal(statusItem.value, "剩余 88%");
+    assert.equal("icon" in statusItem, false, "the slot's Magpie mark is the icon");
+    assert.equal("detail" in statusItem, false, "a window without a reset time adds no plugin tooltip");
     assert.deepEqual((await emit("slot.run", { slot: "statusbar.item", id: "quota-status", locale: "zh-CN", subject: { kind: "item" } })).find(Boolean), { open: { view: "dashboard" } }, "clicking the composer quota line opens the Magpie panel");
-    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean)?.open?.view, "dashboard");
+    assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean), undefined, "the removed second slot is no longer handled");
+    assert.equal((await emit("slot.item", { slot: "statusbar.item", id: "quota-status-2", locale: "zh-CN" })).find(Boolean), undefined, "the removed second slot returns no item");
     assert.equal((await emit("slot.run", { slot: "statusbar.item", id: "other" })).find(Boolean), undefined);
     const islandItem = (await emit("slot.item", { slot: "island.item", id: "quota-island", locale: "zh-CN" })).find(Boolean);
     assert.equal(islandItem.text, "ChatGPT");
+    assert.equal(islandItem.value, "剩余 88%");
     assert.equal(islandItem.refreshSeconds, 15, "the macOS island line answers with the same compact quota");
     assert.equal((await emit("slot.item", { slot: "island.item", id: "other", locale: "zh-CN" })).find(Boolean), undefined);
 
+    paths.length = 0;
     // A refresh of the Skill module forces a command sync: the Library's skills and MCP servers become /commands.
     assert.deepEqual(await page({ type: "refresh", route: { module: "skill" } }), { sent: true });
     for (let i = 0; i < 100 && !(storage.get("commands") && storage.get("commands").added); i++) await new Promise((done) => setTimeout(done, 5));
     assert.deepEqual(addedCommands.map((command) => command.name).sort(), ["mcp-github", "mcp-magpie-memory", "ponytail"]);
     assert.equal(storage.get("commands").count, 3);
     assert.equal(removedCommands.length, 0);
+    for (const path of ["/mcp/magpie/hub", "/v1/magpie/admin/library/skills", "/v1/magpie/admin/library/instructions"]) {
+      assert.equal(paths.filter(p => p === path).length, 1, `M18 refresh and command sync share ${path}`);
+    }
+    hubTimeout = true;
+    await page({ type: "refresh", route: { module: "skill" } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(posted.at(-1)[0].sources.length, "M07 skills remain readable");
+    assert.ok(storage.get("commands").error);
+    assert.equal(removedCommands.length, 0);
+    assert.equal(storage.get("commands").count, 3);
+    hubTimeout = false;
+
+    // The plugin page is a native detail view carrying the stored injection state, while the HTML panel no longer answers it.
+    const ids = ext.views.map((view) => view.id);
+    assert.equal((await emit("ui.message", { view: "status", frame, message: { type: "ready" }, locale: "zh-CN" })).find(Boolean), undefined, "the plugin page is not the HTML panel");
+    const status = (await emit("view.data", { view: "status", params: {}, locale: "zh-CN" })).find(Boolean);
+    assert.equal(validateView("detail", status, ids), null, "the status view answers a native detail view");
+    assert.equal(status.title, "Magpie");
+    assert.deepEqual(status.badges, [
+      { text: "已连接", tone: "success" },
+      { text: "已注入 2 个模型", tone: "success" }
+    ]);
+    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "1 个供应商 · 1 个账号（上次读数）");
+    assert.equal(status.fields.find((field) => field.label === "Skill").value, "1 个来源 · 1 个 Skill");
+    assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
+    assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
+    assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.1");
+    assert.equal("actions" in status, false, "the status view draws no buttons of its own");
+    assert.deepEqual(ext.actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"]);
+
+    // The Search actions open the side panel or refresh the status view's caches.
+    assert.deepEqual((await emit("action.run", { action: "open-magpie-panel", locale: "zh-CN" })).find(Boolean), { open: { view: "dashboard" } });
+    const refreshed = (await emit("action.run", { action: "refresh-magpie-status", locale: "zh-CN" })).find(Boolean);
+    assert.equal(validateActionResult(refreshed, ids), null);
+    assert.equal(refreshed.notice, "状态已刷新");
+    assert.equal((await emit("action.run", { action: "unknown", locale: "zh-CN" })).find(Boolean), undefined);
+    const beforeRefreshRead = networkCalls;
+    const reread = (await emit("view.data", { view: "status", params: {}, locale: "zh-CN" })).find(Boolean);
+    assert.equal(validateView("detail", reread, ids), null);
+    assert.ok(networkCalls > beforeRefreshRead, "a refresh drops the status snapshot so the view reads again");
 
     // The exported tool answers through the same gateway API.
     const listed = await loaded.list_mcp_tools({ server: "github" });
     assert.equal(listed.code, undefined);
     assert.equal(listed.tools.length, 2);
     assert.equal(JSON.stringify(posted).includes("test-key"), false);
+
+    // M09/M11: complete an old auto registration after changing both controls.
+    let release;
+    blockRegister = new Promise(resolve => { release = resolve; });
+    const wake = emit("background.wake", { name: "magpie-auto-inject" });
+    await new Promise(resolve => setImmediate(resolve));
+    const registrations = registered.length;
+    await page({ type: "inject", op: "protocol", protocol: "chat" });
+    await page({ type: "inject", op: "auto", minutes: 0 });
+    release();
+    await wake;
+    assert.equal(storage.get("inject").last.protocol, "responses");
+    assert.equal(storage.get("inject").protocol, "chat");
+    assert.equal(storage.get("inject").autoMinutes, 0);
+    await page({ type: "refresh", route: { module: "models" } });
+    await emit("background.wake", { name: "magpie-auto-inject" });
+    assert.equal(registered.length, registrations, "refresh is read-only and auto stays off");
+    for (const failure of ["storage.get", "background.schedule", "storage.set"]) {
+      failCall = failure;
+      const previous = storage.get("inject");
+      assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 7 }), { failed: true });
+      assert.equal(posted.at(-1)[0].code, "INJECT_STATE_FAILED");
+      assert.deepEqual(storage.get("inject"), previous);
+    }
+    assert.equal(cancelled.length, 3, "M10 failed persistence cancels the new schedule");
+    failCall = null;
+    await page({ type: "inject", op: "auto", minutes: 7 });
+    failCall = "background.cancel";
+    assert.deepEqual(await page({ type: "inject", op: "auto", minutes: 0 }), { failed: true });
+    assert.equal(storage.get("inject").autoMinutes, 7);
+    failCall = null;
+    await page({ type: "inject", op: "auto", minutes: 0 });
+    assert.equal(storage.get("inject").autoMinutes, 0);
     assert.equal(JSON.stringify(storage).includes("test-key"), false);
+
+    await page({ type: "route", route: { module: "models" }, state: { pinned: "auto" } });
+    blockRegister = new Promise(resolve => { release = resolve; });
+    const previousRegistrations = registered.length;
+    const pending = page({ type: "inject", op: "inject", seq: 50 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(registered.length, previousRegistrations + 1);
+    await page({ type: "route", route: { module: "quotas" }, seq: 51 });
+    await page({ type: "state", state: { pinned: "none" } });
+    assert.equal(setItems.at(-1)[1], null);
+    const pushes = setItems.length;
+    release();
+    assert.deepEqual(await pending, { sent: true });
+    assert.equal(storage.get("panel").module, "quotas");
+    assert.equal(storage.get("panel").pinned, "none");
+    assert.equal(posted.at(-1)[0].state.pinned, "none");
+    assert.equal(setItems.length, pushes, "late injection cannot re-show the slot");
+
+    // The automatic job is still reading its catalog. Only registrations share its queue.
+    await page({ type: "inject", op: "auto", minutes: 15 });
+    const oldModels = Promise.withResolvers();
+    modelReply = oldModels.promise;
+    const start = registered.length;
+    const auto = emit("background.wake", { name: "magpie-auto-inject" });
+    await new Promise(resolve => setImmediate(resolve));
+    modelReply = { data: [{ id: "new-model" }] };
+    await page({ type: "inject", op: "protocol", protocol: "gemini" });
+    const manual = page({ type: "inject", op: "inject" });
+    await page({ type: "inject", op: "read" });
+    assert.equal(storage.get("inject").protocol, "gemini");
+    assert.equal(storage.get("inject").fetched.count, 1);
+    assert.equal(registered.length, start, "manual registration waits but fetch and preferences do not");
+    oldModels.resolve({ data: [{ id: "old-model" }] });
+    await Promise.all([auto, manual]);
+    assert.deepEqual(registered.slice(start).map(r => [r.protocol, r.models[0].id]), [["chat", "old-model"], ["gemini", "new-model"]]);
+    assert.equal(storage.get("inject").lastProtocol, "gemini");
+    assert.equal(storage.get("inject").last.reason, "manual");
+
+    for (skillResponse of [{}, { skills: {} }, { skills: [{}] }, { skills: [] }]) {
+      await page({ type: "refresh", route: { module: "skill" } });
+      await new Promise(resolve => setImmediate(resolve));
+      if (skillResponse.skills?.length === 0) {
+        assert.deepEqual(removedCommands, [{ kind: "command", name: "ponytail" }]);
+        assert.equal(storage.get("commands").count, 2);
+      } else {
+        assert.equal(posted.at(-1)[0].code, "RESPONSE_INVALID");
+        assert.equal(removedCommands.length, 0);
+        assert.equal(storage.get("commands").count, 3);
+      }
+    }
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];

@@ -137,14 +137,27 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
     assert.ok(core.VIEW_ICONS.includes(view.icon), `${view.id} uses an unknown icon`);
   }
   assert.deepEqual(ext.views.filter((view) => view.pane).map((view) => view.id), ["dashboard"], "the one session side panel is the plugin's own HTML panel");
-  assert.ok(ext.views.some((view) => view.page), "at least one page view is needed for the plugin page");
+  const pluginPage = ext.views.find((view) => view.page === true);
+  assert.equal(pluginPage.id, "status");
+  assert.equal(pluginPage.kind, "detail", "the plugin page is a native Kettu detail view");
+  assert.equal(pluginPage.entry, undefined, "the plugin page no longer points at the HTML panel");
+  assert.equal(pluginPage.fallback, undefined);
+  assert.equal(pluginPage.icon, "info");
+  for (const text of [pluginPage.title.en, pluginPage.title["zh-CN"], pluginPage.description.en, pluginPage.description["zh-CN"]]) assert.ok(typeof text === "string" && text.length > 0);
   for (const view of ext.views.filter((item) => item.kind === "custom")) {
-    assert.equal(view.pane === true || view.page === true, true, `${view.id}: the custom panel is the session side panel or the plugin page`);
+    assert.equal(view.pane === true, true, `${view.id}: the one custom panel is the session side panel`);
     assert.match(view.entry, /^\.\/sh\.kettu\/ui\/[A-Za-z0-9._-]+\.html?$/, "a page Kettu draws itself comes from the plugin's own ui folder");
     assert.ok(fs.existsSync(path.join(__dirname, "..", view.entry)), `${view.id}: the page file is in the package`);
     const fallback = ext.views.find((item) => item.id === view.fallback);
     assert.ok(fallback && fallback.kind !== "custom", `${view.id}: another view stands in where Kettu cannot draw the page`);
   }
+  assert.deepEqual((ext.actions || []).map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"], "Search actions open the panel or refresh the status view");
+  for (const action of ext.actions || []) {
+    assert.ok(core.VIEW_ICONS.includes(action.icon), `${action.id} uses a known icon`);
+    for (const key of ["title", "description"]) for (const locale of ["en", "zh-CN"]) assert.ok(typeof action[key][locale] === "string" && action[key][locale].length > 0);
+    assert.ok(action.title.en.length <= 60 && action.description.en.length <= 200);
+  }
+  assert.equal(core.PLUGIN_VERSION, manifest.version, "the script reports the same version as the manifest");
   const sidebarSlots = (ext.slots || []).filter((entry) => entry.slot === "sidebar.page");
   assert.deepEqual(sidebarSlots.map((entry) => [entry.id, entry.view]), [["magpie", "dashboard"]], "one fixed Magpie page in the sidebar opens the same HTML panel");
   assert.equal(sidebarSlots[0].icon, "./sh.kettu/icon.svg", "the sidebar page uses the package's monochrome SVG icon");
@@ -153,10 +166,12 @@ test("V-001 the manifest exposes one pane and one plugin page within Kettu's lim
   const sidebarView = ext.views.find((view) => view.id === sidebarSlots[0].view);
   assert.equal(sidebarView.page === true, false, "a sidebar page names a view that is not the plugin's own page");
   const statusSlots = (ext.slots || []).filter((entry) => entry.slot === "statusbar.item");
-  assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status", "quota-status-2"], "two compact quota lines under the composer, one per quota window");
-  assert.ok(statusSlots.every((entry) => entry.view === undefined), "statusbar lines declare no view so Kettu shows them by default instead of treating them as optional shortcuts");
-  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "both statusbar lines use the Magpie logo");
+  assert.deepEqual(statusSlots.map((entry) => entry.id), ["quota-status"], "one compact quota line under the composer, merging both windows");
+  assert.equal((ext.slots || []).some((entry) => entry.id === "quota-status-2"), false, "the second statusbar slot is removed");
+  assert.ok(statusSlots.every((entry) => entry.view === undefined), "the statusbar line declares no view so Kettu shows it by default instead of treating it as an optional shortcut");
+  assert.ok(statusSlots.every((entry) => entry.icon === "./sh.kettu/icon.svg"), "the statusbar line uses the Magpie logo");
   assert.ok(fs.existsSync(path.join(__dirname, "..", statusSlots[0].icon)), "the Magpie mark SVG is in the package");
+  assert.ok(fs.statSync(path.join(__dirname, "..", statusSlots[0].icon)).size > 0, "the Magpie mark SVG is not empty");
   const islandSlots = (ext.slots || []).filter((entry) => entry.slot === "island.item");
   assert.deepEqual(islandSlots.map((entry) => [entry.id, entry.view, entry.icon]), [["quota-island", "dashboard", "./sh.kettu/icon.svg"]], "the macOS island line is declared again with the Magpie logo");
   for (const action of ext.actions || []) assert.match(action.id, /^[A-Za-z0-9_.:-]{1,64}$/);
@@ -982,7 +997,7 @@ test("V-009 the inline toggle switches the mode and the header reload always rer
   assert.equal(validateActionResult(refresh, IDS), null);
   assert.equal(refresh.notice, "额度已刷新");
   assert.equal(requests.length, before + 2);
-  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential"]);
+  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential", "exportDir", "importFile"]);
   assert.equal(ext.settings.some((item) => item.type === "select"), false, "the panel-only toggles replace the old settings");
 });
 
@@ -1336,4 +1351,536 @@ test("V-032 a reset-less single window keeps its text, capabilities are written 
   const wide = (await api.viewData("dashboard-list")).rows.find((row) => row.id === "wide/model");
   assert.deepEqual(wide.badges, [{ text: "ac", tone: "success" }]);
   assert.equal(wide.subtitle.split("\n")[1], "图片 · 音频 · 视频 · PDF · 图片输出", "every capability is written, none cut");
+});
+
+test("V-033 the plugin page is a native detail view with connection, counts and injection, no inner actions", async () => {
+  const { api } = makeViewHarness();
+  const inject = { protocol: "gemini", autoMinutes: 30, last: { protocol: "gemini", at: "2026-12-24T10:00:00Z", ok: true, count: 2, provider: "p-magpie", reason: "manual", error: "" } };
+  const data = await api.viewData("status", {}, { locale: "zh-CN", inject });
+  assert.equal(validateView("detail", data, IDS), null, validateView("detail", data, IDS));
+  assert.equal(data.title, "Magpie");
+  assert.equal(data.icon, "info");
+  assert.equal(data.subtitle, "已连接到 Magpie 网关。");
+  assert.equal(data.refreshSeconds >= 5 && data.refreshSeconds <= 86400, true, "refreshSeconds stays inside Kettu's range");
+  assert.deepEqual(data.badges, [
+    { text: "已连接", tone: "success" },
+    { text: "已注入 2 个模型", tone: "success" }
+  ]);
+  assert.deepEqual(data.fields.map((field) => field.label), ["运行状态", "网关地址", "额度读数", "模型数", "Skill", "MCP 服务", "记忆（最近）", "模型注入", "插件版本"]);
+  const value = (label) => data.fields.find((field) => field.label === label);
+  assert.equal(value("运行状态").value, "已连接");
+  assert.deepEqual(value("网关地址"), { label: "网关地址", value: "http://192.0.2.10:3430", mono: true });
+  assert.equal(value("额度读数").value, "4 个供应商 · 5 个账号");
+  assert.equal(value("模型数").value, "1 个");
+  assert.equal(value("Skill").value, "1 个来源 · 1 个 Skill");
+  assert.equal(value("MCP 服务").value, "2 个");
+  assert.equal(value("记忆（最近）").value, "2 条");
+  assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
+  assert.equal(value("插件版本").value, "0.22.1");
+  assert.equal(value("插件版本").mono, true);
+  assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
+  assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
+  const english = await api.viewData("status", {}, { locale: "en", inject });
+  assert.equal(validateView("detail", english, IDS), null);
+  assert.equal(english.subtitle, "Connected to the Magpie gateway.");
+  assert.deepEqual(english.badges[0], { text: "Connected", tone: "success" });
+  assert.deepEqual(english.badges[1], { text: "Injected 2 models", tone: "success" });
+  assert.equal(english.fields.find((field) => field.label === "Status").value, "Connected");
+  assert.equal(english.fields.find((field) => field.label === "Gateway address").value, "http://192.0.2.10:3430");
+  assert.equal(english.fields.find((field) => field.label === "Quota readings").value, "4 providers · 5 accounts");
+  assert.equal(english.fields.find((field) => field.label === "Models").value, "1");
+  assert.equal(english.fields.find((field) => field.label === "Skill").value, "1 source · 1 skill");
+  assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
+  assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
+  assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.1");
+  assert.equal("actions" in english, false);
+  const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");
+  const failedInject = await makeViewHarness().api.viewData("status", {}, { locale: "en", inject: { last: { at: "2026-12-24T10:00:00Z", ok: false, count: 0, error: "PROVIDERS_UNAVAILABLE" } } });
+  assert.deepEqual(failedInject.badges[1], { text: "Injection failed", tone: "danger" });
+  assert.match(failedInject.fields.find((field) => field.label === "Model injection").value, /PROVIDERS_UNAVAILABLE/);
+});
+
+test("V-034 the status view explains missing configuration without touching the gateway", async () => {
+  const requests = [];
+  const host = {
+    requests,
+    credentials: { async read() { throw new Error("unconfigured"); } },
+    network: { async request(request) { requests.push(request); return { status: 200, body: "{}" }; } }
+  };
+  const missingKeyApi = createPluginApi({ defaultOrigin: "http://192.0.2.10:3430", host });
+  Object.assign(host, createGatewayAdapters(missingKeyApi));
+  const missingKey = await missingKeyApi.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", missingKey, IDS), null);
+  assert.equal(missingKey.subtitle, "尚未配置网关地址或 API 密钥，请在插件设置中填写。");
+  assert.deepEqual(missingKey.badges, [{ text: "未配置", tone: "warning" }]);
+  assert.equal(missingKey.fields.find((field) => field.label === "运行状态").value, "未配置");
+  assert.equal(missingKey.fields.find((field) => field.label === "网关地址").value, "http://192.0.2.10:3430");
+  assert.match(missingKey.fields.find((field) => field.label === "修复提示").value, /网关 API 密钥/);
+  assert.equal(missingKey.fields.find((field) => field.label === "修复提示").value.length <= 500, true);
+  assert.equal("actions" in missingKey, false, "the unconfigured branch also carries no actions");
+  assert.equal(requests.length, 0, "no gateway request is made before the settings are complete");
+
+  const noOriginApi = createPluginApi({ defaultOrigin: "", host });
+  Object.assign(host, createGatewayAdapters(noOriginApi));
+  const missingOrigin = await noOriginApi.viewData("status", {}, { locale: "en" });
+  assert.equal(validateView("detail", missingOrigin, IDS), null);
+  assert.deepEqual(missingOrigin.badges, [{ text: "Not configured", tone: "warning" }]);
+  assert.equal(missingOrigin.fields.find((field) => field.label === "Status").value, "Not configured");
+  assert.equal(missingOrigin.fields.find((field) => field.label === "Gateway address").value, "Not configured");
+  assert.equal(missingOrigin.fields.find((field) => field.label === "Gateway address").mono, undefined);
+  assert.match(missingOrigin.fields.find((field) => field.label === "Hint").value, /gateway address/);
+  assert.equal(requests.length, 0);
+});
+
+test("V-035 the status view reports an unreachable or refused gateway with an actionable hint", async () => {
+  const failing = (/** @type {number} */ status) => makeViewHarness({
+    network: { async request() { return { status, headers: { "content-type": "application/json" }, body: "{}" }; } }
+  }).api;
+  const server = await failing(503).viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", server, IDS), null);
+  assert.deepEqual(server.badges, [{ text: "连接失败", tone: "danger" }]);
+  assert.equal(server.fields.find((field) => field.label === "运行状态").value, "连接失败（GATEWAY_SERVER_ERROR）");
+  assert.match(server.subtitle, /GATEWAY_SERVER_ERROR/);
+  assert.match(server.fields.find((field) => field.label === "修复提示").value, /重试/);
+  assert.match(server.fields.find((field) => field.label === "额度读数").value, /读取失败：GATEWAY_SERVER_ERROR/);
+  assert.equal(JSON.stringify(server).includes("test-key"), false);
+  const denied = await failing(401).viewData("status", {}, { locale: "en" });
+  assert.equal(validateView("detail", denied, IDS), null);
+  assert.deepEqual(denied.badges, [{ text: "Connection failed", tone: "danger" }]);
+  assert.equal(denied.fields.find((field) => field.label === "Status").value, "Connection failed (AUTH_UNAUTHORIZED)");
+  assert.match(denied.fields.find((field) => field.label === "Hint").value, /API key/);
+  const offline = makeViewHarness({ network: { async request() { throw new Error("offline"); } } }).api;
+  const unreachable = await offline.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", unreachable, IDS), null);
+  assert.equal(unreachable.fields.find((field) => field.label === "运行状态").value, "连接失败（GATEWAY_UNAVAILABLE）");
+  assert.match(unreachable.fields.find((field) => field.label === "修复提示").value, /无法连接网关/);
+});
+
+test("V-036 the status view refreshes its caches without inner actions and names missing permissions", async () => {
+  const { api, requests } = makeViewHarness();
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
+  assert.deepEqual(manifest.extensions["sh.kettu"].actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"], "the top-level actions stay below the card");
+  await api.viewData("status", {}, { locale: "zh-CN" });
+  const quotasReads = () => requests.filter((request) => request.url.includes("/v1/magpie/quotas")).length;
+  const before = quotasReads();
+  const open = await api.viewAction("status", "open-panel", { locale: "en" });
+  assert.deepEqual(open, { notice: "Done" }, "the view has no open-panel button any more");
+  assert.equal(validateActionResult(open, IDS), null);
+  await api.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(quotasReads(), before, "a quick reread reuses the snapshot");
+  const refresh = await api.viewAction("status", "refresh", { locale: "zh-CN" });
+  assert.deepEqual(refresh, { notice: "状态已刷新" });
+  assert.equal(validateActionResult(refresh, IDS), null);
+  const next = await api.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", next, IDS), null);
+  assert.equal(quotasReads(), before + 1, "refresh drops the cached reading so the next view.data reads the gateway again");
+  assert.deepEqual(await api.viewAction("status", "refresh", { locale: "en" }), { notice: "Status refreshed" });
+  const unknown = await api.viewAction("status", "nope", { locale: "en" });
+  assert.deepEqual(unknown, { notice: "Done" });
+  assert.equal(validateActionResult(unknown, IDS), null);
+  // A key without Library or memory permissions still shows a connected gateway and names the missing permission.
+  const limited = makeViewHarness({ network: { async request(request) {
+    const p = request.url.replace(/^https?:\/\/[^/]+/, "");
+    if (p.startsWith("/v1/magpie/admin/library") || p === "/mcp/magpie/memory" || p === "/mcp/magpie/hub") return { status: 403, headers: {}, body: "{}" };
+    const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS : p === "/v1/models" ? MODELS : {};
+    return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+  } } }).api;
+  const view = await limited.viewData("status", {}, { locale: "zh-CN" });
+  assert.equal(validateView("detail", view, IDS), null);
+  assert.equal(view.badges[0].text, "已连接", "the gateway is reachable even when the key lacks a permission");
+  assert.equal("actions" in view, false);
+  assert.match(view.fields.find((field) => field.label === "Skill").value, /可写资源库/);
+  assert.match(view.fields.find((field) => field.label === "记忆（最近）").value, /任何电脑可用记忆/);
+});
+
+test("Refreshing status invalidates a pending snapshot even when the old read finishes last", async () => {
+  const { api, host } = makeViewHarness();
+  const original = host.network.request, delayed = Promise.withResolvers();
+  let reads = 0;
+  host.network.request = async req => {
+    if (req.path !== "/v1/models") return original(req);
+    const count = ++reads;
+    if (count === 1) await delayed.promise;
+    return { status: 200, headers: {}, body: JSON.stringify({ data: Array.from({ length: count }, (_, i) => ({ id: `model-${i}` })) }) };
+  };
+  const count = async () => (await api.viewData("status")).fields.find(field => field.label === "模型数").value;
+  const first = count();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  await api.viewAction("status", "refresh");
+  assert.equal(await count(), "2 个");
+  delayed.resolve();
+  assert.equal(await first, "2 个");
+  assert.equal((await api.inspectState()).modelCount, 2, "the shared model directory cannot roll back either");
+  assert.equal(await count(), "2 个");
+  assert.equal(reads, 2);
+});
+
+test("Overlapping Status prefers live quota counts over cache hits and honors Refresh", async () => {
+  for (const scenario of ["cached", "live", "refreshed"]) {
+    const { api: statusApi, host } = makeViewHarness();
+    const modelsGate = Promise.withResolvers(), firstQuota = Promise.withResolvers(), secondQuota = Promise.withResolvers();
+    let models = 0, quotas = 0;
+    const unavailable = { status: 503, headers: {}, body: "{}" };
+    host.network.request = async req => {
+      if (req.path === "/v1/models" && ++models === 1) await modelsGate.promise;
+      if (!req.path.startsWith("/v1/magpie/quotas")) return unavailable;
+      const n = ++quotas;
+      if (scenario === "live") await (n === 1 ? firstQuota : secondQuota).promise;
+      if (scenario === "refreshed" && n === 2) return unavailable;
+      return { status: 200, headers: {}, body: JSON.stringify({ data: QUOTAS.data.slice(0, n).map((entry, i) => ({ ...entry, provider: `provider-${i}` })) }) };
+    };
+    const read = () => statusApi.viewData("status", {}, { locale: "en" });
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const field = view => view.fields.find(item => item.label === "Quota readings").value;
+    const older = read();
+    await tick();
+    assert.equal(quotas, 1);
+    if (scenario === "refreshed") await statusApi.viewAction("status", "refresh");
+    const next = read();
+    await tick();
+    if (scenario === "live") {
+      assert.equal(quotas, 2);
+      firstQuota.resolve();
+      await tick();
+      secondQuota.resolve();
+    }
+    const newer = await next;
+    modelsGate.resolve();
+    const view = await older;
+    if (scenario === "cached") {
+      assert.equal(quotas, 1);
+      assert.equal(field(newer), "1 provider · 1 account (cached)");
+      assert.equal(newer.badges[0].text, "Connection failed", "cached quota alone does not prove connectivity");
+      assert.equal(field(view), "1 provider · 1 account");
+      assert.equal(view.badges[0].text, "Connected", "quota is the only live success in the first read");
+    } else if (scenario === "live") {
+      assert.equal(field(newer), "2 providers · 2 accounts");
+      assert.equal(field(view), field(newer), "a newer live count still wins");
+      assert.equal(view.badges[0].text, "Connected");
+    } else {
+      assert.match(field(view), /Unavailable: GATEWAY_SERVER_ERROR/);
+      assert.equal(view.badges[0].text, "Connection failed", "explicit Refresh discards the pre-refresh live count");
+    }
+  }
+});
+
+test("A newer Models failure does not hide an overlapping in-budget success unless refreshed", async () => {
+  for (const invalidate of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    const original = host.network.request;
+    let modelReads = 0;
+    host.network.request = async req => {
+      if (req.path !== "/v1/models") return original(req);
+      if (++modelReads !== 1) return { status: 503, headers: {}, body: "{}" };
+      started.resolve();
+      await gate.promise;
+      return { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) };
+    };
+    const read = async () => (await api.viewData("status", {}, { locale: "en" })).fields.find(field => field.label === "Models").value;
+    const older = read();
+    await started.promise;
+    if (invalidate) await api.viewAction("status", "refresh");
+    const failure = await read();
+    assert.match(failure, /Unavailable: GATEWAY_SERVER_ERROR/);
+    gate.resolve();
+    assert.equal(await older, invalidate ? failure : "2");
+    assert.equal(await read(), failure, "the merged display must not cache a failed snapshot as complete");
+    assert.equal(modelReads, 3);
+  }
+});
+
+test("Status ignores failing or stalled Instructions without weakening the command catalog", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const unavailable = { status: 503, headers: {}, body: "{}" };
+  for (const stalled of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const original = host.network.request, gate = Promise.withResolvers();
+    let instructions = 0;
+    host.network.request = req => {
+      if (!req.path.endsWith("/instructions")) return original(req);
+      instructions++;
+      return stalled ? gate.promise : Promise.resolve(unavailable);
+    };
+    let settled = false;
+    const catalog = api.commandCatalog().then(result => { settled = true; return result; });
+    await new Promise(resolve => setImmediate(resolve));
+    const deadline = Date.now() + 25;
+    const status = api.viewData("status", {}, { locale: "en", deadline });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25);
+    const view = await status;
+    assert.equal(view.fields.find(field => field.label === "Skill").value, "1 source · 1 skill");
+    assert.equal(view.fields.find(field => field.label === "MCP servers").value, "2");
+    assert.equal(instructions, 1, "only the complete command catalog reads Instructions");
+    if (stalled) assert.equal(settled, false, "Status returns independently of the waiting catalog");
+    gate.resolve(unavailable);
+    assert.equal((await catalog).code, "GATEWAY_SERVER_ERROR");
+  }
+});
+
+test("Status preserves either catalog count when the other endpoint stalls", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const stall of ["/v1/magpie/admin/library/skills", "/mcp/magpie/hub"]) {
+    const { api, host } = makeViewHarness();
+    const original = host.network.request;
+    host.network.request = req => req.path === stall ? new Promise(() => {}) : original(req);
+    const deadline = Date.now() + 25;
+    const pending = api.viewData("status", {}, { locale: "en", deadline });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25);
+    const view = await pending;
+    const skillsStalled = stall.endsWith("/skills");
+    assert.equal(view.fields.find(field => field.label === "Skill").value, skillsStalled ? "Timed out" : "1 source · 1 skill");
+    assert.equal(view.fields.find(field => field.label === "MCP servers").value, skillsStalled ? "2" : "Timed out");
+  }
+});
+
+test("One stalled status section preserves completed reads and only falls back for the missing section", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const withPrior of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const gate = Promise.withResolvers();
+    const field = (view, label) => view.fields.find(row => row.label === label).value;
+    if (withPrior) {
+      host.memory.query = async () => ({ entries: [{}] });
+      assert.equal(field(await api.viewData("status"), "记忆（最近）"), "1 条");
+      t.mock.timers.tick(11000);
+    }
+    const original = host.network.request;
+    host.network.request = req => req.path === "/v1/models"
+      ? { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) } : original(req);
+    host.memory.query = () => gate.promise;
+    const pending = api.viewData("status", {}, { deadline: Date.now() + 25 });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(25);
+    const view = await pending;
+    assert.equal(view.badges[0].text, "已连接");
+    assert.equal(field(view, "模型数"), "2 个");
+    assert.match(field(view, "额度读数"), /5 个账号/);
+    assert.match(field(view, "Skill"), /1 个 Skill/);
+    assert.equal(field(view, "记忆（最近）"), withPrior ? "1 条（上次读数）" : "读取超时");
+    host.memory.query = async () => ({ entries: [{}, {}] });
+    assert.equal(field(await api.viewData("status"), "记忆（最近）"), "2 条", "timeout did not renew the old snapshot");
+    gate.resolve({ entries: [{}, {}, {}] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(field(await api.viewData("status"), "记忆（最近）"), "2 条", "late completion cannot replace the new snapshot");
+  }
+});
+
+test("Status timeout uses the newest successful section even when another section failed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const models = view => view.fields.find(row => row.label === "Models").value;
+  for (const overlap of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const status = () => api.viewData("status", {}, { locale: "en" });
+    const original = host.network.request, gate = Promise.withResolvers();
+    let pass = 1, attempts = 0;
+    host.network.request = async req => {
+      if (req.path === "/v1/models") {
+        const count = pass;
+        attempts++;
+        if (count === 1 && overlap) await gate.promise;
+        if (count === 3) return new Promise(() => {});
+        return { status: 200, headers: {}, body: JSON.stringify({ data: Array.from({ length: count }, (_, i) => ({ id: `model-${i}` })) }) };
+      }
+      if ((pass === 2 && req.path === "/mcp/magpie/memory") || pass === 3) return { status: 403, headers: {}, body: "{}" };
+      return original(req);
+    };
+    const first = status();
+    await new Promise(resolve => setImmediate(resolve));
+    if (!overlap) {
+      assert.equal(models(await first), "1");
+      t.mock.timers.tick(61000);
+    }
+    pass = 2;
+    const second = await status();
+    assert.equal(models(second), "2");
+    assert.match(second.fields.find(row => row.label === "Memories (latest)").value, /AUTH_UNAUTHORIZED/);
+    if (overlap) { gate.resolve(); assert.equal(models(await first), "2"); }
+    else t.mock.timers.tick(61000);
+    pass = 3;
+    const slow = status();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 3, "the partial snapshot cannot block another read");
+    t.mock.timers.tick(5000);
+    const fallback = await slow;
+    assert.equal(models(fallback), "2 (cached)");
+    assert.equal(fallback.badges[0].text, "Connection failed", "cached counts alone do not prove connectivity");
+    pass = 4;
+    assert.equal(models(await status()), "4");
+    assert.equal(models(await status()), "4");
+    assert.equal(attempts, 4, "only the complete recovery snapshot was reused");
+  }
+});
+
+test("A newer status timeout can reuse a section before the older status settles, unless invalidated", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const invalidate of [false, true]) {
+    const { api, host } = makeViewHarness();
+    const modelGate = Promise.withResolvers(), memoryGate = Promise.withResolvers();
+    const models = view => view.fields.find(row => row.label === "Models").value;
+    const original = host.network.request;
+    if (invalidate) {
+      assert.equal(models(await api.viewData("status", {}, { locale: "en" })), "1");
+      t.mock.timers.tick(11000);
+    }
+    let pass = 1, attempts = 0, olderSettled = false;
+    host.network.request = async req => {
+      if (req.path === "/v1/models") {
+        attempts++;
+        if (pass === 1) {
+          await modelGate.promise;
+          return { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) };
+        }
+        if (pass === 2) return new Promise(() => {});
+        return original(req);
+      }
+      if (pass === 2) return { status: 403, headers: {}, body: "{}" };
+      return original(req);
+    };
+    const query = host.memory.query;
+    host.memory.query = input => pass === 1 ? memoryGate.promise : pass === 2 ? Promise.resolve({ code: "AUTH_UNAUTHORIZED" }) : query(input);
+    const status = (ms = 200) => api.viewData("status", {}, { locale: "en", deadline: Date.now() + ms });
+    const older = status().then(view => { olderSettled = true; return view; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    if (invalidate) await api.viewAction("status", "refresh");
+    pass = 2;
+    const newer = status(25);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 2);
+    modelGate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(olderSettled, false, "the first status still waits on Memory");
+    t.mock.timers.tick(25);
+    const fallback = await newer;
+    assert.equal(models(fallback), invalidate ? "Timed out" : "2 (cached)");
+    assert.equal(fallback.badges[0].text, "Connection failed");
+    pass = 3;
+    assert.equal(models(await status()), "1", "an incomplete status must permit immediate recovery");
+    memoryGate.resolve({ entries: [] });
+    assert.equal(models(await older), "1", "an older completion cannot replace the newer snapshot");
+    assert.equal(models(await status()), "1");
+    assert.equal(attempts, 3);
+  }
+});
+
+test("The five-second status request timer uses the prior count and permits immediate recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const field = (view, label) => view.fields.find(row => row.label === label).value;
+  for (const path of ["/v1/models", "/mcp/magpie/hub"]) {
+    const { api, host } = makeViewHarness();
+    const status = () => api.viewData("status", {}, { locale: "en" });
+    const prior = await status();
+    assert.equal(field(prior, "Models"), "1");
+    t.mock.timers.tick(61000);
+    const original = host.network.request;
+    let attempts = 0;
+    host.network.request = async req => {
+      if (req.path !== path) return original(req);
+      if (++attempts === 1) return new Promise(() => {});
+      if (path.endsWith("/hub")) return original(req);
+      return { status: 200, headers: {}, body: JSON.stringify({ data: [{ id: "a" }, { id: "b" }] }) };
+    };
+    const started = Date.now();
+    const slow = status();
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(5000);
+    const result = await slow;
+    assert.equal(Date.now() - started, 5000);
+    assert.equal(result.badges[0].text, "Connected");
+    const label = path.endsWith("/hub") ? "MCP servers" : "Models";
+    assert.equal(field(result, label), field(prior, label) + " (cached)");
+    assert.equal(field(result, "Skill"), field(prior, "Skill"));
+    const retry = await status();
+    assert.equal(attempts, 2, "a timeout is not a fresh status snapshot");
+    assert.equal(field(retry, label), label === "Models" ? "2" : field(prior, label));
+    t.mock.timers.tick(61000);
+    host.network.request = async req => { if (req.path === path) throw new Error("offline"); return original(req); };
+    assert.match(field(await status(), label), /Unavailable: GATEWAY_UNAVAILABLE/, "ordinary errors are not timeouts");
+  }
+});
+
+test("A warm quota cache cannot establish a live connection or hide the repair hint", async () => {
+  for (const warm of [false, true]) {
+    const { api, host } = makeViewHarness();
+    if (warm) await api.quotasStatus();
+    const original = host.network.request;
+    const calls = [];
+    host.network.request = async req => { calls.push(req.path); throw new Error("offline"); };
+    const offline = await api.viewData("status", {}, { locale: "en" });
+    assert.equal(offline.badges[0].text, "Connection failed");
+    assert.ok(offline.fields.find(row => row.label === "Hint"));
+    const quota = offline.fields.find(row => row.label === "Quota readings").value;
+    if (warm) assert.equal(quota, "4 providers · 5 accounts (cached)");
+    else assert.match(quota, /Unavailable: GATEWAY_UNAVAILABLE/);
+    assert.equal(calls.filter(path => path.includes("/quotas")).length, warm ? 0 : 1);
+    assert.equal(calls.length, warm ? 4 : 5, "Status does not request Instructions");
+    host.network.request = original;
+    const live = await api.viewData("status");
+    assert.equal(live.badges[0].text, "已连接");
+    assert.equal(live.fields.find(row => row.label === "额度读数").value, "4 个供应商 · 5 个账号" + (warm ? "（上次读数）" : ""));
+  }
+});
+
+test("The status deadline includes initial and per-request credential reads", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  for (const slowFirst of [true, false]) {
+    const gate = Promise.withResolvers();
+    let calls = 0;
+    const { api, requests } = makeViewHarness({ credentials: { async read() {
+      if (++calls > 1 || slowFirst) await gate.promise;
+      return { authorization: "Bearer test-key" };
+    } } });
+    const pending = api.viewData("status", {}, { deadline: Date.now() + 25 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(slowFirst ? calls === 1 : calls > 1);
+    t.mock.timers.tick(25);
+    const view = await pending;
+    assert.equal(view.badges[0].tone, "danger");
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 0, "releasing credentials after expiry cannot start gateway work");
+  }
+});
+
+test("view.data bounds runtime and injection setup by the same eight-second deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const file = require.resolve("../sh.kettu/main.js");
+  for (const delayed of ["origin", "inject"]) {
+    const handlers = new Map(), gate = Promise.withResolvers(), work = [];
+    globalThis.kettu = {
+      on(name, fn) { handlers.set(name, fn); },
+      async call(name, key) {
+        if ((name === "settings.get" || name === "storage.get") && key === delayed) await gate.promise;
+        if (key === "commands") return { at: new Date().toISOString() };
+        if (key === "origin") return "http://192.0.2.10:3430";
+        if (["network.fetch", "native.start", "settings.secret"].includes(name)) work.push(name);
+        return null;
+      }
+    };
+    delete require.cache[file];
+    try {
+      require(file);
+      const result = handlers.get("view.data")({ view: "status", locale: "en" });
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(8000);
+      assert.match((await result).subtitle, /timed out/);
+      gate.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(work, []);
+    } finally { delete globalThis.kettu; delete require.cache[file]; require(file); }
+  }
+});
+
+test("M11 status distinguishes selected, registered and unknown legacy protocols", async () => {
+  const { api } = makeViewHarness();
+  const status = async (last, lastProtocol) => (await api.viewData("status", {}, { inject: { protocol: "chat", last, lastProtocol } })).fields.find(f => f.label === "模型注入").value;
+  assert.match(await status({ ok: true, protocol: "responses" }), /协议 responses.*当前选择 chat/);
+  assert.match(await status({ ok: true }), /协议 未知.*当前选择 chat/);
+  assert.match(await status({ ok: false }, "responses"), /失败.*上次成功 responses.*当前选择 chat/);
 });

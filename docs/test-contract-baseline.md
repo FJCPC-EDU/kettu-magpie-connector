@@ -1,10 +1,12 @@
 # Contract test baseline
 
-The final contract used by the Build checks is frozen at this SHA-256:
+The final contract used by the Build checks is frozen at this SHA-256 (Git blob bytes, independent of checkout line endings):
 
 ```text
-9CAB7BDA5751E94162B7B518E29D1C849AEDD1C805267CF2797161A0E87B87DE  plugins/magpie-gateway/test/contract.test.js
+D6F5ED183C3054BCA670742EA81B49BC5A2F30B199E41E837D8603E1FFB40B73  plugins/magpie-gateway/test/contract.test.js
 ```
+
+Verify with `git show HEAD:plugins/magpie-gateway/test/contract.test.js | sha256sum` in a byte-preserving shell.
 
 The baseline explicitly separates:
 

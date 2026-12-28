@@ -23,9 +23,9 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.21.7-fa5615?style=flat-square&labelColor=27272a" alt="release 0.21.7"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.1-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%202-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 2 plugin"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
   <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/gateway-Magpie-fa5615?style=flat-square&labelColor=27272a" alt="Magpie gateway"></a>
 </p>
@@ -45,6 +45,8 @@
 <a id="安装"></a>
 
 ## 安装
+
+从本仓库安装或测试前，在仓库根目录用 Go 1.21+ 和 Node.js 执行 `npm run build:native -- --all`。Git 只保存源码，不保存 Windows x64 可执行文件。用 `npm run build:native -- --all --check` 可在临时目录重新构建并逐字节比对，缺失或不同会报错，绝不改写待检文件。
 
 1. 在 Kettu 的「市场」里搜索 **Magpie** 并安装；或在「市场 → 已安装」里选择从文件夹安装，指向本仓库的 `plugins/magpie-gateway` 目录。
 2. 打开该插件的设置，填写**网关地址**和**网关 API 密钥**，然后点击保存。
@@ -71,14 +73,14 @@
 | **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 <具体名称> / Bot <具体名称>，项目与 Bot 均显示 Kettu 提供的具体名称，不知道名称时回退保留标签）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行都用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），供应商标签带图标；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
-| **界面** | 会话右侧面板、插件页与左侧边栏的 Magpie 页都是插件自己的 HTML 面板（`custom` 视图）：顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、筛选、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
+| **界面** | 会话右侧面板与左侧边栏的 Magpie 页是插件自己的 HTML 面板（`custom` 视图）；插件页（设置 → 状态）是 Kettu 原生状态视图（`detail` 视图，类似 Kettu 网关）：显示连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本，卡片内不带按钮（操作按钮由 Kettu 显示在卡片下方），未配置或连接失败时给出修复提示。HTML 面板顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
 | **/命令** | 把 Magpie Library 的 Skill 映射为同名 `/命令`（如 `/ponytail`），MCP 服务映射为 `/mcp-<服务名>`；命令只提示智能体调用 `magpie_gateway__read_skill`、`magpie_gateway__list_mcp_tools`、`magpie_gateway__call_mcp` 等工具经网关读取或调用，不在本机安装 Skill 或 MCP，插件停用后命令随之移除。 |
 
-面板顶部用六个标签切换模块（额度、用量、模型、Skill、MCP、记忆），当前模块高亮；每个模块各有自己的筛选框，Skill、MCP 与记忆的关键词由插件按名称、工具名、正文、原因、类型或标签查找。不声明支持自定义页面的端显示原生列表 `dashboard-list`：六个模块用底部按钮切换，除额度外每页 10 条，查找行固定在列表第一行。
+面板顶部用六个标签切换模块（额度、用量、模型、Skill、MCP、记忆），当前模块高亮；每个模块各有自己的查找框，Skill、MCP 与记忆的关键词由插件按名称、工具名、正文、原因、类型或标签查找。不声明支持自定义页面的端显示原生列表 `dashboard-list`：六个模块用底部按钮切换，除额度外每页 10 条，查找行固定在列表第一行。
 
 ### 插件自己的 HTML 面板与输入框状态条
 
-会话右侧面板的 `dashboard`、插件页的 `status` 与左侧边栏的 Magpie 页是同一个 `custom` HTML 面板（源文件在 `sh.kettu/ui/`），入口是会话右侧面板的插件分组、插件详情页的「状态」，以及左侧边栏的 **Magpie** 页（`sidebar.page` 槽位，id `magpie`，与总览、产物、定时任务、市场、用量并列；可在 Kettu 外观设置里隐藏）。页面在 Kettu 的封闭 frame 里运行，没有网络，也没有 Kettu 调用，只通过 `kettu.postMessage` / `kettu.onMessage` 与插件脚本交换数据，网关密钥不出脚本。额度页供应商卡片默认只显示标题和汇总条形图（账号明细收起，点击标题展开或收起；筛选时自动展开匹配的账号）；页面右上角只有刷新按钮，没有展开/折叠按钮；额度页只保留条形图，没有表格视图切换。额度页里可以选择把**某一个供应商**固定到输入框下方：选项有“自动（最需关注）”“不显示状态条”和各供应商，选择保存在插件自己的 storage 里，并在面板内预览状态条。输入框下方使用两个 Kettu 原生 `statusbar.item` 槽位（`quota-status`、`quota-status-2`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 这类多窗口供应商各占一条迷你进度条（5h 一条、7d 一条），标题分别为 `ChatGPT · 5h` / `ChatGPT · 7d`，每条数值为带前缀的百分比（中文 `已用：xx%` / `剩余：xx%`，随剩余/已用切换）；两条进度条使用同一个供应商颜色，不会出现 5h 和 7d 颜色不一致；鼠标移到额度条上时，悬停提示只显示刷新时间和该窗口的重置倒计时（如 `刷新 22:42 · 距 3h 20m`，超过一天为 `距 4d 4h`，到点显示 `已到点`），不再重复百分比、供应商名和余额，也不列出其它窗口；只有一个窗口的供应商只显示主条，第二条目清空；钱包余额有数值、无进度条。面板需要 Kettu 0.1.98 及以上，不声明支持自定义页面的端显示原生列表 `dashboard-list`。
+会话右侧面板的 `dashboard` 与左侧边栏的 Magpie 页是同一个 `custom` HTML 面板（源文件在 `sh.kettu/ui/`），入口是会话右侧面板的插件分组，以及左侧边栏的 **Magpie** 页（`sidebar.page` 槽位，id `magpie`，与总览、产物、定时任务、市场、用量并列；可在 Kettu 外观设置里隐藏）。插件详情页（设置 → 状态）的 `status` 是 Kettu 原生详情视图，见下文「原生状态页」。页面在 Kettu 的封闭 frame 里运行，没有网络，也没有 Kettu 调用，只通过 `kettu.postMessage` / `kettu.onMessage` 与插件脚本交换数据，网关密钥不出脚本。额度页供应商卡片默认只显示标题和汇总条形图（账号明细收起，点击标题展开或收起；筛选时自动展开匹配的账号）；页面右上角只有刷新按钮，没有展开/折叠按钮；额度页只保留条形图，没有表格视图切换。额度页里可以选择把**某一个供应商**固定到输入框下方：选项有“自动（最需关注）”“不显示状态条”和各供应商，选择保存在插件自己的 storage 里，并在面板内预览状态条。输入框下方使用一个 Kettu 原生 `statusbar.item` 槽位（`quota-status`，图标由槽位清单提供，为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：只占一条迷你进度条，ChatGPT 这类双窗口供应商把两个窗口合并在数值行（如 `ChatGPT` + `5h 剩余 31% · 7d 剩余 85%`，英文用更紧凑的 `5h 31% · 7d 85%`，已用时为 `已用` / `used`；单窗口不带窗口名，总积分行如 `总积分 剩余 70.81%` / `Credits left 70.81%`，中英文均不超过 24 字符）；行内文字只显示供应商短名（Kettu 的 130px 宽度内约 9 个汉字或 18 个英文字符，超出以 `…` 截断）；进度条与颜色取已用占比最高的那个窗口（同一供应商只有一个颜色）；鼠标移到额度条上时，只有窗口带重置时间才显示悬停提示（`刷新 HH:MM · 5h 距 3h 20m · 7d 距 4d 4h`，英文 `Refreshed HH:MM · 5h in 3h 20m · 7d in 4d 4h`；只有部分窗口有重置时间就只写有的，到点显示 `已到点` / `due`），没有重置时间（如总积分、钱包、错误或空数据）时不设置提示内容，由 Kettu 显示默认提示；钱包余额有数值、无进度条。面板需要 Kettu 0.1.98 及以上，不声明支持自定义页面的端显示原生列表 `dashboard-list`。面板不绘制整页背景，也不自带浅色 / 深色配色：表面、边框、文字、强调色与四档状态色都读取 Kettu 注入页面 root 的主题变量并随主题切换，`html`、`body` 撑满窗口，窗口拉高后整屏背景与 Kettu 主题一致，内容列仍最大 1120px 居中。
 
 ### 通过网关使用 Magpie 技能
 
@@ -102,14 +104,16 @@
   <img src="./assets/screenshots/dark.png" width="300" alt="深色主题下的额度面板">
 </p>
 
-插件详情页的「状态」直接显示同一个 HTML 面板（默认额度模块），顶部标签切换模块；没有单独的打开按钮。刷新：点击右上角刷新会重新读取网关；打开“自动刷新”后页面每分钟请求一次新读数。
+### 原生状态页（设置 → 状态）
+
+插件详情页的「状态」是 Kettu 原生 `detail` 视图（不再是 HTML 面板）：标题 `Magpie`，图标 `info`；副标题与徽章显示已连接 / 未配置 / 连接失败（成功 / 警告 / 危险色）以及模型注入状态（已注入 N 个模型 / 注入失败）。卡片字段依次是运行状态、网关地址（等宽）、额度读数（N 个供应商 · N 个账号）、模型数、Skill（来源与数量）、MCP 服务数、记忆（最近读取条数）、模型注入（已注入 N 个模型 · 协议 xxx，可带自动注入间隔）与插件版本；未配置或连接失败时追加「修复提示」字段，说明要填写的设置或检查项。状态卡片内不带任何按钮；Kettu 在卡片下方显示插件顶层动作「打开 Magpie 面板」（跳转左侧栏 `dashboard`）与「刷新 Magpie 状态」（清除缓存后重读）。视图数据只使用带缓存的只读读取（`/v1/models`、额度、资源库与记忆），每次读取最长 5 秒、总预算 8 秒，超时回退到上一次统计，绝不强刷网关；`refreshSeconds` 为 60。左侧栏与会话侧栏仍使用下面的 HTML 面板。
 
 <a id="连接方式"></a>
 
 ## 连接方式
 
 <p align="center">
-  <img src="./assets/architecture.svg" width="100%" alt="数据流：Kettu 会话侧栏 → Tier 2 插件 → Magpie 网关，只发出只读请求">
+  <img src="./assets/architecture.svg" width="100%" alt="数据流：Kettu 会话侧栏 → Tier 2 沙箱脚本 + Tier 3 原生伴随程序（按需启动）→ Magpie 网关，只发出只读请求">
 </p>
 
 插件只向你在设置里填写的网关地址发出这些请求：
@@ -126,7 +130,7 @@
 - 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach`、`sessions.summary`、`sessions.content`、`providers.read`、`providers.register`、`background` 与 `extensions.register` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach`、`sessions.summary` 与 `sessions.content` 只用于 `session.beforeSend` 钩子：查找消息里的 Magpie 与技能名并把匹配技能的 `SKILL.md` 附加到消息；在项目会话的首条消息（以及之后与记忆相关、间隔较久的消息）附加一条简短的 Magpie 项目标签提示，告诉智能体该项目记忆应带的标签。消息原文不会保存或发往别处，只有匹配到的技能名发给已配置的网关。`providers.read` / `providers.register` 只用于把网关模型注册为 Kettu 本地模型服务商（密钥仍来自插件设置）；`background` 用于按分钟自动注入；`extensions.register` 只用于向 Kettu 注册 `/命令`，不安装本地 MCP 服务器或 Skill。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
 - 面板视图只发只读请求；`invoke_model` 与 `call_mcp` 可能消耗额度或调用外部服务。插件不改网关设置。当你把 Magpie 记忆选为 Kettu 记忆后端后，Kettu 自己的记忆工具（`remember`、`update_memory`、`forget_memory` 等）会通过插件读写 Magpie 共享记忆。
-- 插件在 Kettu 的 QuickJS 沙箱中运行，不直接读取文件、不调用 shell、不使用 Node 模块。
+- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带一个 Tier 3 小型原生伴随程序（Go 编写，源码在 `native/magpie-companion/`，以 MIT 发布；程序在 `sh.kettu/bin/`，按需 `native.start` 启动）。原生程序不持有账号密钥，不调用 shell，不安装或启动其它程序，只在以下场景工作：面板「本机」卡显示本机局域网地址/代理状态/网关健康探测（仅本机与局域网回环连接，不带密钥）；你点击「导出」时把当前模块写成 Markdown/JSON 到设置中选定的文件夹（默认「下载」，单个文件 ≤ 200000 UTF-8 字节，重名自动加序号）；你点击「导入」时读取设置中选择的本地 UTF-8 文本文件（≤ 200 KB，仅显示预览，不安装到本机）；你点击「复制」时写入系统剪贴板。没有定时器，关闭插件/Kettu 时随脚本一起退出。缺少原生程序或启动失败时自动退回纯沙箱逻辑，现有功能不变。
 
 ## 工具
 
@@ -149,7 +153,7 @@
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
 | `dashboard` | custom | 会话右侧面板 / 左侧边栏 Magpie 页 | 插件自己的 HTML 面板（`pane: true`，`sidebar.page` 槽位引用，`sh.kettu/ui/panel.html`）：顶部切换六个模块，额度只用条形图显示百分比（供应商卡片默认收起账号明细、下方显示汇总），含固定供应商选择器与输入框状态条预览、模型注入控件 |
-| `status` | custom | 插件页 | 与 `dashboard` 相同的 HTML 面板（`page: true`） |
+| `status` | detail | 插件页（设置 → 状态） | Kettu 原生状态视图（`page: true`，图标 `info`）：连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本；卡片内无按钮，顶层动作显示在卡片下方 |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill-search` | form | 二级 | 输入关键词查找 Skill（文本输入框 + 查找提交），可查找全部来源或单个来源 |
 | `mcp-search` | form | 二级 | 输入 MCP 工具名查找包含该工具的 MCP 服务（文本输入框 + 查找提交） |
@@ -162,18 +166,19 @@
 
 ## 已知限制
 
+- 原生程序目前只随包提供 Windows x64 版本（`sh.kettu/bin/magpie-companion-win32-x64.exe`）；在 Linux/macOS 上清单没有对应程序，Kettu 不会启动它，插件自动使用沙箱逻辑。原生程序按 `path` 指向插件内文件，仅适用于本地/文件夹安装；发布到 Marketplace 需要改用 GitHub Release 的 url/sha256/size（本次不发布）。受发布包 10 MB 体积限制，没有随包附带 Linux 交叉编译版本（源码在 `native/magpie-companion/`，可用 `node scripts/build-native.mjs` 自行构建并在清单中增加对应 `programs` 条目）。
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；原生回退列表只使用 Kettu 支持的文字和原生圆角标签（HTML 面板是插件自己的页面，不受此限制）。
-- HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组、插件详情页的「状态」和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（两个槽位 `quota-status`、`quota-status-2`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 各自一条进度条，同一供应商的两条使用同一颜色；每条刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；只有一个窗口时第二条目为空、不占位置；状态条选择“不显示”时两条都隐藏；未配置网关时自动隐藏。
+- HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；插件详情页的「状态」是 Kettu 原生 `detail` 视图；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（只有一个槽位 `quota-status`，条目不带 `icon` 覆盖，使用槽位清单里的 Magpie 单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 合并成一行，进度条与颜色取已用最多的窗口；刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；状态条选择“不显示”时隐藏；未配置网关时自动隐藏。
 - 原生回退列表 `dashboard-list` 里，除额度外模型、用量、Skill、MCP 与记忆每页显示 10 条；HTML 面板不分页，一次列出网关返回的全部行。
 - 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条；Kettu 记忆后端同样受此限制，列表看不到第 50 条以后。插件响应上限 256 KiB；Kettu 记忆后端在记忆很长时会把 `memory_search` 的条数减半重试（50→25→…→1），单页条数可能变少，单条超过 256 KiB 时无法读取。
 - 项目记忆标签：通过 Kettu 记忆后端写入项目层时，插件自动加 `kettu` 与 `kettu-project-<projectKey>` 标签；全局层只加 `kettu`。智能体若直接使用 Kettu 外的 Magpie `memory_save` 工具写作，不会经过插件，因而默认没有项目标签；插件会在项目会话的首条消息附加一条提示（之后仅在记忆相关消息且间隔 30 分钟以上再次提示），告诉智能体该会话的项目标签，要求它在调用 Magpie `memory_save` 时传入同一标签。已有的历史全局记忆不会自动改写；面板显示项目标签时，`kettu-project-p-<哈希>` 这类可移植键在不知道项目名时直接显示键名而不是只显示 `p`。
 - Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。
-- 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 300 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16 KB、合计 32 KB，插件最多识别 5 个并列技能。
+- 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 300 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16000 字符、合计 32000 字符（含项目标签提示），插件最多识别 5 个并列技能。
 - “查找”是各列表第一行的固定行（不在底部动作里）；底部依次是六个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表把“返回 Skill”放在最前，再“清除查找”和翻页）。
 - 手机端按 Kettu 手机端源码适配，没有在真机上目测；HTML 面板能否在手机端绘制取决于该端是否声明支持自定义页面，未确认前不作承诺，不支持的端显示原生回退列表 `dashboard-list`。
 - 面板刷新由 Kettu 控制：点击右上角刷新会重新读取；HTML 面板的“自动刷新”开关打开后每分钟由页面自己请求一次新读数。
-- Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；插件通过「一键注入」、后台按分钟自动注入以及面板刷新时的重新注册来更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。Kettu 的系统级灵动岛与托盘面板仅 macOS 提供，本插件不显示面板内灵动岛；macOS 上通过 `island.item` 槽位（id `quota-island`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）在 Kettu 灵动岛显示同一条额度，Windows 不显示该槽位；输入框下方使用原生 `statusbar.item` 状态条显示固定供应商的额度。
+- Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；面板刷新只读，插件仅通过「一键注入」或后台按分钟自动注入更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。Kettu 的系统级灵动岛与托盘面板仅 macOS 提供，本插件不显示面板内灵动岛；macOS 上通过 `island.item` 槽位（id `quota-island`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）在 Kettu 灵动岛显示同一条额度，Windows 不显示该槽位；输入框下方使用原生 `statusbar.item` 状态条显示固定供应商的额度。
 - 命令映射会在首次加载、面板打开与 Skill/MCP 刷新时同步 Library 的技能和 MCP 服务；同名 Skill 取第一个，名称不合法的自动跳过并生成 `mcp-<服务名>`。命令只引导智能体调用插件的网关工具，不下载或安装本机 Skill/MCP 服务器；若要直接把 Magpie MCP 挂进 Kettu，请在 Kettu 的 MCP 库手动添加 Streamable HTTP 服务器：URL 填 `http://<网关地址>/mcp/magpie/hub`，请求头填 `Authorization: Bearer <网关密钥>`。
 
 <a id="kettu-memory"></a>
@@ -199,19 +204,25 @@ Magpie 的 scope 不使用（Docker 部署下只有「所有地方」）；通�
 ## 开发与测试
 
 ```sh
+npm ci
+npm run build:native -- --all
 npm test
 npm run typecheck
 npm run validate
 ```
 
-- `npm test`：本地 mock 的契约与视图测试（`plugins/magpie-gateway/test/`，99 项），不访问网络。
+- `npm test`：本地 mock 的契约、视图、面板、注入与 Tier 3 原生测试（`plugins/magpie-gateway/test/`），不访问真实网关；`test/native.test.js` 在 Windows 上会用随包 exe 做协议/导出实测。
 - `npm run typecheck`：用 JSDoc 对插件入口和源码做 TypeScript 检查。
-- `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、文件路径、大小、疑似密钥和图标格式。
+- `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、native 程序、文件路径、大小、疑似密钥和图标格式。
+- `npm run build:native`（或 `node scripts/build-native.mjs --all`）：用 Go 重新构建 `native/magpie-companion` 并写入 `plugins/magpie-gateway/sh.kettu/bin/`；Go 单测：`cd native/magpie-companion && go test ./...`。
+- 原生程序协议：脚本与程序各写一行 JSON。程序启动后写 `{"type":"hello","program":"magpie-companion","version":"0.22.1",...}`；脚本发送 `{"id":"n1","type":"lan"|"probe"|"gatewayProbe"|"proxy"|"portIsFree"|"writeFile"|"readFile"|"copy",...}`，程序回 `{"type":"reply","id":"n1","ok":true,"data":{...}}` 或 `{"type":"reply","id":"n1","ok":false,"error":{"code":"...","message":"..."}}`；未知类型不回包，非 JSON 行只写 stderr（进插件日志）。脚本只把 `lan`、`proxy`、`gatewayProbe`、`probe`、`portIsFree`、`writeFile`、`readFile`、`copy` 列入允许清单，`native.send` 带 4 秒超时，`native.exited` 后按 1 秒、2 秒有限退避最多重启 2 次（`down`/`stopped` 不重启，下次用户操作时重试）。
 
 `plugins/magpie-gateway/sh.kettu/main.js` 是 Kettu 沙箱实际运行的入口；`plugins/magpie-gateway/src/` 是 Node 开发适配器，不会作为沙箱入口加载。`scripts/` 下的真实网关脚本（`e2e-magpie-gateway.js`、`simulate-kettu-views.js`）只读访问网关，需要本地 `config/magpie-gateway.local.json`（含网关地址与密钥，已被 `.gitignore` 排除，不随仓库发布）。更多设计说明见 [`docs/views-and-models.md`](./docs/views-and-models.md)。
 
 ## 图标与许可
 
 图标为 Magpie 官方喜鹊标志（`https://usemagpie.ai/img/magpie.svg`），放在橙色渐变圆角主题底色上（仿照 WorkBuddy 的 Kettu 主题色风格：`#ff8a3d` → `#e2440a`）；矢量源文件为 `plugins/magpie-gateway/assets/icon.svg`，`assets/icon.png` 是 512×512 的渲染结果，侧边栏、输入框状态条与灵动岛槽位使用单色版 `sh.kettu/icon.svg`。喜鹊标志归 Magpie 项目所有，本插件不是 Magpie 的官方产品。
+
+许可：本插件以 [MIT License](./LICENSE) 发布，随插件包分发的许可见 [`plugins/magpie-gateway/LICENSE`](./plugins/magpie-gateway/LICENSE)。参考与致谢见 [`plugins/magpie-gateway/THIRD_PARTY_NOTICES.md`](./plugins/magpie-gateway/THIRD_PARTY_NOTICES.md)：[yetone/magpie](https://github.com/yetone/magpie)（MIT，Copyright (c) 2026 yetone；Magpie 插件 API、网关协议与标志素材参考，名称与喜鹊标志为 Magpie 官方标志，MIT 不授予商标权）与 [prgrmrwy/dsh-magpie-connector](https://github.com/prgrmrwy/dsh-magpie-connector)（MIT，Copyright (c) 2026 prgrmrwy；仅作连接器与界面参考），二者均未复制或移植源码；Kettu 插件 API 按公开文档使用（`@kettuai/plugin-api` 为 MIT，Kettu 宿主为 AGPL-3.0，本插件不包含宿主源码）。
 
 [MIT License](./LICENSE) © 2026 FJCPC-EDU

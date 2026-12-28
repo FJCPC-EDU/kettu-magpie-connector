@@ -14,10 +14,12 @@ function expectCode(result, code) {
   return result;
 }
 
-test("S-001 minimal valid package passes validation without network", async () => {
+test("S-001 minimal valid package passes validation without network", async (t) => {
   const h = makeHarness();
+  const read = t.mock.method(require("node:fs"), "readFileSync");
   const result = await h.api.validatePackage(h.packageDir);
   assert.equal(result.ok, true);
+  assert.equal(read.mock.calls.filter(call => require("node:path").basename(call.arguments[0]) === "plugin.json").length, 1);
   assert.equal(h.requests.length, 0);
 });
 
