@@ -62,14 +62,7 @@
       autoInvalid: "请输入 1–1440 的分钟数", notInjected: "尚未注入", injected: "已注入 {n} 个模型 · {time}", injectFailed: "注入失败：{error}",
       fetched: "已获取 {n} 个模型 · {time}", fetchFailed: "获取模型失败：{error}",
       injectNote: "注入后到 设置 → 模型服务商 为智能体开启",
-      nativeTitle: "本机", nativeThis: "本机地址", nativeProxy: "本机代理", nativeNone: "未检测到代理", nativeSystem: "系统",
-      memoryPartial: "仅显示部分记忆，查找范围限于已加载的记录。", nativeTcpOnly: "仅 TCP 端口可连接，未验证网关类型",
-      exportFailed: "导出失败：{reason}", exportUnknown: "写入结果未确认，请先检查导出文件夹。", exportPartial: "仅部分记忆", exportTooLarge: "内容超过 200000 UTF-8 字节",
-      nativeGateway: "网关探测", nativeGwUp: "Magpie 网关可达（未带密钥）", nativeGwOther: "端点可达，未验证网关类型", nativeGwDown: "网关不可达",
-      nativeCopyIp: "复制 IP", nativeCopyAll: "复制全部 IP", nativeCopyHost: "复制主机名与 IP", nativeCopied: "已复制",
-      copyFailed: "复制失败，请重试。", copyUnknown: "复制结果未确认，请先检查剪贴板。",
-      nativePort: "端口探测", nativePortCheck: "探测", nativePortFree: "可用性", nativePortOpen: "端口已开放", nativePortClosed: "端口未开放", nativePortIsFree: "端口空闲", nativePortInUse: "端口已被占用", nativePortFailed: "探测失败",
-      nativeExportMd: "导出 Markdown", nativeExportJson: "导出 JSON", nativeImport: "导入文本", nativeImportDone: "已读取 {name}（{bytes} 字节）", nativeImportFailed: "导入失败", nativeExported: "已保存到 {path}"
+      memoryPartial: "仅显示部分记忆，查找范围限于已加载的记录。"
     },
     en: {
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
@@ -118,14 +111,7 @@
       autoInvalid: "Enter minutes from 1 to 1440", notInjected: "Not injected yet", injected: "Injected {n} models · {time}", injectFailed: "Injection failed: {error}",
       fetched: "Fetched {n} models · {time}", fetchFailed: "Fetch failed: {error}",
       injectNote: "After injecting, turn it on for each agent in Settings › Model providers",
-      nativeTitle: "This computer", nativeThis: "Local address", nativeProxy: "Local proxy", nativeNone: "No proxy detected", nativeSystem: "system",
-      memoryPartial: "Partial memories. Search only covers the loaded entries.", nativeTcpOnly: "TCP port reachable only; gateway type not verified",
-      exportFailed: "Export failed: {reason}", exportUnknown: "Write not confirmed. Check the export folder first.", exportPartial: "Partial memories", exportTooLarge: "Content exceeds 200000 UTF-8 bytes",
-      nativeGateway: "Gateway probe", nativeGwUp: "Magpie gateway reachable (no key)", nativeGwOther: "Endpoint reachable; gateway type not verified", nativeGwDown: "Gateway unreachable",
-      nativeCopyIp: "Copy IP", nativeCopyAll: "Copy all IPs", nativeCopyHost: "Copy host and IP", nativeCopied: "Copied",
-      copyFailed: "Copy failed. Try again.", copyUnknown: "Copy not confirmed. Check the clipboard before pasting.",
-      nativePort: "Port check", nativePortCheck: "Probe", nativePortFree: "Port free?", nativePortOpen: "port open", nativePortClosed: "port closed", nativePortIsFree: "port is free", nativePortInUse: "port is in use", nativePortFailed: "probe failed",
-      nativeExportMd: "Export Markdown", nativeExportJson: "Export JSON", nativeImport: "Import text", nativeImportDone: "Read {name} ({bytes} bytes)", nativeImportFailed: "Import failed", nativeExported: "Saved to {path}"
+      memoryPartial: "Partial memories. Search only covers the loaded entries."
     }
   };
 

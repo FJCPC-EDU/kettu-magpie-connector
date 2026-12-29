@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.22.3 — Panel cleanup
+
+- Removed the “This computer” card and its controls from all six panel tabs and gateway error screens. The native companion and status view are unchanged.
+
 ## 0.22.2 — Request attribution and native release
 
 - Derive the gateway User-Agent from the trusted Kettu session client, not tool input. Send X-Magpie-Mcp-Client only to Memory. Do not forward account suffixes or session IDs.

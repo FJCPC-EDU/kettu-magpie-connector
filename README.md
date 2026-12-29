@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.2-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.2"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.3-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.2"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -130,7 +130,7 @@
 - 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach`、`sessions.summary`、`sessions.content`、`providers.read`、`providers.register`、`background` 与 `extensions.register` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach`、`sessions.summary` 与 `sessions.content` 只用于 `session.beforeSend` 钩子：查找消息里的 Magpie 与技能名并把匹配技能的 `SKILL.md` 附加到消息；在项目会话的首条消息（以及之后与记忆相关、间隔较久的消息）附加一条简短的 Magpie 项目标签提示，告诉智能体该项目记忆应带的标签。消息原文不会保存或发往别处，只有匹配到的技能名发给已配置的网关。`providers.read` / `providers.register` 只用于把网关模型注册为 Kettu 本地模型服务商（密钥仍来自插件设置）；`background` 用于按分钟自动注入；`extensions.register` 只用于向 Kettu 注册 `/命令`，不安装本地 MCP 服务器或 Skill。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
 - 面板视图只发只读请求；`invoke_model` 与 `call_mcp` 可能消耗额度或调用外部服务。插件不改网关设置。当你把 Magpie 记忆选为 Kettu 记忆后端后，Kettu 自己的记忆工具（`remember`、`update_memory`、`forget_memory` 等）会通过插件读写 Magpie 共享记忆。
-- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带一个 Tier 3 小型原生伴随程序（Go 编写，源码在 `native/magpie-companion/`，以 MIT 发布；程序在 `sh.kettu/bin/`，按需 `native.start` 启动）。原生程序不持有账号密钥，不调用 shell，不安装或启动其它程序，只在以下场景工作：面板「本机」卡显示本机局域网地址/代理状态/网关健康探测（仅本机与局域网回环连接，不带密钥）；你点击「导出」时把当前模块写成 Markdown/JSON 到设置中选定的文件夹（默认「下载」，单个文件 ≤ 200000 UTF-8 字节，重名自动加序号）；你点击「导入」时读取设置中选择的本地 UTF-8 文本文件（≤ 200 KB，仅显示预览，不安装到本机）；你点击「复制」时写入系统剪贴板。没有定时器，关闭插件/Kettu 时随脚本一起退出。缺少原生程序或启动失败时自动退回纯沙箱逻辑，现有功能不变。
+- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带一个 Tier 3 小型原生伴随程序（Go 编写，源码在 `native/magpie-companion/`，以 MIT 发布；程序在 `sh.kettu/bin/`，按需 `native.start` 启动）。原生程序不持有账号密钥，不调用 shell，不安装或启动其它程序。状态视图可显示局域网地址和不带密钥的网关探测结果。没有定时器，关闭插件/Kettu 时随脚本一起退出。缺少原生程序或启动失败时自动退回纯沙箱逻辑，现有功能不变。
 
 ## 工具
 
