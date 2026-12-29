@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,27 +34,34 @@ function goBinary() {
 
 function targets() {
   if (args.has("--all")) return ALL;
-  const platform = process.platform === "win32" ? "win32" : process.platform;
-  const arch = process.arch === "arm64" ? "arm64" : "x64";
+  const { platform, arch } = process;
   const own = ALL.find((target) => target.platform === platform && target.arch === arch);
   if (!own) throw new Error(`no build target for ${platform}/${arch}`);
   return [own];
 }
 
-let failed = false;
+const check = args.has("--check");
 for (const target of targets()) {
   const declared = programs.find((entry) => entry.platform === target.platform && entry.arch === target.arch);
-  const outRel = declared?.path || `./sh.kettu/bin/${target.file}`;
+  if (!declared?.path || declared.path !== `./sh.kettu/bin/${target.file}`) throw new Error(`missing local manifest target: ${target.file}`);
+  const outRel = declared.path;
   const out = path.resolve(root, "plugins", "magpie-gateway", outRel);
   if (!out.startsWith(path.join(root, "plugins", "magpie-gateway") + path.sep)) throw new Error(`refusing to write outside the plugin: ${outRel}`);
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  execFileSync(goBinary(), ["build", "-trimpath", "-ldflags", "-s -w", "-o", out, "."], {
-    cwd: source,
-    stdio: "inherit",
-    env: { ...process.env, CGO_ENABLED: "0", GOOS: target.goos, GOARCH: target.goarch }
-  });
-  const bytes = fs.readFileSync(out);
-  console.log(`built ${outRel} (${bytes.length} bytes, sha256 ${sha256(bytes)})`);
+  const tmp = check ? fs.mkdtempSync(path.join(os.tmpdir(), "magpie-build-")) : null;
+  try {
+    const dest = tmp ? path.join(tmp, target.file) : out;
+    if (!check) fs.mkdirSync(path.dirname(out), { recursive: true });
+    execFileSync(goBinary(), ["build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", dest, "."], {
+      cwd: source,
+      stdio: "inherit",
+      env: { ...process.env, CGO_ENABLED: "0", GOOS: target.goos, GOARCH: target.goarch }
+    });
+    const bytes = fs.readFileSync(dest);
+    if (check && !bytes.equals(fs.readFileSync(out))) throw new Error(`outdated native program: ${outRel}`);
+    console.log(`${check ? "verified" : "built"} ${outRel} (${bytes.length} bytes, sha256 ${sha256(bytes)})`);
+  } finally {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 function sha256(bytes) {

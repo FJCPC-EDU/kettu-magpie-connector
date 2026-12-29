@@ -15,22 +15,6 @@ function unsafe(name) {
 function hasSecret(content) {
   return /(?:^|[\s"'=])sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{12,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/m.test(content);
 }
-/** Whether a package path is a native program named by the manifest (binary, not secret text). */
-/** @param {string} rel @param {string[]} nativePaths */
-function isNativeProgram(rel, nativePaths) {
-  return nativePaths.includes(rel);
-}
-/** The relative `native.programs[].path` entries of a package's plugin.json, read leniently. */
-/** @param {string} root @returns {string[]} */
-function manifestNativePaths(root) {
-  try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(root, "plugin.json"), "utf8"));
-    const ext = manifest.extensions && manifest.extensions["sh.kettu"];
-    const native = ext && ext.native;
-    if (!native || !Array.isArray(native.programs)) return [];
-    return native.programs.map((/** @type {Record<string, any>} */ p) => typeof p.path === "string" ? p.path.replace(/^\.\//, "") : "").filter(Boolean);
-  } catch { return []; }
-}
 /** @param {string} packageDir @param {Record<string, any>} [options] */
 async function validatePackage(packageDir, options = {}) {
   let root = packageDir;
@@ -51,13 +35,13 @@ async function validatePackage(packageDir, options = {}) {
         else if (stat.isFile()) {
           total += stat.size; files.push(rel);
           if (files.length > 400 || total > 10 * 1024 * 1024) throw error("PACKAGE_TOO_LARGE", "Package exceeds local limits");
-          // A native program is a whole binary (several MB) and is not source text: scan only text files for secrets.
-          if (!isNativeProgram(rel, manifestNativePaths(root)) && hasSecret(fs.readFileSync(full, "utf8"))) throw error("SECRET_FOUND", "Suspected credential literal in package", { file: rel });
         } else throw error("PATH_INVALID", "Unsupported filesystem entry", { file: rel });
       }
     }
     walk(root);
-    const manifest = JSON.parse(fs.readFileSync(path.join(root, "plugin.json"), "utf8"));
+    const manifestText = fs.readFileSync(path.join(root, "plugin.json"), "utf8");
+    const manifest = JSON.parse(manifestText);
+    /** @type {string[]} */ const nativePaths = [];
     const ext = manifest.extensions && manifest.extensions["sh.kettu"];
     if (!/^[a-z0-9][a-z0-9.-]*$/.test(manifest.name || "") || !/^\d+\.\d+\.\d+$/.test(manifest.version || "") || !manifest.description || !ext || ext.format !== 1 || ext.api !== 1) return error("MANIFEST_INVALID", "Invalid standard manifest or sh.kettu extension");
     const script = String(ext.script || "").replace(/^\.\//, "");
@@ -88,9 +72,15 @@ async function validatePackage(packageDir, options = {}) {
         if (typeof program.path === "string") {
           const inner = program.path.replace(/^\.\//, "");
           if (unsafe(inner) || !files.includes(inner)) return error("PATH_INVALID", "Native program path is missing or outside the package", { file: inner });
+          nativePaths.push(inner);
         } else if (!(typeof program.url === "string" && /^[0-9a-f]{64}$/.test(program.sha256 || "") && Number.isInteger(program.size) && program.size > 0)) return error("MANIFEST_INVALID", "A native program names path, or url, sha256 and size");
       }
     } else if (ext.permissions.includes("native")) return error("MANIFEST_INVALID", "native permission needs native programs");
+    for (const rel of files) {
+      if (rel !== "plugin.json" && nativePaths.includes(rel)) continue;
+      const content = rel === "plugin.json" ? manifestText : fs.readFileSync(path.join(root, rel), "utf8");
+      if (hasSecret(content)) return error("SECRET_FOUND", "Suspected credential literal in package", { file: rel });
+    }
     if (ext.background !== undefined && (typeof ext.background !== "object" || ext.background === null || typeof ext.background.start !== "boolean")) return error("MANIFEST_INVALID", "Invalid background declaration");
     if (ext.background !== undefined && !ext.permissions.includes("background")) return error("MANIFEST_INVALID", "background needs its permission");
     if (!Array.isArray(ext.settings) || !ext.settings.some((/** @type {Record<string, any>} */ s) => s.key === "origin" && s.type === "url" && s.required === true) || ext.settings.some((/** @type {Record<string, any>} */ s) => s.type === "secret" && "default" in s)) return error("NETWORK_PERMISSION_INVALID", "Explicit user URL setting required; secrets cannot have defaults");

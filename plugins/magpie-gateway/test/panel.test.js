@@ -199,6 +199,8 @@ test("P-003 the status line under the composer follows the pinned provider and m
   assert.equal("icon" in wb.status, false);
   const wbEn = await api.quotasStatus({ state: { pinned: "provider:workbuddy" }, locale: "en" });
   assert.equal(wbEn.status.value, "Credits left 70.81%");
+  const longest = makeHarness({ quotaData: { data: [{ ...QUOTAS.data[1], windows: [{ name: "Total credits", used: 0.01, remaining: 99.99, limit: 10000, amount: 1, unit: "credits" }] }] } });
+  assert.equal((await longest.api.quotasStatus({ locale: "en" })).status.value, "Credits left 99.99%");
   assert.equal(wbEn.status.value.length <= 24, true, "the English total-credits value still fits 24 characters");
   assert.equal("detail" in wbEn.status, false);
 
@@ -713,6 +715,148 @@ test("P-018 a hidden page sends no debounced search and applies locale, search a
   assert.equal(page.doc.stats.mutations > 0, true);
 });
 
+test("All panel modules ignore inline and delayed companion data in both locales", () => {
+  const native = { available: true, lan: { hostname: "fixture-pc", ipv4: "192.0.2.1" }, health: { reachable: false } };
+  for (const locale of ["zh-CN", "en"]) {
+    for (const module of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
+      const page = bootPanel({ locale });
+      const seq = page.readies()[0].seq;
+      page.sendPanel(panelMessage(module, "", { seq, native, groups: [], models: [], entries: [], items: [] }));
+      const main = page.doc.querySelector("main");
+      assert.ok(main.textContent, module);
+      assert.equal(page.doc.querySelector(".native-card"), null);
+      assert.doesNotMatch(main.textContent, /本机|This computer|Local address|fixture-pc|网关探测|Gateway probe|端口探测|Port check|导出 Markdown|Export Markdown|导入文本|Import text/);
+      const before = main.textContent;
+      page.sendPanel({ type: "nativeStatus", seq, native });
+      assert.equal(main.textContent, before);
+    }
+  }
+});
+
+test("The preview echoes Models request numbers so Fetch unlocks the controls and Refresh still runs", async (t) => {
+  // Exercise the actual generated preview script without opening a listening socket.
+  let html;
+  const listen = t.mock.method(require("node:http").Server.prototype, "listen", function () {
+    this.emit("request", { url: "/panel.html" }, { writeHead() {}, end(body) { html = body; } });
+    return this;
+  });
+  await import("../../../scripts/preview-panel.mjs");
+  listen.mock.restore();
+  const window = {};
+  require("node:vm").runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
+    window, document: { documentElement: { dataset: {}, style: { setProperty() {} } } },
+    location: { search: "?module=models" }, URLSearchParams, setTimeout: fn => fn()
+  });
+  const page = bootPanel();
+  const preview = window.kettu;
+  const replies = [];
+  preview.onMessage(msg => { replies.push(msg); page.sendPanel(msg); });
+  preview.postMessage(page.readies()[0]);
+  const fetch = () => page.doc.querySelector('[data-op="read"]');
+  page.fire(fetch(), "click", { bubbles: true });
+  const read = page.posted.at(-1);
+  assert.equal(read.op, "read");
+  assert.equal(fetch().disabled, true);
+  preview.postMessage(read);
+  assert.equal(replies.at(-1).seq, read.seq);
+  assert.equal(fetch().disabled, false);
+  page.fire(page.doc.getElementById("refresh"), "click", { bubbles: true });
+  assert.equal(page.refreshes().length, 1);
+  preview.postMessage(page.refreshes()[0]);
+  assert.equal(replies.at(-1).seq, page.refreshes()[0].seq);
+  assert.equal(fetch().disabled, false);
+
+  page.fire(page.doc.querySelector('.tab[data-module="usage"]'), "click", { bubbles: true });
+  preview.postMessage(page.routes().at(-1));
+  const costs = () => page.doc.querySelector("main").textContent;
+  assert.match(costs(), /\$6\.12/);
+  page.fire(page.doc.querySelector('[data-value="cny"]'), "click", { bubbles: true });
+  const currency = page.routes().at(-1);
+  assert.equal(currency.state.currency, "cny");
+  preview.postMessage(currency);
+  assert.equal(replies.at(-1).seq, currency.seq);
+  assert.equal(replies.at(-1).state.currency, "cny");
+  assert.equal(page.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+  assert.match(costs(), /¥44\.06/);
+  assert.doesNotMatch(costs(), /\$6\.12/);
+  preview.postMessage({ ...currency, state: { currency: "invalid" } });
+  assert.equal(replies.at(-1).state.currency, "cny");
+});
+
+test("A Models refresh waits for registration and shows success or failure without duplicate writes", () => {
+  for (const ok of [true, false]) {
+    const page = bootPanel({ locale: "en" });
+    const models = (seq, last) => page.sendPanel(panelMessage("models", "", { seq, models: [], inject: { protocol: "chat", last } }));
+    models(page.readies()[0].seq, null);
+    const click = selector => page.fire(page.doc.querySelector(selector), "click", { bubbles: true });
+    const button = '[data-op="inject"]';
+    click(button);
+    const action = page.posted.at(-1);
+    assert.equal(action.type, "inject");
+    click("#refresh");
+    click("#refresh");
+    click(button);
+    assert.equal(page.refreshes().length, 0);
+    assert.equal(page.posted.filter(item => item.type === "inject").length, 1);
+    assert.equal(page.doc.querySelector(button).disabled, true);
+    const last = { ok, count: ok ? 3 : 0, error: ok ? "" : "fixture refusal", at: "2026-12-25T10:00:00Z" };
+    models(action.seq, last);
+    const report = () => page.doc.querySelector(".inject").textContent;
+    assert.match(report(), ok ? /Injected 3 models/ : /fixture refusal/);
+    assert.equal(page.refreshes().length, 1, "repeated clicks coalesce after the write");
+    models(page.refreshes()[0].seq, last);
+    assert.match(report(), ok ? /Injected 3 models/ : /fixture refusal/);
+    assert.equal(page.doc.querySelector(button).disabled, false);
+  }
+});
+
+test("Leaving Models drops the queued refresh and a late write cannot navigate back", () => {
+  const page = bootPanel();
+  const click = selector => page.fire(page.doc.querySelector(selector), "click", { bubbles: true });
+  const models = seq => page.sendPanel(panelMessage("models", "", { seq, models: [] }));
+  models(page.readies()[0].seq);
+  click('[data-op="inject"]');
+  const action = page.posted.at(-1);
+  click("#refresh");
+  click('.tab[data-module="memory"]');
+  page.sendPanel(panelMessage("memory", "", { seq: page.routes().at(-1).seq, entries: [{ id: "m", text: "stay here" }] }));
+  models(action.seq);
+  assert.equal(page.refreshes().length, 0);
+  assert.match(page.doc.querySelector("main").textContent, /stay here/);
+  assert.equal(page.doc.querySelector(".inject"), null);
+});
+
+test("A module switch removes stale injection controls while Memory loads", () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("models", "", { models: [], inject: { protocol: "chat" } }));
+  const inject = page.doc.querySelector('[data-op="inject"]');
+  assert.ok(inject);
+  page.fire(page.doc.querySelector('.tab[data-module="memory"]'), "click", { bubbles: true });
+  const next = page.routes().at(-1);
+  assert.equal(next.route.module, "memory");
+  assert.equal(page.doc.querySelector('[data-op="inject"]'), null);
+  page.fire(inject, "click", { bubbles: true });
+  assert.equal(page.posted.at(-1), next);
+  page.sendPanel(panelMessage("memory", "", { seq: next.seq, entries: [{ id: "m_ok", text: "current memory" }] }));
+  assert.match(page.doc.querySelector("main").textContent, /current memory/);
+});
+
+test("Gateway errors keep Retry without local diagnostics", () => {
+  const page = bootPanel();
+  const seq = page.readies()[0].seq;
+  const button = act => page.doc.querySelector(`button[data-act="${act}"]`);
+  page.sendPanel(panelMessage("quotas", "", { seq, ok: false, code: "GATEWAY_UNAVAILABLE" }));
+  assert.ok(button("retry"));
+  assert.equal(page.doc.querySelector(".native-card"), null);
+  page.sendPanel({ type: "nativeStatus", seq, native: { available: true, health: { reachable: false } } });
+  assert.equal(page.doc.querySelector(".native-card"), null);
+  page.fire(button("retry"), "click", { bubbles: true });
+  const retry = page.refreshes().at(-1);
+  assert.equal(retry.route.module, "quotas");
+  page.sendPanel(panelMessage("quotas", "", { seq: retry.seq, groups: [] }));
+  assert.equal(button("retry"), null);
+});
+
 test("P-019 in-flight search replies settle while hidden and stale ones never replace newer input or the last search", () => {
   const page = bootPanel();
   page.sendPanel(panelMessage("skill", "", { sources: [{ name: "acme", count: 1 }] }));
@@ -782,28 +926,55 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
   const posted = [];
   const setItems = [];
   const fetches = [];
+  let attachmentBody = SKILL_BODY, library = SKILLS;
+  let rejectPanelRead = false, rejectPanelWrite = false, panelWrites = 0, usageGate, fxGate;
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
       if (name === "settings.get") return "http://192.0.2.10:3430";
       if (name === "settings.secret") return "test-key";
-      if (name === "storage.get") return storage.has(args[0]) ? storage.get(args[0]) : null;
-      if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
+      if (name === "storage.get") {
+        if (args[0] === "panel" && rejectPanelRead) {
+          rejectPanelRead = false;
+          throw new Error("Synthetic storage read rejection");
+        }
+        return storage.has(args[0]) ? storage.get(args[0]) : null;
+      }
+      if (name === "storage.set") {
+        if (args[0] === "panel") panelWrites++;
+        if (args[0] === "panel" && rejectPanelWrite) {
+          rejectPanelWrite = false;
+          throw new Error("Synthetic storage rejection");
+        }
+        storage.set(args[0], args[1]);
+        return null;
+      }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
       if (name === "ui.setItem") { setItems.push(args); return null; }
       if (name === "network.fetch") {
         fetches.push(args[0]);
+        if (args[0] === "https://open.er-api.com/v6/latest/USD") {
+          assert.equal(args[1].timeoutMs, 8000);
+          if (fxGate) await fxGate.promise;
+          return { status: 200, body: JSON.stringify({ rates: { CNY: 6.8 } }) };
+        }
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
+        if (usageGate && p.startsWith("/v1/magpie/usage")) {
+          const gate = usageGate;
+          usageGate = null;
+          gate.started.resolve();
+          await gate.release.promise;
+        }
         let rpc = null;
         if (p === "/mcp/magpie/hub" || p === "/mcp/magpie/memory") { try { rpc = JSON.parse((args[1] && args[1].body) || "{}"); } catch {} }
         const body = p.startsWith("/v1/magpie/quotas") ? QUOTAS
           : p.startsWith("/v1/magpie/usage/requests") ? { total: 12, rows: [{ req: "github__get_file_contents" }] }
           : p.startsWith("/v1/magpie/usage") ? USAGE
           : p === "/v1/models" ? MODELS
-          : p === "/v1/magpie/admin/library/skills" ? SKILLS
+          : p === "/v1/magpie/admin/library/skills" ? library
           : p === "/v1/magpie/admin/library/instructions" ? { instructions: { sets: [] } }
           : p === "/mcp/magpie/hub" ? (rpc && rpc.method === "tools/call"
-            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: SKILL_BODY }] } }
+            ? { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: attachmentBody }] } }
             : TOOLS)
           : p === "/mcp/magpie/memory" ? { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: MEMORY }] } }
           : {};
@@ -914,14 +1085,352 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(validateView("detail", status, IDS), null, "the plugin page is answered as a native detail view");
     assert.equal(status.title, "Magpie");
     assert.deepEqual(status.badges[0], { text: "已连接", tone: "success" });
-    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号");
+    assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.0");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.3");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
+
+    // M20: the hint must not consume a slot or a notification when the skills fill the budget.
+    const names = ["alpha", "bravo", "charlie", "delta", "echo"];
+    library = { skills: names.map(name => ({ name })) };
+    const attach = (id, text) => answer("session.beforeSend", { sessionId: id, session: { projectKey: "fixture" }, text });
+    const full = await attach("five", "Magpie " + names.join(" "));
+    assert.equal(full.attach.length, 5);
+    assert.ok(full.attach.every(item => item.title.startsWith("Magpie 技能")));
+    assert.match((await attach("five", "next")).attach[0].title, /项目标签/);
+    attachmentBody = "字".repeat(18000);
+    const large = await attach("long", "Magpie alpha bravo charlie");
+    assert.deepEqual(large.attach.map(item => item.text.length), [16000, 16000]);
+    assert.match((await attach("long", "next")).attach[0].title, /项目标签/);
+    assert.deepEqual((await attach("long", "next")).attach, []);
+    attachmentBody = "x".repeat(15890);
+    const little = await attach("little", "Magpie alpha bravo");
+    assert.equal(little.attach.length, 2);
+    assert.match((await attach("little", "next")).attach[0].title, /项目标签/);
+
+    // Drive two independent pages through the real binding, including their stale local switches.
+    storage.set("panel", { module: "quotas", pinned: "auto", mode: "remaining", currency: "usd" });
+    const a = bootPanel(), b = bootPanel();
+    const capture = async (panel, key) => {
+      const message = panel.posted.at(-1);
+      const frame = (panel === a ? "c" : panel === b ? "d" : "e").repeat(32);
+      if (key) assert.deepEqual(Object.keys(message.state), [key]);
+      const start = posted.length;
+      await answer("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" });
+      const [reply, target] = posted.slice(start).findLast(([reply, target]) => reply.prefSeq === message.prefSeq && target.frame === frame) || [];
+      assert.ok(reply, "the originating frame received an acknowledgement");
+      assert.equal(target.frame, frame);
+      assert.equal(reply.prefSeq, message.prefSeq);
+      return reply;
+    };
+    const deliver = async (panel, key) => panel.sendPanel(await capture(panel, key));
+    const pin = panel => panel.doc.getElementById("pin-select").value;
+    await deliver(a);
+    await deliver(b);
+    const change = (panel, selector, props) => {
+      const el = panel.doc.querySelector(selector);
+      if (props) Object.assign(el, props);
+      panel.fire(el, props ? "change" : "click", { bubbles: true });
+    };
+    change(a, "#pin-select", { value: "none" });
+    await deliver(a, "pinned");
+    assert.equal(setItems.at(-1)[1], null);
+    change(b, "#auto", { checked: true });
+    await deliver(b, "auto");
+    assert.equal(storage.get("panel").pinned, "none");
+    assert.equal(setItems.at(-1)[1], null);
+    assert.equal(pin(a), "none");
+    assert.equal(pin(b), "none", "the Auto acknowledgement also updates the untouched pin");
+    change(b, "#refresh");
+    await deliver(b);
+    assert.equal(pin(b), "none");
+    change(a, '[data-value="used"]');
+    await deliver(a, "mode");
+    change(b, '[data-group="workbuddy"]');
+    await deliver(b, "opened");
+    assert.equal(b.doc.querySelector('[data-value="used"]').getAttribute("aria-pressed"), "true");
+    assert.equal(a.doc.getElementById("auto").checked, true);
+    for (const panel of [a, b]) {
+      change(panel, '.tab[data-module="usage"]');
+      await deliver(panel);
+      assert.match(panel.doc.getElementById("tiles").textContent, /\$22\.50/);
+    }
+    const fxReads = () => fetches.filter(url => url === "https://open.er-api.com/v6/latest/USD").length;
+    assert.equal(fxReads(), 0, "USD views never fetch a CNY rate");
+    const usage = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    usageGate = usage;
+    change(a, "#refresh");
+    let aSettled = false;
+    const aRefresh = capture(a).then(reply => { aSettled = true; return reply; });
+    await usage.started.promise;
+    change(a, "#auto", { checked: false });
+    const laterAuto = await capture(a, "auto");
+    assert.equal(laterAuto.state.currency, "usd");
+    a.sendPanel(laterAuto);
+    fxGate = Promise.withResolvers();
+    change(b, '[data-value="cny"]');
+    const bSwitch = deliver(b, "currency");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fxReads(), 1);
+    usage.release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(aSettled, false, "A waits for B's rate instead of showing the fallback");
+    fxGate.resolve();
+    const [freshUsage] = await Promise.all([aRefresh, bSwitch]);
+    assert.ok(freshUsage.prefSeq < laterAuto.prefSeq);
+    a.sendPanel(freshUsage);
+    a.sendPanel(laterAuto);
+    for (const panel of [a, b]) {
+      assert.equal(panel.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+      assert.match(panel.doc.getElementById("tiles").textContent, /¥153\.00/);
+    }
+    assert.ok(freshUsage.prefRevision > laterAuto.prefRevision);
+    assert.equal(fxReads(), 1, "both responses share one bounded rate request");
+    change(a, "#refresh");
+    await deliver(a);
+    assert.equal(fxReads(), 1, "a later CNY refresh reuses the cached rate");
+    change(a, "#auto", { checked: true });
+    await deliver(a, "auto");
+    change(b, '.tab[data-module="quotas"]');
+    await deliver(b);
+    change(b, "#only-bad", { checked: true });
+    await deliver(b, "onlyWarn");
+    const saved = storage.get("panel");
+    assert.deepEqual([saved.pinned, saved.mode, saved.currency, saved.auto, saved.onlyWarn, ...saved.opened], ["none", "used", "cny", true, true, "workbuddy"]);
+    assert.equal(setItems.at(-1)[1], null);
+    assert.equal(b.doc.querySelector('.tab[data-module="quotas"]').getAttribute("aria-selected"), "true", "A's saved Usage route cannot move B");
+    assert.equal(a.doc.querySelector('.tab[data-module="usage"]').getAttribute("aria-selected"), "true");
+
+    // A refresh already read the stored settings when B selects a new pin.
+    change(a, "#auto", { checked: false });
+    await deliver(a, "auto");
+    change(b, "#refresh");
+    const oldRefresh = await capture(b);
+    change(b, "#pin-select", { value: "auto" });
+    b.sendPanel(oldRefresh);
+    assert.equal(pin(b), "auto", "the pending pin survives an older refresh");
+    assert.equal(b.doc.getElementById("auto").checked, false, "unrelated fields still synchronize");
+    const olderAck = await capture(b, "pinned");
+    change(b, "#pin-select", { value: "provider:codex" });
+    await deliver(b, "pinned");
+    b.sendPanel(olderAck);
+    assert.equal(pin(b), "provider:codex", "an older acknowledgement cannot roll back a newer edit");
+    change(a, '.tab[data-module="quotas"]');
+    await deliver(a);
+    assert.equal(pin(a), "provider:codex", "acknowledged local choices do not stay locked");
+    change(a, "#pin-select", { value: "none" });
+    await deliver(a, "pinned");
+    change(b, "#refresh");
+    await deliver(b);
+    assert.equal(pin(b), "none");
+    assert.equal(setItems.at(-1)[1], null);
+
+    change(b, "#pin-select", { value: "auto" });
+    await deliver(b, "pinned");
+    change(b, "#refresh");
+    await deliver(b);
+    rejectPanelWrite = true;
+    change(b, "#pin-select", { value: "none" });
+    const failedPin = await capture(b, "pinned");
+    assert.equal(failedPin.code, "PREF_WRITE_FAILED");
+    assert.deepEqual(failedPin.state, { pinned: "auto" });
+    assert.equal(storage.get("panel").pinned, "auto");
+    change(b, "#auto", { checked: true });
+    b.sendPanel(failedPin);
+    assert.equal(pin(b), "auto", "the active page rolls back only the failed pin");
+    assert.equal(b.doc.getElementById("auto").checked, true, "the later Auto edit is untouched");
+    assert.match(b.doc.querySelector('[role="alert"]').textContent, /无法保存面板偏好/);
+    assert.equal(a.doc.querySelector('[role="alert"]'), null);
+    assert.equal(b.doc.querySelector('.tab[data-module="quotas"]').getAttribute("aria-selected"), "true");
+    await deliver(b, "auto");
+    assert.equal(storage.get("panel").auto, true);
+
+    rejectPanelWrite = true;
+    change(b, "#pin-select", { value: "none" });
+    const olderFailure = await capture(b, "pinned");
+    change(b, "#pin-select", { value: "provider:codex" });
+    b.sendPanel(olderFailure);
+    assert.equal(pin(b), "provider:codex", "a failed older write cannot roll back a newer pending pin");
+    await deliver(b, "pinned");
+    assert.equal(storage.get("panel").pinned, "provider:codex");
+
+    change(a, '.tab[data-module="usage"]');
+    await deliver(a);
+    rejectPanelWrite = true;
+    const beforeReject = posted.length;
+    change(a, '[data-value="usd"]');
+    const usageAfterFailure = await capture(a, "currency");
+    const [[currencyError, currencyTarget], [currentUsage]] = posted.slice(beforeReject);
+    assert.equal(currencyError.type, "prefError");
+    assert.equal(currentUsage, usageAfterFailure);
+    assert.deepEqual(currencyTarget, { frame: "c".repeat(32) });
+    assert.equal(currencyError.prefSeq, a.posted.at(-1).prefSeq);
+    assert.deepEqual(currencyError.state, { currency: "cny" });
+    a.sendPanel(currencyError);
+    a.sendPanel(usageAfterFailure);
+    assert.equal(a.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+    assert.match(a.doc.getElementById("tiles").textContent, /¥153\.00/);
+    assert.match(a.doc.querySelector('[role="alert"]').textContent, /无法保存面板偏好/);
+    assert.equal(storage.get("panel").currency, "cny");
+
+    const beforeReadFailure = panelWrites;
+    rejectPanelRead = true;
+    change(b, "#pin-select", { value: "none" });
+    const rejectedRead = await capture(b, "pinned");
+    assert.equal(rejectedRead.code, "PREF_WRITE_FAILED");
+    assert.deepEqual(rejectedRead.state, { pinned: null });
+    assert.equal(panelWrites, beforeReadFailure, "an unreadable key must not be written");
+    change(b, "#auto", { checked: false });
+    b.sendPanel(rejectedRead);
+    assert.equal(pin(b), "provider:codex", "restore this frame's last confirmed pin, not the default");
+    assert.equal(b.doc.getElementById("auto").checked, false);
+    assert.match(b.doc.querySelector('[role="alert"]').textContent, /无法保存面板偏好/);
+    assert.equal(b.doc.querySelector('.tab[data-module="quotas"]').getAttribute("aria-selected"), "true");
+    await deliver(b, "auto");
+    assert.equal(storage.get("panel").auto, false);
+
+    rejectPanelRead = true;
+    change(a, '[data-value="usd"]');
+    const rejectedCurrencyRead = await capture(a, "currency");
+    assert.deepEqual(rejectedCurrencyRead.state, { currency: null });
+    a.sendPanel(rejectedCurrencyRead);
+    assert.equal(a.doc.querySelector('.tab[data-module="usage"]').getAttribute("aria-selected"), "true");
+    assert.equal(a.doc.querySelector('[data-value="cny"]').getAttribute("aria-pressed"), "true");
+    assert.match(a.doc.getElementById("tiles").textContent, /¥153\.00/);
+
+    change(b, "#pin-select", { value: "auto" });
+    await deliver(b, "pinned");
+    change(b, "#refresh");
+    const heldQuotas = await capture(b);
+    change(a, '.tab[data-module="quotas"]');
+    await deliver(a);
+    change(a, "#pin-select", { value: "none" });
+    await deliver(a, "pinned");
+    rejectPanelWrite = true;
+    change(b, "#pin-select", { value: "provider:codex" });
+    const confirmedFailure = await capture(b, "pinned");
+    assert.deepEqual(confirmedFailure.state, { pinned: "none" });
+    assert.ok(confirmedFailure.prefRevision > heldQuotas.prefRevision);
+    b.sendPanel(confirmedFailure);
+    assert.equal(pin(b), "none");
+    const renders = { ...heldQuotas, at: "2026-12-28T08:15:00Z" };
+    const beforeRender = b.doc.getElementById("updated").textContent;
+    b.sendPanel(renders);
+    assert.equal(pin(b), "none", "held route data cannot replace the saved field from the failed write");
+    assert.notEqual(b.doc.getElementById("updated").textContent, beforeRender, "the held reply still renders route data");
+    rejectPanelRead = true;
+    change(b, "#pin-select", { value: "auto" });
+    await deliver(b, "pinned");
+    assert.equal(pin(b), "none", "a null rollback can use the value previously confirmed by a failed write");
+    assert.equal(storage.get("panel").pinned, "none");
+
+    storage.delete("panel");
+    const first = bootPanel();
+    await deliver(first);
+    assert.equal(pin(first), "auto");
+    rejectPanelWrite = true;
+    change(first, "#pin-select", { value: "none" });
+    const firstFailure = await capture(first, "pinned");
+    assert.deepEqual(firstFailure.state, { pinned: "auto" });
+    first.sendPanel(firstFailure);
+    assert.equal(pin(first), "auto");
+    assert.match(first.doc.querySelector('[role="alert"]').textContent, /无法保存面板偏好/);
+    assert.equal(storage.has("panel"), false);
   } finally {
     delete globalThis.kettu;
     delete require.cache[file];
     require(file);
   }
+});
+
+
+test("M08/M18 MCP search reuses the directory and counts; match only the actual tool name", async () => {
+  const { api, state } = makeHarness();
+  await api.panelData({ module: "mcp" });
+  const reads = state.requests.length;
+  assert.deepEqual((await api.panelData({ module: "mcp", query: "github" })).servers, []);
+  const hit = await api.panelData({ module: "mcp", query: "GET_FILE" });
+  assert.deepEqual(hit.servers[0].matched, ["github__get_file_contents"]);
+  await api.viewAction("dashboard-list", "module-mcp");
+  const miss = await api.viewData("dashboard-list", { mcpQuery: "github" });
+  assert.equal(miss.rows.some(r => r.id === "mcp:github"), false);
+  const list = await api.viewData("dashboard-list", { mcpQuery: "file_contents" });
+  assert.match(list.rows.find(r => r.id === "mcp:github").subtitle, /github__get_file_contents/);
+  assert.equal(state.requests.length, reads);
+});
+
+test("MCP counts share a deadline across all workers and retain early results", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const tools = Array.from({ length: 12 }, (_, i) => ({ name: `server${i}__read` }));
+  const started = [];
+  const { api } = makeHarness({ host: { network: { async request(req) {
+    const reply = body => ({ status: 200, headers: {}, body: JSON.stringify(body) });
+    if (req.path.endsWith("/hub")) return reply({ jsonrpc: "2.0", id: 1, result: { tools } });
+    if (req.path.endsWith("/skills")) return reply({ skills: [] });
+    if (!req.path.includes("/usage/requests")) return reply({});
+    started.push(Date.now());
+    if (req.path.endsWith("server0__")) return reply({ total: 7, rows: [{ req: "server0__read" }] });
+    return new Promise(() => {});
+  } } } });
+  const pending = api.panelData({ module: "mcp" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started.length, 5, "one fast result and four stalled workers");
+  t.mock.timers.tick(1500);
+  const { servers } = await pending;
+  assert.equal(Date.now(), 11500);
+  assert.equal(servers.length, 12);
+  assert.equal(servers.find(s => s.name === "server0").calls, 7);
+  assert.equal(servers.filter(s => s.calls === null).length, 11);
+  for (const locale of ["zh-CN", "en"]) {
+    const page = bootPanel({ locale });
+    const zh = locale === "zh-CN";
+    const tile = () => page.doc.querySelectorAll(".tile")[2].textContent;
+    const show = rows => page.sendPanel(panelMessage("mcp", "", { servers: rows }));
+    show(servers);
+    assert.equal(tile(), zh ? "调用（部分）7" : "Calls (partial)7");
+    const rows = page.doc.querySelector("main").textContent;
+    assert.ok(rows.includes(zh ? "今日调用 7 次" : "7 calls today"));
+    assert.ok(rows.includes(zh ? "今日调用无法统计" : "Today's calls unavailable"));
+    show(servers.map(s => ({ ...s, calls: null })));
+    assert.equal(tile(), zh ? "调用—" : "Calls—");
+    show(servers.map(s => ({ ...s, calls: 0 })));
+    assert.equal(tile(), zh ? "调用0" : "Calls0");
+    assert.ok(page.doc.querySelector("main").textContent.includes(zh ? "今日调用 0 次" : "0 calls today"));
+    show(servers.map(s => ({ ...s, calls: s.calls ?? 1 })));
+    assert.equal(tile(), zh ? "调用18" : "Calls18");
+  }
+  t.mock.timers.tick(30000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, Array(5).fill(10000), "no later batch starts");
+});
+
+test("M12 same-query list and A/B detail replies cannot replace the latest route", () => {
+  const page = bootPanel();
+  const list = { sources: [{ name: "a", count: 1 }, { name: "b", count: 1 }] };
+  const click = selector => page.fire(page.doc.querySelector(selector), "click", { bubbles: true });
+  const reply = (seq, extra) => page.sendPanel(panelMessage("skill", "same", { seq, ...extra }));
+  reply(page.readies()[0].seq, list);
+  click('[data-key="source/a"]');
+  const a = page.routes().at(-1).seq;
+  click('[data-key="source/b"]');
+  const b = page.routes().at(-1).seq;
+  assert.ok(b > a);
+  reply(b, { source: "b", skills: [{ name: "current" }] });
+  reply(a, { source: "a", skills: [{ name: "late" }] });
+  assert.match(page.doc.querySelector("main").textContent, /current/);
+  click(".back");
+  reply(page.routes().at(-1).seq, list);
+  reply(b, { source: "b", skills: [{ name: "late" }] });
+  assert.ok(page.doc.querySelector('[data-key="source/a"]'));
+  assert.doesNotMatch(page.doc.querySelector("main").textContent, /late/);
+});
+
+test("M13 output already includes reasoning in the summary, shares and spark values", () => {
+  const row = { input: 10, output: 20, cacheRead: 3, cacheWrite: 2, reasoning: 15 };
+  const data = { summary: row, models: [row] };
+  const zh = model.createModel("zh-CN");
+  assert.equal(zh.usageTiles(data, "usd").find(t => t.label === "Token").value, "35");
+  assert.equal(zh.usageRows(data, "usd")[0].tokenShare, 100);
+  assert.equal(model.tokenTotal(row), 35);
 });

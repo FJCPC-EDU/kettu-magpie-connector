@@ -40,10 +40,11 @@
       emptyModels: "没有模型", emptyModelsText: "网关没有返回任何模型。",
       sources: "来源", skillCount: "{n} 个 Skill", skillsIn: "{source}", emptySkills: "没有 Skill", emptySkillsText: "Magpie Library 里还没有 Skill。",
       skillReadOnly: "只读显示，未执行其中任何指令", contentCut: "内容较长，仅显示前 {n} 个字符", version: "版本",
-      servers: "MCP 服务", toolCount: "工具 {n} 个", todayCalls: "今日调用 {n} 次", callsUnknown: "今日调用无法统计", transport: "传输", address: "地址",
+      servers: "MCP 服务", toolCount: "工具 {n} 个", todayCalls: "今日调用 {n} 次", callsUnknown: "今日调用无法统计", callsPartial: "调用（部分）", transport: "传输", address: "地址",
       matchedTools: "匹配工具：{names}", emptyServers: "没有 MCP", emptyServersText: "Magpie MCP Hub 里还没有 MCP 服务。", noTools: "网关 MCP Hub 当前未提供此服务的工具", description: "介绍", noDescription: "未提供 MCP 介绍",
       memoryCount: "{n} 条记忆", emptyMemory: "没有记忆", emptyMemoryText: "Magpie 里还没有有效的记忆。", sourceTag: "kettu",
       errorTitle: "读取失败", retry: "重试", noHost: "这个页面需要在 Kettu 里打开。",
+      prefWriteFailed: "无法保存面板偏好，请重试。",
       hint_CREDENTIALS_MISSING: "在插件设置中填写网关 API 密钥",
       hint_AUTH_UNAUTHORIZED: "网关拒绝了密钥，检查插件设置中的网关 API 密钥",
       hint_CONFIG_INVALID: "在插件设置中保存网关地址",
@@ -61,11 +62,7 @@
       autoInvalid: "请输入 1–1440 的分钟数", notInjected: "尚未注入", injected: "已注入 {n} 个模型 · {time}", injectFailed: "注入失败：{error}",
       fetched: "已获取 {n} 个模型 · {time}", fetchFailed: "获取模型失败：{error}",
       injectNote: "注入后到 设置 → 模型服务商 为智能体开启",
-      nativeTitle: "本机", nativeThis: "本机地址", nativeProxy: "本机代理", nativeNone: "未检测到代理", nativeSystem: "系统",
-      nativeGateway: "网关探测", nativeGwUp: "Magpie 网关可达（未带密钥）", nativeGwOther: "有服务应答，但不像 Magpie 网关", nativeGwDown: "网关不可达",
-      nativeCopyIp: "复制 IP", nativeCopyAll: "复制全部 IP", nativeCopyHost: "复制主机名与 IP", nativeCopied: "已复制",
-      nativePort: "端口探测", nativePortCheck: "探测", nativePortFree: "可用性", nativePortOpen: "端口已开放", nativePortClosed: "端口未开放", nativePortIsFree: "端口空闲", nativePortInUse: "端口已被占用", nativePortFailed: "探测失败",
-      nativeExportMd: "导出 Markdown", nativeExportJson: "导出 JSON", nativeImport: "导入文本", nativeImportDone: "已读取 {name}（{bytes} 字节）", nativeImportFailed: "导入失败", nativeExported: "已保存到 {path}"
+      memoryPartial: "仅显示部分记忆，查找范围限于已加载的记录。"
     },
     en: {
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
@@ -92,10 +89,11 @@
       emptyModels: "No models", emptyModelsText: "The gateway returned no models.",
       sources: "Sources", skillCount: "{n} Skills", skillsIn: "{source}", emptySkills: "No Skills", emptySkillsText: "Magpie's Library has no Skills yet.",
       skillReadOnly: "Read-only; nothing in it was executed", contentCut: "Long content: only the first {n} characters are shown", version: "Version",
-      servers: "MCP servers", toolCount: "{n} tools", todayCalls: "{n} calls today", callsUnknown: "Today's calls unavailable", transport: "Transport", address: "Address",
+      servers: "MCP servers", toolCount: "{n} tools", todayCalls: "{n} calls today", callsUnknown: "Today's calls unavailable", callsPartial: "Calls (partial)", transport: "Transport", address: "Address",
       matchedTools: "Matching tools: {names}", emptyServers: "No MCP", emptyServersText: "Magpie's MCP Hub has no servers yet.", noTools: "The gateway's MCP Hub currently lists no tools for this server", description: "Description", noDescription: "No description provided",
       memoryCount: "{n} memories", emptyMemory: "No memories", emptyMemoryText: "Magpie has no active memories yet.", sourceTag: "kettu",
       errorTitle: "Could not read", retry: "Try again", noHost: "This page has to be opened inside Kettu.",
+      prefWriteFailed: "Could not save panel preferences. Try again.",
       hint_CREDENTIALS_MISSING: "Add the gateway API key in the plugin settings",
       hint_AUTH_UNAUTHORIZED: "The gateway refused the key; check it in the plugin settings",
       hint_CONFIG_INVALID: "Save the gateway address in the plugin settings",
@@ -113,11 +111,7 @@
       autoInvalid: "Enter minutes from 1 to 1440", notInjected: "Not injected yet", injected: "Injected {n} models · {time}", injectFailed: "Injection failed: {error}",
       fetched: "Fetched {n} models · {time}", fetchFailed: "Fetch failed: {error}",
       injectNote: "After injecting, turn it on for each agent in Settings › Model providers",
-      nativeTitle: "This computer", nativeThis: "Local address", nativeProxy: "Local proxy", nativeNone: "No proxy detected", nativeSystem: "system",
-      nativeGateway: "Gateway probe", nativeGwUp: "Magpie gateway reachable (no key)", nativeGwOther: "Something answers, but not a Magpie gateway", nativeGwDown: "Gateway unreachable",
-      nativeCopyIp: "Copy IP", nativeCopyAll: "Copy all IPs", nativeCopyHost: "Copy host and IP", nativeCopied: "Copied",
-      nativePort: "Port check", nativePortCheck: "Probe", nativePortFree: "Port free?", nativePortOpen: "port open", nativePortClosed: "port closed", nativePortIsFree: "port is free", nativePortInUse: "port is in use", nativePortFailed: "probe failed",
-      nativeExportMd: "Export Markdown", nativeExportJson: "Export JSON", nativeImport: "Import text", nativeImportDone: "Read {name} ({bytes} bytes)", nativeImportFailed: "Import failed", nativeExported: "Saved to {path}"
+      memoryPartial: "Partial memories. Search only covers the loaded entries."
     }
   };
 
@@ -246,7 +240,7 @@
     /** The headline tiles of the usage module. @param {Record<string, any>} data @param {string} currency */
     function usageTiles(data, currency) {
       var s = (data && data.summary) || {};
-      var total = (num(s.input) || 0) + (num(s.output) || 0) + (num(s.cacheRead) || 0) + (num(s.cacheWrite) || 0) + (num(s.reasoning) || 0);
+      var total = tokenTotal(s);
       return [
         { label: t("calls"), value: count(s.calls), note: num(s.errors) ? t("errors") + " " + count(s.errors) : "" },
         { label: t("cost"), value: money(s.cost, currency, data && data.rate), note: "" },
@@ -265,10 +259,10 @@
         return !q || [m.name, m.provider].some(function (part) { return String(part == null ? "" : part).toLowerCase().includes(q); });
       });
       var totalCalls = num(s.calls) || 0;
-      var totalTokens = (num(s.input) || 0) + (num(s.output) || 0) + (num(s.cacheRead) || 0) + (num(s.cacheWrite) || 0) + (num(s.reasoning) || 0);
+      var totalTokens = tokenTotal(s);
       return models.map(function (/** @type {Record<string, any>} */ m) {
         var calls = num(m.calls) || 0;
-        var own = (num(m.input) || 0) + (num(m.output) || 0) + (num(m.cacheRead) || 0) + (num(m.cacheWrite) || 0);
+        var own = tokenTotal(m);
         return {
           name: String(m.name || ""), provider: String(m.provider || ""), calls: calls, errors: num(m.errors) || 0,
           callsShare: totalCalls > 0 ? calls / totalCalls * 100 : 0,
@@ -298,5 +292,7 @@
     return { lang: zh ? "zh" : "en", t, barTitle, barMeta, visible, tiles, errorText, usageTiles, usageRows, filterModels, memoryBadges };
   }
 
-  return { TEXT, THRESHOLDS, MODULES, createModel, num, amount, percent, clock, toneOf, needsAttention, tokens, money, count };
+  /** Reasoning is already part of output. @param {Record<string, any>} s */
+  function tokenTotal(s) { return (num(s.input) || 0) + (num(s.output) || 0) + (num(s.cacheRead) || 0) + (num(s.cacheWrite) || 0); }
+  return { TEXT, THRESHOLDS, MODULES, createModel, tokenTotal, num, amount, percent, clock, toneOf, needsAttention, tokens, money, count };
 });

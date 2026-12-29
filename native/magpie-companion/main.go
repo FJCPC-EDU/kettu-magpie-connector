@@ -3,7 +3,7 @@
 // It speaks one JSON value per line on stdin/stdout with the plugin script:
 //
 //	script -> program  {"id": 7, "type": "lan"}                 request, answered with the same id
-//	program -> script  {"type": "hello", "program": "magpie-companion", "version": "0.22.0", ...}
+//	program -> script  {"type": "hello", "program": "magpie-companion", "version": "0.22.2", ...}
 //	                   {"type": "reply", "id": 7, "ok": true, "data": {...}}
 //	                   {"type": "reply", "id": 7, "ok": false, "error": {"code": "INPUT_INVALID", "message": "..."}}
 //
@@ -49,13 +49,14 @@ import (
 
 const (
 	programName    = "magpie-companion"
-	programVersion = "0.22.0"
+	programVersion = "0.22.2"
 	// Kettu leaves out a line of more than 1 MB; accept up to the limit it passes on, and keep
 	// texts we write or return small enough that their JSON reply stays well under it.
-	maxLineBytes    = 1024 * 1024
-	maxWrittenBytes = 300 * 1024
-	maxReadBytes    = 200 * 1024
-	maxProbeBody    = 8192
+	maxLineBytes      = 1024 * 1024
+	maxWrittenBytes   = 200000
+	maxClipboardBytes = 300 * 1024
+	maxReadBytes      = 200 * 1024
+	maxProbeBody      = 8192
 )
 
 type hello struct {
@@ -79,7 +80,6 @@ type request struct {
 	Name     string          `json:"name"`
 	Path     string          `json:"path"`
 	Text     string          `json:"text"`
-	Append   bool            `json:"append"`
 	Internet bool            `json:"internet"`
 }
 
@@ -113,7 +113,7 @@ type machine struct {
 	dialTCP       func(address string, timeout time.Duration) (net.Conn, error)
 	getenv        func(string) string
 	registryProxy func() (enabled bool, server, override, autoConfig string, err error)
-	writeFile     func(path string, data []byte, appendTo bool) error
+	writeFile     func(path string, data []byte) error
 	readFile      func(path string) ([]byte, error)
 	stat          func(path string) (exists bool, isDir bool, err error)
 	defaultDir    func() string
@@ -157,23 +157,15 @@ var realMachine = machine{
 	},
 	getenv:        os.Getenv,
 	registryProxy: windowsRegistryProxy,
-	writeFile: func(path string, data []byte, appendTo bool) error {
+	writeFile: func(path string, data []byte) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-		flags := os.O_CREATE | os.O_WRONLY
-		if appendTo {
-			flags |= os.O_APPEND
-		} else {
-			flags |= os.O_TRUNC
-		}
-		f, err := os.OpenFile(path, flags, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		_, werr := f.Write(data)
-		return werr
+		return writeNewExport(path, f, data)
 	},
 	readFile: func(path string) ([]byte, error) {
 		f, err := os.Open(path)
@@ -405,36 +397,30 @@ func parseHttpOrigin(raw string) (scheme, hostPort, host string, port int, ok bo
 	if value == "" || strings.ContainsAny(value, "/?#@ \t\r\n") {
 		return "", "", "", 0, false
 	}
-	host = value
-	port = 80
-	if scheme == "https" {
-		port = 443
-	}
-	if h, p, err := net.SplitHostPort(value); err == nil {
-		host = strings.Trim(h, "[]")
-		n, perr := strconv.Atoi(p)
-		if perr != nil || n < 1 || n > 65535 {
-			return "", "", "", 0, false
-		}
-		port = n
-	} else if strings.Contains(value, ":") && !strings.Contains(value, "]:") {
-		// Unbracketed IPv6 or host:badport.
-		if ip := net.ParseIP(value); ip != nil {
-			host = value
+	// Supply the scheme default before splitting so IPv6 brackets are handled identically.
+	bracketed := strings.HasPrefix(value, "[")
+	if !strings.Contains(value, ":") || (bracketed && strings.HasSuffix(value, "]")) {
+		if scheme == "https" {
+			value += ":443"
 		} else {
-			return "", "", "", 0, false
+			value += ":80"
 		}
-	} else {
-		host = strings.Trim(value, "[]")
 	}
-	if host == "" || (!isLoopbackHost(host) && net.ParseIP(host) == nil && !hostPattern.MatchString(host)) {
+	host, rawPort, err := net.SplitHostPort(value)
+	if err != nil || host == "" || (bracketed && (!strings.Contains(host, ":") || net.ParseIP(host) == nil)) {
+		return "", "", "", 0, false
+	}
+	port, err = strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 || strings.HasPrefix(rawPort, "+") {
+		return "", "", "", 0, false
+	}
+	if !bracketed && !hostPattern.MatchString(host) {
 		return "", "", "", 0, false
 	}
 	return scheme, net.JoinHostPort(host, strconv.Itoa(port)), host, port, true
 }
 
-// gatewayProbe checks an http Magpie origin with one unauthenticated GET /v1/models: a gateway
-// answers 401/403 mentioning Magpie or a key, or 200 with a model list.  It sends no key.
+// A model list or generic key challenge proves HTTP reachability, not gateway identity.
 func (c *companion) gatewayProbe(req request) (any, *rerr) {
 	scheme, hostPort, _, _, ok := parseHttpOrigin(req.Origin)
 	if !ok {
@@ -485,18 +471,8 @@ func (c *companion) gatewayProbe(req request) (any, *rerr) {
 	if status == 0 {
 		return gatewayResult{Reachable: true, LatencyMs: latency, Reason: "no-http-answer"}, nil
 	}
-	lower := strings.ToLower(text)
-	body := lower
-	if _, after, found := strings.Cut(lower, "\r\n\r\n"); found {
-		body = after
-	}
-	magpie := false
-	if status == 200 && strings.Contains(body, `"data"`) {
-		magpie = true
-	}
-	if (status == 401 || status == 403) && (strings.Contains(body, "magpie") || strings.Contains(body, "api key") || strings.Contains(body, "x-api-key")) {
-		magpie = true
-	}
+	_, body, _ := strings.Cut(text, "\r\n\r\n")
+	magpie := (status == 401 || status == 403) && strings.Contains(strings.ToLower(body), "magpie gateway")
 	return gatewayResult{Reachable: true, Status: status, Magpie: magpie, LatencyMs: latency}, nil
 }
 
@@ -627,10 +603,39 @@ func (c *companion) writeFile(req request) (any, *rerr) {
 		}
 		target = filepath.Join(cleaned, req.Name)
 	}
-	if werr := c.m.writeFile(target, []byte(req.Text), req.Append); werr != nil {
-		return nil, &rerr{Code: "WRITE_FAILED", Message: "could not write the file"}
+	// Only the exclusive open decides the winner, including across companion processes.
+	ext := filepath.Ext(target)
+	base := strings.TrimSuffix(target, ext)
+	data := []byte(req.Text)
+	for n := 1; n <= 1000; n++ {
+		if n > 1 {
+			target = fmt.Sprintf("%s-%d%s", base, n, ext)
+		}
+		err := c.m.writeFile(target, data)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, &rerr{Code: "WRITE_FAILED", Message: "could not write the file"}
+		}
+		return map[string]any{"path": target, "bytes": len(data), "append": false}, nil
 	}
-	return map[string]any{"path": target, "bytes": len(req.Text), "append": req.Append}, nil
+	return nil, &rerr{Code: "WRITE_FAILED", Message: "no unused export name"}
+}
+
+// Called only after an exclusive create; existing files never enter this cleanup path.
+func writeNewExport(path string, f io.WriteCloser, data []byte) error {
+	n, err := f.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	return nil
 }
 
 // readFile reads a bounded UTF-8 text file the user named in the plugin settings.
@@ -660,8 +665,8 @@ func (c *companion) readFile(req request) (any, *rerr) {
 }
 
 func (c *companion) copy(req request) (any, *rerr) {
-	if req.Text == "" || len(req.Text) > maxWrittenBytes {
-		return nil, &rerr{Code: "INPUT_INVALID", Message: fmt.Sprintf("text must be 1..%d bytes", maxWrittenBytes)}
+	if req.Text == "" || len(req.Text) > maxClipboardBytes {
+		return nil, &rerr{Code: "INPUT_INVALID", Message: fmt.Sprintf("text must be 1..%d bytes", maxClipboardBytes)}
 	}
 	if cerr := c.m.copyText(req.Text); cerr != nil {
 		return nil, &rerr{Code: "COPY_FAILED", Message: "could not write the clipboard"}

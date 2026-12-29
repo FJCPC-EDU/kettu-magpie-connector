@@ -391,11 +391,54 @@ test("M-010 cross-layer duplicate text is refused instead of merging into the wr
   assert.equal(calls(emoji, "memory_save").length, 0);
   assert.deepEqual(emoji.memories.get("m_emoji").tags, []);
 
+  for (const pinned of [49, 50]) {
+    const full = makeMemoryHarness([
+      { id: "m_old", text: "👍👍", tags: ["original"] },
+      ...Array.from({ length: pinned }, (_, i) => ({ id: `m_pin${i}`, text: `pin ${i}`, pinned: true }))
+    ]);
+    const result = await full.api.memoryBackend.create(ALPHA, { title: "👍👍" });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, pinned === 49 ? "duplicate" : "invalid_response");
+    assert.equal(calls(full, "memory_save").length, 0);
+    assert.deepEqual(full.memories.get("m_old").tags, ["original"]);
+    assert.equal((await full.api.memoryBackend.create(ALPHA, { title: "普通新记忆" })).ok, true);
+  }
+
   const same = await h.api.memoryBackend.create(ALPHA, { title: "t", description: "新原因", body: "项目里的话" }, {});
   assert.equal(same.ok, true, "the same text inside the same layer merges");
   assert.equal(same.entry.id, "m_proj");
   assert.equal(same.entry.description, "新原因");
   assert.equal(saves(), 1);
+});
+
+test("M-010 keyword saturation needs a conclusive fallback, not a blanket size ban", async () => {
+  for (const pinned of [49, 50]) {
+    const h = makeMemoryHarness([
+      { id: "m_old", text: "release", tags: ["original"] },
+      ...Array.from({ length: pinned }, (_, i) => ({ id: `m_pin${i}`, text: `release ${i}`, pinned: true }))
+    ]);
+    const create = title => h.api.memoryBackend.create(ALPHA, { title });
+    assert.equal((await create("release")).code, pinned === 49 ? "duplicate" : "invalid_response");
+    assert.equal(calls(h, "memory_save").length, 0);
+    assert.deepEqual(h.memories.get("m_old").tags, ["original"]);
+    const created = await create("unrelated");
+    assert.ok(created.ok);
+    assert.equal((await create("unrelated")).entry.id, created.entry.id);
+    assert.equal((await h.api.memoryBackend.create({ layer: "global" }, { title: "release 0" })).entry.id, "m_pin0");
+  }
+});
+
+test("M-010 literal reason suffixes are checked before any cross-layer write", async () => {
+  for (const [body, description] of [["ship (why: ready)", ""], ["one\nship (why: ready)", "actual reason"], ["ship", "ready"]]) {
+    const h = makeMemoryHarness();
+    const draft = { title: "t", body, description };
+    const first = await h.api.memoryBackend.create({ layer: "global" }, draft);
+    assert.ok(first.ok);
+    assert.equal((await h.api.memoryBackend.create(ALPHA, draft)).code, "duplicate");
+    assert.equal(calls(h, "memory_save").length, 1);
+    assert.deepEqual(h.memories.get(first.entry.id).tags, ["kettu"]);
+    assert.equal((await h.api.memoryBackend.create({ layer: "global" }, draft)).entry.id, first.entry.id);
+  }
 });
 
 test("M-011 Magpie line parsing keeps why markers and stored leading-# tags", async () => {
@@ -447,4 +490,295 @@ test("M-013 oversized search pages retry with fewer lines under the 256 KiB cap"
   assert.equal(context.kind, "entries");
   assert.equal(context.entries.length, 20);
   assert.equal(context.total, 25);
+});
+
+test("Only oversized host responses shrink memory searches, down to one row at most", async () => {
+  for (const size of [43, 44]) {
+    const h = makeMemoryHarness(Array.from({ length: size }, (_, i) => ({ id: `m_${i}`, text: "字".repeat(2000) })));
+    const request = h.host.network.request;
+    h.host.network.request = async req => {
+      const response = await request(req);
+      if (Buffer.byteLength(response.body) > 256 * 1024) throw new Error("The response exceeds 256 KB; read it in parts with network.open");
+      return response;
+    };
+    Object.assign(h.host, core.createGatewayAdapters(h.api));
+    const page = await h.api.panelData({ module: "memory" });
+    assert.equal(page.entries.length, size === 43 ? 43 : 25);
+    assert.equal(!!page.partial, size === 44);
+    assert.deepEqual(calls(h, "memory_search").map(p => p.arguments.limit), size === 43 ? [50] : [50, 25]);
+    const json = await h.api.exportPayload("memory", { format: "json" });
+    assert.equal(json.partial, size === 44);
+    if (size === 43) assert.equal(json.code, "EXPORT_TOO_LARGE", "the complete page exceeds the independent 200000-byte file limit");
+    else assert.equal(JSON.parse(json.text).entries.length, 25);
+  }
+  const large = makeMemoryHarness([], { fail() { throw new Error("Response body too large"); } });
+  assert.equal((await large.api.memorySearch({ limit: 50 })).code, "RESPONSE_INVALID");
+  assert.deepEqual(calls(large, "memory_search").map(p => p.arguments.limit), [50, 25, 12, 6, 3, 1]);
+  for (const message of ["offline", "timeout", "The arguments are too large", "Request body too large", "Response time exceeds limit"]) {
+    const h = makeMemoryHarness([], { fail() { throw new Error(message); } });
+    assert.equal((await h.api.memorySearch({ limit: 50 })).code, "GATEWAY_UNAVAILABLE");
+    assert.equal(calls(h, "memory_search").length, 1);
+  }
+  const invalid = makeMemoryHarness([], { fail: () => ({ status: 200, headers: {}, body: null }) });
+  assert.equal((await invalid.api.memorySearch({ limit: 50 })).code, "RESPONSE_INVALID");
+  assert.equal(calls(invalid, "memory_search").length, 1);
+});
+
+test("Cold memory lookup preserves partial after the 256 KiB retry and layer filter", async () => {
+  const scope = { layer: "global" };
+  for (const size of [43, 44]) {
+    const seed = Array.from({ length: size }, (_, i) => ({
+      id: `m_${i + 1}`, text: `row${i + 1}\n` + "字".repeat(1994),
+      tags: i === 0 ? ["kettu-project-alpha"] : [],
+      updated: `2026-12-20T10:${String(59 - i).padStart(2, "0")}+08:00`
+    }));
+    const h = makeMemoryHarness(seed);
+    const backend = h.api.memoryBackend;
+    if (size === 43) {
+      assert.equal((await backend.get(scope, "m_31")).id, "m_31");
+      assert.deepEqual(calls(h, "memory_search").map(p => p.arguments.limit), [50]);
+      assert.equal(await backend.get(scope, "m_missing"), null);
+      assert.equal((await backend.update(scope, "m_missing", { title: "edit" })).code, "not_found");
+      assert.deepEqual(await backend.delete(scope, "m_missing"), { ok: true, deleted: false });
+    } else {
+      await assert.rejects(backend.get(scope, "m_31"), /incomplete/i);
+      assert.deepEqual(calls(h, "memory_search").map(p => p.arguments.limit), [50, 25]);
+      await assert.rejects(backend.update(scope, "m_31", { title: "edit" }), /incomplete/i);
+      await assert.rejects(backend.delete(scope, "m_31"), /incomplete/i);
+      assert.equal((await backend.get(scope, "m_2")).id, "m_2", "an exact hit on the partial page is usable");
+      assert.equal((await backend.list(scope, { query: "row31" })).items[0].id, "m_31");
+      assert.equal((await backend.get(scope, "m_31")).id, "m_31", "a cached first line enables a reliable retry");
+    }
+    assert.equal(calls(h, "memory_save").length, 0);
+    assert.equal(calls(h, "memory_forget").length, 0);
+    assert.equal(h.memories.get("m_31").text, seed[30].text);
+    assert.equal(h.memories.get("m_31").status, "active");
+  }
+});
+
+test("M01 each required duplicate read must succeed before any save", async () => {
+  for (const step of [1, 2, 3]) {
+    let reads = 0;
+    const h = makeMemoryHarness([], { fail: req => JSON.parse(req.body).params.name === "memory_search" && ++reads === step ? { status: 429, headers: {}, body: "{}" } : null });
+    const result = await h.api.memoryBackend.create(ALPHA, { title: "test", body: "😀" });
+    assert.equal(result.code, "rate_limited");
+    assert.equal(calls(h, "memory_save").length, 0);
+  }
+});
+
+test("M04 normalized concurrent creates cannot move the first record across layers", async () => {
+  const h = makeMemoryHarness();
+  const create = (layer, body) => h.api.memoryBackend.create(layer, { title: "test", body });
+  const [one, two] = await Promise.all([create({ layer: "global" }, "Same    Text!"), create(ALPHA, "same text。")]);
+  assert.ok(one.ok);
+  assert.equal(two.code, "duplicate");
+  assert.equal(calls(h, "memory_save").length, 1);
+  assert.deepEqual(h.memories.get(one.entry.id).tags, ["kettu"]);
+});
+
+test("A cached ID missing from a full first-line search is inconclusive, not deleted", async () => {
+  const h = makeMemoryHarness([{ id: "m_old", text: "Project handbook\nneedle" },
+    ...Array.from({ length: 50 }, (_, i) => ({ id: `m_pin${i}`, text: `Project handbook\n${i}`, pinned: true }))]);
+  const scope = { layer: "global" }, backend = h.api.memoryBackend;
+  assert.equal((await backend.list(scope, { query: "needle" })).items[0].id, "m_old");
+  await assert.rejects(backend.get(scope, "m_old"), /incomplete/i);
+  await assert.rejects(backend.delete(scope, "m_old"), /incomplete/i);
+  assert.equal(calls(h, "memory_forget").length, 0);
+  assert.equal(h.memories.get("m_old").status, "active");
+  for (let i = 19; i < 50; i++) h.memories.get(`m_pin${i}`).text = `other ${i}`;
+  assert.equal((await backend.get(scope, "m_old")).id, "m_old", "ID on a full 20-row search page still resolves");
+  h.memories.delete("m_old");
+  await assert.rejects(backend.get(scope, "m_old"), /incomplete/i, "a complete keyword miss cannot prove absence from a full layer");
+  h.memories.delete("m_pin49"); // 49 remaining entries: now the layer read is complete.
+  assert.equal(await backend.get(scope, "m_old"), null);
+  assert.deepEqual(await backend.delete(scope, "m_old"), { ok: true, deleted: false });
+});
+
+test("An external rename cannot turn a partial layer lookup into a confirmed miss", async () => {
+  for (const pinned of [49, 50]) {
+    const h = makeMemoryHarness([{ id: "m_live", text: "former title" },
+      ...Array.from({ length: pinned }, (_, i) => ({ id: `m_pin${i}`, text: `pin ${i}`, pinned: true }))]);
+    const scope = { layer: "global" }, backend = h.api.memoryBackend;
+    assert.equal((await backend.list(scope, { query: "former" })).items[0].id, "m_live");
+    h.memories.get("m_live").text = "renamed record";
+    if (pinned === 49) assert.equal((await backend.get(scope, "m_live")).title, "renamed record");
+    else {
+      await assert.rejects(backend.get(scope, "m_live"), /incomplete/i);
+      await assert.rejects(backend.update(scope, "m_live", { title: "edit" }), /incomplete/i);
+      await assert.rejects(backend.delete(scope, "m_live"), /incomplete/i);
+      assert.equal(calls(h, "memory_search").at(-1).arguments.query, "former title");
+      assert.equal((await backend.list(scope, { query: "renamed" })).items[0].id, "m_live");
+      assert.equal((await backend.get(scope, "m_live")).id, "m_live");
+    }
+    assert.equal(calls(h, "memory_save").length, 0);
+    assert.equal(calls(h, "memory_forget").length, 0);
+    assert.equal(h.memories.get("m_live").status, "active");
+  }
+});
+
+test("M05 a failed lookup beyond the first page never becomes not_found", async () => {
+  let fail = false;
+  const h = makeMemoryHarness([{ id: "m_old", text: "old" }], { fail: req => fail && JSON.parse(req.body).params.arguments.query ? { status: 503, headers: {}, body: "{}" } : null });
+  const scope = { layer: "global" };
+  await h.api.memoryBackend.list(scope);
+  h.memories.clear();
+  fail = true;
+  await assert.rejects(h.api.memoryBackend.get(scope, "m_old"));
+  await assert.rejects(h.api.memoryBackend.delete(scope, "m_old"));
+  assert.equal(calls(h, "memory_forget").length, 0);
+});
+
+test("Memory exports keep ordinary tags and reasons beyond panel display limits", async () => {
+  const tags = Array.from({ length: 13 }, (_, i) => `tag-${i + 1}`);
+  const why = "x".repeat(500) + "终";
+  const h = makeMemoryHarness([{ id: "m_meta", text: "handbook", why, tags: ["kettu", "kettu-project-alpha", ...tags] }]);
+  Object.assign(h.host, core.createGatewayAdapters(h.api));
+  const { entry } = await h.api.panelData({ module: "memory", id: "m_meta" });
+  assert.equal(entry.tags.length, 12);
+  assert.equal(entry.why.length, 500);
+  const json = await h.api.exportPayload("memory", { format: "json" });
+  const report = JSON.parse(json.text);
+  assert.equal(json.partial, false);
+  assert.equal(report.partial, false);
+  assert.equal(report.entries[0].source, true);
+  assert.deepEqual(report.entries[0].tags, tags);
+  assert.equal(report.entries[0].why, why);
+  const md = await h.api.exportPayload("memory");
+  assert.equal(md.text.split("\n").find(s => s.startsWith("- 标签：")), "- 标签：" + tags.join(" "));
+  assert.ok(md.text.includes("原因：" + why));
+});
+
+test("M06 panel, query and both export formats label reduced memory pages", async () => {
+  const h = makeMemoryHarness(Array.from({ length: 50 }, (_, i) => ({ id: `m_big${i}`, text: "字".repeat(2000) })));
+  Object.assign(h.host, core.createGatewayAdapters(h.api));
+  const data = await h.api.panelData({ module: "memory", query: "字" });
+  assert.equal(data.entries.length, 25);
+  assert.equal(data.partial, true);
+  assert.equal((await h.api.queryMemory({ query: "字", limit: 50 })).partial, true);
+  assert.match((await h.api.exportPayload("memory")).text, /仅导出部分/);
+  const json = await h.api.exportPayload("memory", { format: "json" });
+  assert.equal(json.partial, true);
+  assert.equal(JSON.parse(json.text).partial, true);
+  await h.api.viewAction("dashboard-list", "module-memory");
+  assert.match((await h.api.viewData("dashboard-list")).scope.join(" "), /部分/);
+});
+
+
+test("M-014 only the current host session identifies plugin requests on the wire", async t => {
+  const http = require("node:http");
+  const h = makeMemoryHarness();
+  const other = [];
+  const agents = new Map([["one", "codex~private-slot"], ["two", "claude-code"], ["three", "hermes"], ["four", "opencode"]]);
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (req.url !== "/mcp/magpie/memory") {
+      other.push({ url: req.url, headers: req.headers, body });
+      const payload = req.url === "/v1/models" ? { data: [{ id: "synthetic" }] }
+        : req.url === "/v1/chat/completions" ? { choices: [{ message: { content: "ok" } }] }
+        : req.url === "/mcp/magpie/hub" ? { result: { tools: [{ name: "sample__read" }], content: [{ type: "text", text: "ok" }] } }
+        : req.url.endsWith("/skills") ? { skills: [{ name: "example" }] } : { data: [] };
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(payload));
+    }
+    const reply = await h.host.network.request({ url: origin + req.url, headers: req.headers, body });
+    res.writeHead(reply.status, reply.headers).end(reply.body);
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  t.after(() => server.close());
+  const handlers = new Map();
+  const host = {
+    on(name, fn) { handlers.set(name, fn); },
+    async call(name, arg, options) {
+      if (name === "settings.get") return origin;
+      if (name === "settings.secret") return "test-key";
+      if (name === "storage.get" && arg === "commands") return { at: new Date().toISOString() };
+      if (name === "sessions.get") {
+        if (arg === "hidden") throw new Error("unavailable");
+        return { id: arg === "mismatch" ? "different" : arg, agent: agents.get(arg) || "unknown", model: "codex" };
+      }
+      if (name === "network.fetch") {
+        assert.equal(new URL(arg).origin, origin);
+        assert.equal(options.redirect, "manual");
+        const response = await fetch(arg, { method: options.method, headers: options.headers, body: options.body, redirect: "error" });
+        return { status: response.status, headers: {}, body: await response.text() };
+      }
+      return null;
+    }
+  };
+  const exported = {};
+  require("node:vm").runInNewContext(fs.readFileSync(require.resolve("../sh.kettu/main.js"), "utf8"), {
+    kettu: host, exports: exported, module: { exports: exported }, setTimeout, clearTimeout
+  });
+  const headers = { Authorization: "Bearer untrusted", Cookie: "untrusted", "X-Magpie-Mcp-Client": "untrusted" };
+  const source = { agentId: "codex~private-slot", sessionId: "private-session", headers };
+  const scope = { layer: "global" };
+  const draft = { title: "synthetic", body: "first" };
+  function check(client, tools) {
+    const batch = h.requests.splice(0);
+    assert.deepEqual(batch.map(r => JSON.parse(r.body).params.name), tools);
+    for (const request of batch) {
+      assert.equal(request.headers["x-magpie-mcp-client"], client);
+      if (client !== "Kettu") assert.equal(request.headers["user-agent"], client);
+      assert.equal(request.headers.authorization, "Bearer test-key");
+      assert.doesNotMatch(JSON.stringify(request), /private-slot|private-session|untrusted/);
+    }
+  }
+  const created = await handlers.get("memory.create")({ scope, source, draft });
+  assert.equal(created.ok, true);
+  check("codex", ["memory_search", "memory_search", "memory_save"]);
+  const edit = { scope, draft: { ...draft, body: "edited" }, id: created.entry.id };
+  for (const agentId of ["codex", "claude", "claude-code~private-slot", "hermes", "opencode", "codex-other", "codex~", "codex\r\ninvalid", "other~codex", null]) {
+    assert.equal((await handlers.get("memory.update")({ ...edit, source: { agentId, headers } })).ok, true);
+    check(["codex", "claude", "claude-code~private-slot", "hermes", "opencode"].includes(agentId) ? agentId.split("~")[0] : "Kettu", ["memory_search", "memory_save"]);
+  }
+  assert.equal((await handlers.get("memory.update")({ ...edit, source: { agentId: null, sessionId: "two" } })).ok, true);
+  check("claude-code", ["memory_search", "memory_save"]);
+  agents.set("mismatch", "codex");
+  const clients = { one: "codex", two: "claude-code", three: "hermes", four: "opencode" };
+  const sessions = [...Object.keys(clients), "mismatch", "hidden", "unknown", null];
+  await Promise.all(sessions.map(session => exported.query_memory({
+    query: session || "none", source, headers, client: "codex", session: "one"
+  }, { session })));
+  assert.equal(h.requests.length, sessions.length);
+  for (const request of h.requests) {
+    const query = JSON.parse(request.body).params.arguments.query;
+    assert.equal(request.headers["x-magpie-mcp-client"], clients[query] || "Kettu");
+    assert.equal(request.headers.authorization, "Bearer test-key");
+    assert.doesNotMatch(JSON.stringify(request), /private-slot|private-session|untrusted/);
+  }
+  h.requests.length = 0;
+  await handlers.get("memory.getStatus")();
+  check("Kettu", ["memory_context"]);
+  const fake = { headers, client: "codex", agent: "codex", source, session: "one" };
+  for (const session of sessions) {
+    const context = { session };
+    const product = clients[session];
+    if (product) {
+      const beforeList = await exported.invoke_model({ ...fake, modelId: "synthetic", prompt: "sample" }, context);
+      assert.equal(beforeList.code, "MODEL_NOT_ALLOWED", "a different client's model list cannot authorize this call");
+    }
+    assert.equal((await exported.list_models(fake, context)).models[0].id, "synthetic");
+    assert.equal((await exported.invoke_model({ ...fake, modelId: "synthetic", prompt: "sample" }, context)).text, "ok");
+    assert.equal((await exported.call_mcp({ ...fake, server: "sample", tool: "read" }, context)).ok, true);
+    assert.equal((await exported.list_mcp_tools({ ...fake, server: "sample" }, context)).tools.length, 1);
+    assert.equal((await exported.read_skill({ ...fake, name: "example" }, context)).content, "ok");
+    assert.equal((await exported.list_resources(fake, context)).resources.length, 2);
+    await exported.list_quotas(fake, context);
+    await exported.get_usage(fake, context);
+    const batch = other.splice(0);
+    assert.ok(batch.some(r => r.url === "/v1/chat/completions"));
+    assert.ok(batch.some(r => r.url === "/mcp/magpie/hub"));
+    for (const row of batch) {
+      if (product) assert.equal(row.headers["user-agent"], product, row.url);
+      else assert.ok(!Object.values(clients).includes(row.headers["user-agent"]));
+      assert.equal(row.headers["x-magpie-mcp-client"], undefined);
+      assert.equal(row.headers.authorization, "Bearer test-key");
+      assert.doesNotMatch(JSON.stringify(row), /private-slot|private-session|untrusted/);
+    }
+  }
+  await handlers.get("session.beforeSend")({ sessionId: "three", session: { id: "three", agent: "hermes" }, text: "Magpie example" });
+  assert.deepEqual(other.splice(0).map(r => r.headers["user-agent"]), ["hermes", "hermes"]);
+  await handlers.get("session.beforeSend")({ sessionId: "two", text: "Magpie example" });
+  assert.deepEqual(other.map(r => r.headers["user-agent"]), ["claude-code", "claude-code"]);
 });

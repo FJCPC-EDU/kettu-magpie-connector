@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.22.3 — Panel cleanup
+
+- Removed the “This computer” card and its controls from all six panel tabs and gateway error screens. The native companion and status view are unchanged.
+
+## 0.22.2 — Request attribution and native release
+
+- Derive the gateway User-Agent from the trusted Kettu session client, not tool input. Send X-Magpie-Mcp-Client only to Memory. Do not forward account suffixes or session IDs.
+- Isolate client-specific catalogues and keep panel/background calls separate.
+- Publish the Windows x64 companion (version handshake updated) with GitHub Actions build provenance. Local development still uses the source build.
+
+## 0.22.1 — Reliability fixes
+
+- Fail closed on memory checks, serialize matching creates and label partial reads and exports.
+- Preserve commands on incomplete catalogues, reuse model and tool results, and separate injection settings from registration outcomes.
+- Ignore stale panel replies, avoid double-counted reasoning tokens and bound combined prompt attachments.
+- Keep optional diagnostics off the first paint, bound retries and distinguish TCP reachability from gateway identity.
+- Create UTF-8 exports exclusively and verify native builds without replacing them. Build from source before a folder install or test run.
+
 ## 0.22.0 — Tier 3 native companion
 
 - **Kettu Tier 3**: the plugin now ships its own small native program (`sh.kettu/bin/magpie-companion-win32-x64.exe`, Go source in `native/magpie-companion/`, MIT) with `native` (High) permission. It starts on demand (`native.start`), speaks JSON lines over stdin/stdout with the script (ids, unknown types ignored, flushed replies, stderr in the plugin log), holds no account key, runs no timers and exits when its input ends.

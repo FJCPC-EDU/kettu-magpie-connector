@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.0");
+  assert.equal(manifest.version, "0.22.3");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -95,7 +95,7 @@ test("N-002 the packaged companion speaks the JSON line protocol: hello, ids, un
   };
   const hello = await waitFor((m) => m.type === "hello");
   assert.equal(hello.program, "magpie-companion");
-  assert.equal(hello.version, "0.22.0");
+  assert.equal(hello.version, "0.22.2");
   assert.equal(hello.os, "windows", "runtime.GOOS is reported");
   // An unknown type gets no reply; ids (number and string) come back unchanged.
   child.stdin.write(JSON.stringify({ id: 1, type: "somethingNewer" }) + "\n");
@@ -237,8 +237,224 @@ test("N-006 a failed gateway read is explained by the companion's keyless probe 
   assert.ok(probe, "a reachable gateway with a refused key is named by the probe");
   assert.match(probe.value, /已响应/);
   assert.match(probe.value, /HTTP 401/);
+  for (const status of [200, 401]) {
+    const other = await api.viewData("status", {}, { native: { health: { reachable: true, status, magpie: false } } });
+    const hint = other.fields.find(f => f.label === "本机探测").value;
+    assert.match(hint, /未验证网关类型/);
+    assert.doesNotMatch(hint, /Magpie/);
+  }
+  const tcp = await api.viewData("status", {}, { native: { health: { reachable: true, reason: "https-tcp-only" } } });
+  assert.equal(tcp.fields.find(f => f.label === "本机探测").value, "仅 TCP 端口可连接，未验证网关类型");
   assert.equal(view.fields.find((f) => f.label === "本机局域网地址").value, "my-pc · 192.168.1.20");
   assert.equal(JSON.stringify(view).includes("test-key"), false);
+});
+
+test("Usage caches the newest successful read without restamping a late response", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+  for (const scenario of ["refresh", "cold", "old-first", "new-failed", "old-failed"]) {
+    const { api, host } = makeHarness();
+    const gates = [Promise.withResolvers(), Promise.withResolvers()];
+    let reads = 0;
+    host.network.request = async () => {
+      const index = reads++;
+      if (index < 2) await gates[index].promise;
+      const failed = index === 0 && scenario === "old-failed" || index === 1 && scenario === "new-failed";
+      return { status: failed ? 503 : 200, headers: {}, body: JSON.stringify({ ...USAGE, calls: (index + 1) * 10 }) };
+    };
+    const old = api.getUsage();
+    const newer = api.getUsage({ fresh: scenario !== "cold" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 2);
+    if (scenario === "old-first") { gates[0].resolve(); assert.equal((await old).usage.calls, 10); }
+    gates[1].resolve();
+    if (scenario === "new-failed") assert.ok((await newer).code);
+    else assert.equal((await newer).usage.calls, 20);
+    t.mock.timers.tick(2000);
+    gates[0].resolve();
+    const expected = scenario === "new-failed" ? 10 : 20;
+    if (scenario !== "old-first") assert.equal((await old).usage.calls, expected);
+    const json = JSON.parse((await api.exportPayload("usage", { format: "json" })).text);
+    assert.equal(json.usage.calls, expected, scenario);
+    assert.ok((await api.exportPayload("usage")).text.includes(`- 调用：${expected} 次`));
+    assert.equal(reads, 2);
+    t.mock.timers.tick(scenario === "new-failed" ? 60000 : 58000);
+    assert.equal((await api.getUsage()).usage.calls, 30, "TTL starts at the winning success");
+  }
+});
+
+test("Late quota reads cannot change export data, refresh time or cache expiry", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-20T01:02:59Z") });
+  const { api, host } = makeHarness();
+  const pending = Promise.withResolvers();
+  let reads = 0;
+  host.network.request = async () => {
+    const used = [10, 90, 33][reads++];
+    if (used === 10) await pending.promise;
+    const data = [{ provider: "sample", windows: [{ name: "week", used, remaining: 100 - used, resetsAt: "2026-12-21T00:00:00Z" }] }];
+    return { status: 200, headers: {}, body: JSON.stringify({ data }) };
+  };
+  const older = api.quotasStatus({ fresh: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const newest = await api.quotasStatus({ fresh: true });
+  assert.equal(newest.status.progress, 10);
+  t.mock.timers.tick(2000);
+  pending.resolve();
+  const late = await older;
+  assert.equal(late.status.progress, 10);
+  assert.equal(late.status.detail.split(" · ")[0], newest.status.detail.split(" · ")[0]);
+  const report = async () => JSON.parse((await api.exportPayload("quotas", { format: "json" })).text).groups[0].bars[0].used;
+  assert.equal(await report(), 90);
+  assert.equal(reads, 2);
+  t.mock.timers.tick(58000);
+  assert.equal(await report(), 33, "late completion did not extend the newer cache lifetime");
+});
+
+test("Single-account Markdown shows the read state with exactly one set of bars", async () => {
+  for (const [state, suffix, bars] of [[{ error: "offline" }, "（读取失败）", 0], [{ readError: "offline" }, "（缓存）", 1], [{}, "", 1]]) {
+    const { api, host } = makeHarness();
+    const data = [{ ...QUOTAS.data[0], user: "only-account", ...state }];
+    host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ data }) });
+    const report = await api.exportPayload("quotas");
+    assert.deepEqual(report.text.split("\n").filter(line => line.startsWith("- 账号")), ["- 账号 only-account" + suffix]);
+    assert.equal((report.text.match(/已用/g) || []).length, bars);
+    assert.equal(report.bytes, Buffer.byteLength(report.text));
+  }
+});
+
+test("Cold Skill reads keep the winning directory and its own Hub snapshot together", async () => {
+  for (const scenario of ["new-first", "old-first", "new-failed", "forced"]) {
+    const { api, host } = makeHarness();
+    const gates = [Promise.withResolvers(), Promise.withResolvers()];
+    let skillReads = 0, hubReads = 0;
+    host.network.request = async req => {
+      const reply = (body, status = 200) => ({ status, headers: {}, body: JSON.stringify(body) });
+      if (req.path.endsWith("/skills")) {
+        const i = skillReads++;
+        await gates[i].promise;
+        return reply({ skills: [{ name: `skill${i}`, repo: `repo/${i}` }] }, i === 1 && scenario === "new-failed" ? 503 : 200);
+      }
+      if (req.path.endsWith("/hub")) {
+        const i = hubReads++;
+        await gates[i].promise;
+        return reply({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: `server${i}__read` }] } });
+      }
+      return reply({});
+    };
+    const first = api.panelData({ module: "skill" });
+    const second = api.panelData({ module: "skill" }, { fresh: scenario === "forced" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([skillReads, hubReads], [2, 2]);
+    if (scenario === "old-first") { gates[0].resolve(); assert.ok((await first).ok); }
+    gates[1].resolve();
+    assert.equal((await second).ok, scenario !== "new-failed");
+    gates[0].resolve();
+    await first;
+    const winner = scenario === "new-failed" ? 0 : 1;
+    const search = await api.panelData({ module: "skill", query: `skill${winner}` });
+    assert.equal(search.sources.length, 1, scenario);
+    const mcp = await api.panelData({ module: "mcp", query: "read" });
+    assert.deepEqual(mcp.servers.map(server => server.matched), [[`server${winner}__read`]], scenario);
+    if (winner === 1) assert.deepEqual(Object.keys((await api.mcpTools()).tools), ["server1"]);
+    assert.deepEqual([skillReads, hubReads], [2, 2]);
+  }
+});
+
+test("MCP export and search use the same Hub snapshot even if it expires during the Skill read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100000 });
+  for (const op of ["json", "md", "search", "list"]) {
+    const { api, host } = makeHarness();
+    let reads = 0;
+    const slow = Promise.withResolvers();
+    const original = host.network.request;
+    host.network.request = async req => {
+      if (req.path.endsWith("/hub") && ++reads > 1) return { status: 503, headers: {}, body: "{}" };
+      if (req.path.endsWith("/skills")) await slow.promise;
+      return original(req);
+    };
+    await api.mcpTools();
+    t.mock.timers.tick(59900);
+    if (op === "list") await api.viewAction("dashboard-list", "module-mcp");
+    const result = op === "search" ? api.panelData({ module: "mcp", query: "get_me" })
+      : op === "list" ? api.viewData("dashboard-list", { mcpQuery: "get_me" }) : api.exportPayload("mcp", { format: op });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(250);
+    slow.resolve();
+    const value = await result;
+    assert.equal(reads, 1, op);
+    if (op === "search") assert.deepEqual(value.servers[0].matched, ["github__get_me"]);
+    else if (op === "list") assert.match(value.rows.find(row => row.id === "mcp:github").subtitle, /github__get_me/);
+    else if (op === "json") assert.equal(JSON.parse(value.text).servers[0].tools[0].name, "github__get_me");
+    else assert.match(value.text, /github__get_me/);
+  }
+});
+
+test("Skill and MCP exports read only their sources, respect refresh, and leave catalog safety intact", async () => {
+  const { api, host, requests } = makeHarness();
+  const original = host.network.request;
+  const paths = [];
+  let label = "before", outage = false;
+  host.network.request = req => {
+    paths.push(req.path);
+    if (req.path.endsWith("/instructions") && outage) return { status: 503, headers: {}, body: "{}" };
+    const body = req.path.endsWith("/skills") ? { skills: [{ name: `skill-${label}`, repo: "fixture/catalog" }] }
+      : req.path.endsWith("/hub") ? { jsonrpc: "2.0", id: 1, result: { tools: [{ name: `${label}__read` }] } } : null;
+    return body ? { status: 200, headers: {}, body: JSON.stringify(body) } : original(req);
+  };
+  assert.equal((await api.panelData({ module: "skill" })).ok, true);
+  assert.equal((await api.panelData({ module: "mcp" })).ok, true);
+  outage = true;
+  label = "after";
+  paths.length = 0;
+  const skill = await api.exportPayload("skill", { format: "json" });
+  assert.equal(JSON.parse(skill.text).skills[0].name, "skill-after");
+  assert.deepEqual(paths.splice(0), ["/v1/magpie/admin/library/skills"]);
+  const mcp = await api.exportPayload("mcp", { format: "json" });
+  assert.equal(JSON.parse(mcp.text).servers[0].tools[0].name, "before__read");
+  assert.deepEqual(paths.splice(0), [], "MCP export can reuse the warm Hub cache");
+  const fresh = await api.exportPayload("mcp", { fresh: true });
+  assert.match(fresh.text, /after__read/);
+  assert.deepEqual(paths.splice(0), ["/mcp/magpie/hub"]);
+  label = "fresh-skill";
+  assert.match((await api.exportPayload("skill", { fresh: true })).text, /skill-fresh-skill/);
+  assert.deepEqual(paths.splice(0), ["/v1/magpie/admin/library/skills"]);
+  assert.ok(requests.every(req => !req.path.includes("/memory")));
+  assert.equal((await api.commandCatalog()).code, "GATEWAY_SERVER_ERROR");
+  assert.ok(paths.includes("/v1/magpie/admin/library/instructions"), "complete catalogs still read Instructions");
+});
+
+test("JSON usage export does not format a Markdown table", async (t) => {
+  const { api, host } = makeHarness();
+  const models = Array.from({ length: 300 }, (_, i) => ({ ...USAGE.models[0], name: `model-${i}`, calls: i }));
+  host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ ...USAGE, models }) });
+  const formatting = t.mock.method(Number.prototype, "toFixed");
+  const result = await api.exportPayload("usage", { format: "json" });
+  assert.equal(formatting.mock.callCount(), 0);
+  formatting.mock.restore();
+  const exported = JSON.parse(result.text).usage.models;
+  assert.equal(exported.length, 300);
+  assert.equal(exported[0].name, "model-0");
+  assert.match((await api.exportPayload("usage")).text, /model-299/);
+});
+
+test("Export preparation counts UTF-8 bytes once", async (t) => {
+  const { api } = makeHarness();
+  const count = t.mock.method(String.prototype, "codePointAt");
+  const report = await api.exportPayload("models");
+  const calls = count.mock.callCount();
+  count.mock.restore();
+  assert.equal(calls, [...report.text].length);
+  assert.equal(report.bytes, Buffer.byteLength(report.text));
+});
+
+test("Markdown export is not capped at the 600 accounts shown in the panel", async () => {
+  const { api, host } = makeHarness();
+  const data = Array.from({ length: 601 }, (_, i) => ({ ...QUOTAS.data[0], user: `account-${i}` }));
+  host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ data }) });
+  const report = await api.exportPayload("quotas");
+  assert.equal(report.code, undefined);
+  assert.equal(report.text.match(/^- 账号 /gm).length, 601);
+  assert.match(report.text, /account-600/);
+  assert.equal((await api.panelMessage({ module: "quotas" })).groups[0].items.length, 600);
 });
 
 test("N-007 exports cover every module as Markdown or JSON, bounded in size, with safe file names", async () => {
@@ -266,10 +482,28 @@ test("N-007 exports cover every module as Markdown or JSON, bounded in size, wit
   assert.equal((await api.saveExport({ name: "../evil.md", text: "x" })).code, "INPUT_INVALID");
   assert.equal((await api.saveExport({ name: "ok.md", text: "x".repeat(200001) })).code, "EXPORT_TOO_LARGE");
   assert.equal((await api.saveExport({ name: "ok.md", text: "x", dir: "relative/path" })).code, "INPUT_INVALID");
+  assert.equal((await api.saveExport({ name: "ok.md", text: "字".repeat(66667) })).code, "EXPORT_TOO_LARGE");
   assert.equal(written.length, before);
+  assert.equal((await api.saveExport({ name: "ok.md", text: "😀".repeat(50000) })).bytes, 200000);
   const withDir = await api.saveExport({ name: "ok.md", text: "hello", dir: "C:\\Users\\me\\Documents" });
   assert.equal(withDir.ok, true);
   assert.equal(written[written.length - 1].dir, "C:\\Users\\me\\Documents");
+});
+
+test("Export accepts a complete Windows UNC folder including the share root", async () => {
+  const native = fakeNative(m => ({ path: m.dir + "\\fixture.md", bytes: 1 }));
+  const { api } = makeHarness(native);
+  const root = "\\\\fixture-server\\fixture-share";
+  for (const dir of [root, root + "\\", root + "\\subfolder"]) {
+    const saved = await api.saveExport({ dir, name: "fixture.md", text: "x" });
+    assert.equal(saved.ok, true, dir);
+    assert.equal(native.calls.at(-1).type, "writeFile");
+    assert.equal(native.calls.at(-1).dir, dir);
+  }
+  for (const dir of ["\\\\fixture-server", "\\\\fixture-server\\", "\\\\fixture-server\\\\subfolder", "\\\\fixture-server\\bad?share", "\\\\fixture-server\\..", "\\\\.\\fixture-share", "\\subfolder", "C:subfolder", "subfolder\\child"]) {
+    assert.equal((await api.saveExport({ dir, name: "fixture.md", text: "x" })).code, "INPUT_INVALID", dir);
+  }
+  assert.equal(native.calls.length, 3, "invalid folders never reach the companion");
 });
 
 test("N-008 import reads a local text file the user named and refuses empty or non-text files", async () => {
@@ -301,19 +535,108 @@ test("N-009 copy puts text on the clipboard through the companion and reports re
   assert.equal((await refusing.api.copyText("x")).code, "COPY_FAILED");
 });
 
+test("A requested native stop survives passive refresh and late start completion until user recovery", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const listeners = new Map();
+  let starts = 0, panelRead = null;
+  const start = Promise.withResolvers(), sent = [];
+  const emit = (event, payload) => listeners.get(event)(payload);
+  globalThis.kettu = {
+    on: (event, handler) => listeners.set(event, handler),
+    async call(name, key) {
+      if (name === "settings.get") return "http://192.0.2.10:3430";
+      if (name === "settings.secret") return "fixture-key";
+      if (name === "storage.get") return key === "panel" && panelRead ? panelRead.promise : null;
+      if (name === "native.start") { if (++starts === 1) await start.promise; return; }
+      if (name === "native.send") {
+        sent.push(key.type);
+        await emit("native.message", { message: { type: "reply", id: key.id, ok: true, data: key.type === "lan" ? { hostname: "fixture-box", ipv4: "192.0.2.55" } : {} } });
+      }
+      if (name === "network.fetch") return { status: 503, headers: {}, body: "{}" };
+      return null;
+    }
+  };
+  const file = require.resolve("../sh.kettu/main.js");
+  delete require.cache[file];
+  t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
+  require(file);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const read = () => emit("view.data", { view: "status", locale: "en" });
+  const refresh = () => emit("ui.message", { view: "dashboard", frame: "a".repeat(32), message: { type: "refresh", route: { module: "quotas" } } });
+  const hello = (pid, program = "magpie-companion") => emit("native.message", { message: { type: "hello", program, pid } });
+  const exit = outcome => emit("native.exited", { outcome });
+  const initial = read();
+  await tick();
+  assert.equal(starts, 1);
+  hello(11);
+  panelRead = Promise.withResolvers();
+  const lateRefresh = refresh();
+  await tick();
+  exit("stopped");
+  const held = panelRead;
+  panelRead = null;
+  t.mock.timers.tick(59000);
+  await read();
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(2000);
+  start.resolve();
+  held.resolve(null);
+  await Promise.all([initial, lateRefresh]);
+  hello(11); // The stopped instance cannot reopen itself.
+  hello(12, "unknown-program");
+  await read();
+  await refresh();
+  await emit("background.wake", { name: "default" });
+  t.mock.timers.tick(120000);
+  await read();
+  assert.equal(starts, 1, "passive reads must not restart a stopped companion after 60 seconds");
+  assert.deepEqual(sent, [], "neither the late start nor a duplicate hello marked the program running");
+
+  await emit("action.run", { action: "refresh-magpie-status", locale: "en" });
+  await read();
+  assert.equal(starts, 2, "an explicit Status retry permits a start");
+  hello(12);
+  exit("stopped");
+  hello(13);
+  const manual = await read();
+  assert.equal(starts, 2, "the user-started instance does not need a plugin start");
+  assert.match(manual.fields.find(row => row.label === "This computer's LAN address").value, /192\.0\.2\.55/);
+
+  exit("ended");
+  t.mock.timers.tick(999);
+  await read();
+  assert.equal(starts, 2);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(starts, 3);
+  exit("ended");
+  t.mock.timers.tick(1999);
+  assert.equal(starts, 3);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(starts, 4);
+  exit("ended");
+  t.mock.timers.tick(59999);
+  await read();
+  assert.equal(starts, 4, "the existing crash cooldown still applies");
+  t.mock.timers.tick(1);
+  await read();
+  assert.equal(starts, 5, "only the crash cooldown expires");
+});
+
 test("N-010 the script's native client starts on demand, correlates ids, times out, ignores unknown and restarts with backoff", async () => {
   const listeners = new Map();
   const storage = new Map();
   const posted = [];
   const calls = [];
-  let failingStart = false;
+  let failingStart = false, configured = false, holdProbe = false;
   const native = { running: false, starts: 0, sent: [] };
   globalThis.kettu = {
     on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
     async call(name, ...args) {
       calls.push([name, ...args]);
       if (name === "settings.get") return args[0] === "origin" ? "http://192.0.2.10:3430" : "";
-      if (name === "settings.secret") return "test-key";
+      if (name === "settings.secret") return configured ? "test-key" : "";
       if (name === "storage.get") return storage.has(args[0]) ? storage.get(args[0]) : null;
       if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
@@ -326,7 +649,7 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
         if (m.type === "lan" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { hostname: "pc", ipv4: "192.168.1.20", addresses: ["192.168.1.20"], loopback: "127.0.0.1" } } }), 1);
         if (m.type === "copy" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { copied: true, bytes: 5 } } }), 1);
         if (m.type === "writeFile" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { path: "C:\\Users\\me\\Downloads\\" + m.name, bytes: Buffer.byteLength(m.text, "utf8"), append: false } } }), 1);
-        if (m.type === "gatewayProbe" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { reachable: true, status: 401, magpie: true, latencyMs: 3, reason: "" } } }), 1);
+        if (m.type === "gatewayProbe" && m.id && !holdProbe) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { reachable: true, status: 401, magpie: true, latencyMs: 3, reason: "" } } }), 1);
         if (m.type === "proxy" && m.id) setTimeout(() => emit("native.message", { message: { type: "reply", id: m.id, ok: true, data: { httpProxy: "", httpsProxy: "", noProxy: "", system: { enabled: false, server: "", autoConfig: "" } } } }), 1);
         return null;
       }
@@ -348,16 +671,46 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     const page = (message) => emit("ui.message", { view: "dashboard", frame, message, locale: "zh-CN" }).then((list) => list.find((item) => item !== null && item !== undefined));
     // Before any panel opens the companion was never started: demand start only.
     assert.equal(native.starts, 0, "the script does not start the companion at load");
+    const status = () => emit("view.data", { view: "status", locale: "en" }).then(list => list.find(Boolean));
+    assert.equal((await status()).badges[0].text, "Not configured");
+    assert.equal(calls.some(([name]) => name === "network.fetch"), false);
+    assert.equal(native.sent.some(m => m.type === "gatewayProbe"), false);
+    assert.equal(native.starts, 0);
+    configured = true;
     // The panel's ready opens the panel; the script asks the companion for its status.
     await page({ type: "ready" });
     assert.equal(native.starts, 1, "started once on demand");
     const panelReply = posted[posted.length - 1][0];
     assert.equal(native.sent.filter((m) => m.type === "lan" && m.id).length >= 1, true);
-    assert.equal(panelReply.native && panelReply.native.available, true);
     assert.equal(panelReply.type, "panel");
-    assert.equal(panelReply.native.available, true);
-    assert.equal(panelReply.native.lan.ipv4, "192.168.1.20");
-    assert.equal(native.sent.filter((m) => m.type === "lan" && m.id).length >= 1, true);
+    assert.equal(panelReply.native, undefined, "M15 ready completes before the delayed native answers");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const [diagnostics, target] = posted.find(([msg]) => msg.type === "nativeStatus");
+    assert.deepEqual(target, { frame });
+    assert.equal(diagnostics.native.available, true);
+    assert.equal(diagnostics.native.lan.ipv4, "192.168.1.20");
+    const probes = () => native.sent.filter(m => m.type === "gatewayProbe").length;
+    const before = probes();
+    assert.equal((await status()).badges[0].text, "Connected");
+    assert.equal(probes(), before + 1);
+    holdProbe = true;
+    await page({ type: "refresh", route: { module: "quotas" }, seq: 2 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(probes(), before + 2);
+    assert.equal(posted.at(-1)[0].type, "panel", "refresh paints without waiting for diagnostics");
+    const delayed = native.sent.filter(m => m.type === "gatewayProbe").at(-1);
+    await emit("native.message", { message: { type: "reply", id: delayed.id, ok: true, data: { reachable: true, status: 200 } } });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const update = posted.at(-1)[0];
+    assert.equal(update.type, "nativeStatus");
+    assert.equal(update.seq, 2);
+    assert.equal(update.native.health.reachable, true);
+    holdProbe = false;
+    configured = false;
+    await page({ type: "refresh", route: { module: "quotas" }, seq: 3 });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(probes(), before + 2, "refresh without a key never probes");
+    configured = true;
     // A reply for an unknown id is ignored; an unknown message type is ignored.
     await emit("native.message", { message: { type: "reply", id: "n999999", ok: true, data: { hostname: "evil" } } });
     await emit("native.message", { message: { type: "hello", program: "magpie-companion" } });
@@ -389,6 +742,7 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     assert.equal(impReply.error, "INPUT_INVALID");
     assert.match(impReply.hint, /设置/);
     // native.exited: a demand-started program is restarted with backoff, at most twice.
+    await new Promise(resolve => setTimeout(resolve, 20)); // auto-probe answered before this exit
     native.running = false;
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "ended" });
     const waitStarts = async (want) => {
@@ -397,12 +751,14 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
       return native.starts;
     };
     assert.equal(await waitStarts(2), 2, "the first restart happens after about a second");
+    await new Promise(resolve => setTimeout(resolve, 20)); // auto-probe answered before this exit
     native.running = false;
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "ended" });
     assert.equal(await waitStarts(3), 3, "the second restart happens after about two seconds");
+    await new Promise(resolve => setTimeout(resolve, 20)); // auto-probe answered before this exit
     native.running = false;
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "ended" });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 4200));
     assert.equal(native.starts, 3, "no third restart: the script gives up and falls back");
     await emit("native.exited", { exitCode: 1, signal: null, outcome: "down" });
     // Kettu kept it down: no immediate restart.
@@ -428,71 +784,80 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
   }
 });
 
-test("N-011 the panel draws the native card only when the companion answered, and its copy button asks the script", async () => {
-  // The card lives in panel.js; the pure DOM check runs in panel.test.js (mini DOM).  Here the
-  // wording and the model contract are checked.
-  const model = require("../sh.kettu/ui/panel-model.js");
-  assert.equal(typeof model.createModel("zh-CN").t("nativeTitle"), "string");
-  for (const key of ["nativeTitle", "nativeThis", "nativeCopyIp", "nativePortCheck", "nativeExportMd", "nativeImportDone"]) {
-    assert.notEqual(model.TEXT.zh[key], undefined, key);
-    assert.notEqual(model.TEXT.en[key], undefined, key);
+test("A sent export without confirmation reports once on timeout or exit and ignores late success", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  const listeners = new Map(), writes = [], replies = [];
+  const frame = "c".repeat(32);
+  const file = require.resolve("../sh.kettu/main.js");
+  globalThis.kettu = {
+    on(name, fn) { listeners.set(name, fn); },
+    async call(name, arg) {
+      if (name === "settings.get") return arg === "origin" ? "http://192.0.2.10:3430" : "";
+      if (name === "settings.secret") return "test-key";
+      if (name === "network.fetch") return { status: 200, headers: {}, body: JSON.stringify(QUOTAS) };
+      if (name === "native.send") writes.push(arg);
+      if (name === "ui.postMessage") replies.push(arg);
+      return null;
+    }
+  };
+  delete require.cache[file];
+  t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
+  require(file);
+  const copy = listeners.get("ui.message")({ view: "dashboard", frame, message: { type: "native", op: "copy", text: "fixture", token: "copy" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes[0].type, "copy");
+  t.mock.timers.tick(4000);
+  await copy;
+  assert.equal(replies[0].error, "COPY_UNCONFIRMED");
+  for (const token of ["timeout", "exit"]) {
+    const pending = listeners.get("ui.message")({ view: "dashboard", frame, message: { type: "native", op: "export", module: "quotas", token } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.length, replies.length + 1);
+    const write = writes.at(-1);
+    assert.equal(write.type, "writeFile");
+    if (token === "exit") await listeners.get("native.exited")({ outcome: "down" });
+    else t.mock.timers.tick(9000);
+    assert.deepEqual(await pending, { sent: true });
+    await listeners.get("native.message")({ message: { type: "reply", id: write.id, ok: true, data: { path: write.name, bytes: 42 } } });
+    t.mock.timers.tick(10000);
+    assert.deepEqual(replies.filter(r => r.token === token).map(r => [r.ok, r.error]), [[false, "EXPORT_UNCONFIRMED"]]);
   }
-  const { mountPanel } = require("./support/mini-dom.js");
-  const source = fs.readFileSync(path.join(ROOT, "sh.kettu", "ui", "panel.js"), "utf8");
-  const boot = () => mountPanel({ model, source });
-  const state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { skill: "", mcp: "", memory: "" } };
-  const base = { type: "panel", ok: true, module: "quotas", query: "", state, status: null, at: "2026-12-25T10:00:00.000Z", groups: [] };
-  // Without native data the card is absent.
-  const plain = boot();
-  plain.sendPanel(base);
-  assert.equal(plain.doc.querySelector(".native-card"), null, "no native card without a companion");
-  assert.equal(plain.doc.querySelector("main").textContent.includes("This computer") || plain.doc.querySelector("main").textContent.includes("本机地址"), false);
-  // With native data the card shows the LAN address and its buttons; copy posts a native op to the script.
-  const page = boot();
-  page.sendPanel({ ...base, native: {
-    version: 1, available: true, companion: true,
-    lan: { hostname: "my-pc", ipv4: "192.168.1.20", addresses: ["192.168.1.20", "10.0.0.7"], loopback: "127.0.0.1" },
-    proxy: { httpProxy: "http://127.0.0.1:7890", httpsProxy: "", noProxy: "localhost", system: { enabled: true, server: "127.0.0.1:7890", autoConfig: "" } },
-    health: { origin: "http://192.0.2.10:3430", reachable: true, status: 401, magpie: true, latencyMs: 3, reason: "" }
-  } });
-  const card = page.doc.querySelector(".native-card");
-  assert.ok(card, "the native card is drawn when the companion answered");
-  const cardText = card.textContent;
-  assert.match(cardText, /my-pc · 192\.168\.1\.20/);
-  assert.match(cardText, /127\.0\.0\.1:7890/);
-  const copy = page.doc.querySelector('button[data-act="native-copy"][data-copy="192.168.1.20"]');
-  assert.ok(copy, "a copy-IP button exists");
-  page.fire(copy, "click", { bubbles: true });
-  const sent = page.posted.find((m) => m.type === "native");
-  assert.ok(sent, "copy asks the script for the native op");
-  assert.equal(sent.op, "copy");
-  assert.equal(sent.text, "192.168.1.20");
-  // Export button posts an export op for the current module.
-  const exportMd = page.doc.querySelector('button[data-act="native-export"][data-format="md"]');
-  assert.ok(exportMd);
-  page.fire(exportMd, "click", { bubbles: true });
-  const exp = page.posted.filter((m) => m.type === "native").pop();
-  assert.equal(exp.op, "export");
-  assert.equal(exp.module, "quotas");
-  assert.equal(exp.format, "md");
-  // Export reply echoes the token and settles into the card; the script echoes it too.
-  assert.ok(exp.token, "the panel sends a token with each native op");
-  page.sendPanel({ type: "native", op: "export", token: exp.token, ok: true, path: "C:\\Downloads\\x.md", module: "quotas" });
-  return Promise.resolve().then(() => new Promise((r) => setTimeout(r, 0))).then(() => {
-    assert.match(page.doc.querySelector(".native-card").textContent, /x\.md|已保存|Exported/);
-    // A port check posts its op and settles the answer into the card (token correlated).
-    const num = page.doc.querySelector(".native__num");
-    assert.ok(num, "the port number input exists");
-    num.value = "3430";
-    const probeBtn = page.doc.querySelector('button[data-act="native-port-check"]');
-    page.fire(probeBtn, "click", { bubbles: true });
-    const portOp = page.posted.filter((m) => m.type === "native").pop();
-    assert.equal(portOp.op, "portCheck");
-    assert.equal(portOp.port, 3430);
-    assert.ok(portOp.token);
-    page.sendPanel({ type: "native", op: "portCheck", token: portOp.token, ok: true, result: { port: 3430, host: "127.0.0.1", open: true, latencyMs: 2 } });
-    return Promise.resolve().then(() => new Promise((r) => setTimeout(r, 0)));
-  }).then(() => {
-    assert.match(page.doc.querySelector(".native-card").textContent, /3430 · 端口已开放/);
-  });
+});
+
+test("M03 --check compares in isolation, reporting a missing or stale target without repairing it", () => {
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "magpie-check-"));
+  const file = path.join(dir, "plugins/magpie-gateway/sh.kettu/bin", path.basename(BIN));
+  try {
+    fs.mkdirSync(path.join(dir, "scripts"));
+    fs.copyFileSync(path.join(ROOT, "../../scripts/build-native.mjs"), path.join(dir, "scripts/build-native.mjs"));
+    fs.cpSync(path.join(ROOT, "../../native"), path.join(dir, "native"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "plugins/magpie-gateway"), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, "plugin.json"), path.join(dir, "plugins/magpie-gateway/plugin.json"));
+    const run = (...flags) => spawnSync(process.execPath, [path.join(dir, "scripts/build-native.mjs"), "--all", ...flags], { encoding: "utf8" });
+    const missing = run("--check");
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /ENOENT/);
+    assert.ok(!fs.existsSync(path.dirname(file)));
+    const build = run();
+    assert.equal(build.status, 0, build.stderr);
+    const stamp = fs.statSync(file).mtimeMs;
+    assert.equal(run("--check").status, 0);
+    assert.equal(fs.statSync(file).mtimeMs, stamp);
+    fs.appendFileSync(file, "stale");
+    const expected = fs.readFileSync(file);
+    const stale = run("--check");
+    assert.notEqual(stale.status, 0);
+    assert.match(stale.stderr, /outdated native program/);
+    assert.deepEqual(fs.readFileSync(file), expected);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("M15 status does not wait for hung diagnostics beyond its remaining budget", async () => {
+  const { api } = makeHarness();
+  const start = Date.now();
+  const view = await api.viewData("status", {}, { deadline: start + 40, nativeRead: new Promise(() => {}) });
+  assert.ok(Date.now() - start < 500);
+  assert.equal(view.badges[0].text, "已连接");
+  assert.equal(view.fields.some(field => field.label === "本机探测"), false);
 });

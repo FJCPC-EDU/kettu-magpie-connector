@@ -4,3 +4,9 @@ config/*.local.json
 # Node
 node_modules/
 npm-debug.log*
+
+# Build the local Tier 3 program from source before testing or installing.
+/plugins/magpie-gateway/sh.kettu/bin/*.exe
+
+# Verified Marketplace staging directories
+/dist/

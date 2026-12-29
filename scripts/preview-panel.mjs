@@ -325,9 +325,15 @@ const stub = `
   }
 
   const listeners = [];
-  const emit = (message) => setTimeout(() => listeners.forEach((fn) => fn(message)), 15);
   function handle(message) {
     if (!message || typeof message !== "object") return;
+    const emit = (reply) => {
+      if (reply.type === "panel") reply.seq = message.seq;
+      reply.prefSeq = message.prefSeq;
+      setTimeout(() => listeners.forEach((fn) => fn(reply)), 15);
+    };
+    const next = message.state || {};
+    if ((message.type === "route" || message.type === "state") && (next.currency === "usd" || next.currency === "cny")) state.currency = next.currency;
     if (message.type === "ready") {
       emit(messageFor(state.module, state.query[state.module] || ""));
     } else if (message.type === "route") {
@@ -337,9 +343,7 @@ const stub = `
       if (route.source) emit(messageFor("skill-source", ""));
       else emit(messageFor(state.module, message.query || ""));
     } else if (message.type === "state") {
-      const next = message.state || {};
       if (next.mode === "used" || next.mode === "remaining") state.mode = next.mode;
-      if (next.currency === "usd" || next.currency === "cny") state.currency = next.currency;
       if (typeof next.auto === "boolean") state.auto = next.auto;
       if (typeof next.onlyWarn === "boolean") state.onlyWarn = next.onlyWarn;
       if (typeof next.pinned === "string") state.pinned = next.pinned;

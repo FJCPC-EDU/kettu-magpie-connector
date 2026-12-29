@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.0-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.0"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.3-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.2"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -45,6 +45,8 @@
 <a id="安装"></a>
 
 ## 安装
+
+从本仓库安装或测试前，在仓库根目录用 Go 1.21+ 和 Node.js 执行 `npm run build:native -- --all`。Git 只保存源码，不保存 Windows x64 可执行文件。用 `npm run build:native -- --all --check` 可在临时目录重新构建并逐字节比对，缺失或不同会报错，绝不改写待检文件。
 
 1. 在 Kettu 的「市场」里搜索 **Magpie** 并安装；或在「市场 → 已安装」里选择从文件夹安装，指向本仓库的 `plugins/magpie-gateway` 目录。
 2. 打开该插件的设置，填写**网关地址**和**网关 API 密钥**，然后点击保存。
@@ -128,7 +130,7 @@
 - 插件声明 `tools`、`network.custom`、`network:open.er-api.com`、`prompt.attach`、`sessions.summary`、`sessions.content`、`providers.read`、`providers.register`、`background` 与 `extensions.register` 权限：网关请求只会访问你在设置里填写的那个网关地址（不跟随重定向，正文响应限制为 256 KiB）；只有在面板选择人民币显示时，才会向 `open.er-api.com` 请求美元兑人民币汇率（不携带任何密钥），失败时使用 7.2 的默认汇率。`prompt.attach`、`sessions.summary` 与 `sessions.content` 只用于 `session.beforeSend` 钩子：查找消息里的 Magpie 与技能名并把匹配技能的 `SKILL.md` 附加到消息；在项目会话的首条消息（以及之后与记忆相关、间隔较久的消息）附加一条简短的 Magpie 项目标签提示，告诉智能体该项目记忆应带的标签。消息原文不会保存或发往别处，只有匹配到的技能名发给已配置的网关。`providers.read` / `providers.register` 只用于把网关模型注册为 Kettu 本地模型服务商（密钥仍来自插件设置）；`background` 用于按分钟自动注入；`extensions.register` 只用于向 Kettu 注册 `/命令`，不安装本地 MCP 服务器或 Skill。
 - 网关密钥只放在发往该网关的 `Authorization` 请求头里，不会出现在界面、日志或工具返回值中；`list_quotas` 工具不包含账号名称。
 - 面板视图只发只读请求；`invoke_model` 与 `call_mcp` 可能消耗额度或调用外部服务。插件不改网关设置。当你把 Magpie 记忆选为 Kettu 记忆后端后，Kettu 自己的记忆工具（`remember`、`update_memory`、`forget_memory` 等）会通过插件读写 Magpie 共享记忆。
-- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带一个 Tier 3 小型原生伴随程序（Go 编写，源码在 `native/magpie-companion/`，以 MIT 发布；程序在 `sh.kettu/bin/`，按需 `native.start` 启动）。原生程序不持有账号密钥，不调用 shell，不安装或启动其它程序，只在以下场景工作：面板「本机」卡显示本机局域网地址/代理状态/网关健康探测（仅本机与局域网回环连接，不带密钥）；你点击「导出」时把当前模块写成 Markdown/JSON 到设置中选定的文件夹（默认「下载」，单个文件 ≤ 约 200 KB）；你点击「导入」时读取设置中选择的本地 UTF-8 文本文件（≤ 200 KB，仅显示预览，不安装到本机）；你点击「复制」时写入系统剪贴板。没有定时器，关闭插件/Kettu 时随脚本一起退出。缺少原生程序或启动失败时自动退回纯沙箱逻辑，现有功能不变。
+- 插件在 Kettu 的 QuickJS 沙箱中运行（Tier 2），并附带一个 Tier 3 小型原生伴随程序（Go 编写，源码在 `native/magpie-companion/`，以 MIT 发布；程序在 `sh.kettu/bin/`，按需 `native.start` 启动）。原生程序不持有账号密钥，不调用 shell，不安装或启动其它程序。状态视图可显示局域网地址和不带密钥的网关探测结果。没有定时器，关闭插件/Kettu 时随脚本一起退出。缺少原生程序或启动失败时自动退回纯沙箱逻辑，现有功能不变。
 
 ## 工具
 
@@ -164,7 +166,7 @@
 
 ## 已知限制
 
-- 原生程序目前只随包提供 Windows x64 版本（`sh.kettu/bin/magpie-companion-win32-x64.exe`）；在 Linux/macOS 上清单没有对应程序，Kettu 不会启动它，插件自动使用沙箱逻辑。原生程序按 `path` 指向插件内文件，仅适用于本地/文件夹安装；发布到 Marketplace 需要改用 GitHub Release 的 url/sha256/size（本次不发布）。受发布包 10 MB 体积限制，没有随包附带 Linux 交叉编译版本（源码在 `native/magpie-companion/`，可用 `node scripts/build-native.mjs` 自行构建并在清单中增加对应 `programs` 条目）。
+- 原生程序仅支持 Windows x64。文件夹安装使用本地构建的 `path`；市场包引用同仓库 GitHub Release 的原生程序，由 GitHub Actions 出具构建证明，固定下载地址、SHA-256 和字节数。其他平台自动回退到沙箱逻辑。见[发布与核验流程](docs/release.md)。
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；原生回退列表只使用 Kettu 支持的文字和原生圆角标签（HTML 面板是插件自己的页面，不受此限制）。
 - HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；插件详情页的「状态」是 Kettu 原生 `detail` 视图；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（只有一个槽位 `quota-status`，条目不带 `icon` 覆盖，使用槽位清单里的 Magpie 单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 合并成一行，进度条与颜色取已用最多的窗口；刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；状态条选择“不显示”时隐藏；未配置网关时自动隐藏。
 - 原生回退列表 `dashboard-list` 里，除额度外模型、用量、Skill、MCP 与记忆每页显示 10 条；HTML 面板不分页，一次列出网关返回的全部行。
@@ -172,11 +174,11 @@
 - 项目记忆标签：通过 Kettu 记忆后端写入项目层时，插件自动加 `kettu` 与 `kettu-project-<projectKey>` 标签；全局层只加 `kettu`。智能体若直接使用 Kettu 外的 Magpie `memory_save` 工具写作，不会经过插件，因而默认没有项目标签；插件会在项目会话的首条消息附加一条提示（之后仅在记忆相关消息且间隔 30 分钟以上再次提示），告诉智能体该会话的项目标签，要求它在调用 Magpie `memory_save` 时传入同一标签。已有的历史全局记忆不会自动改写；面板显示项目标签时，`kettu-project-p-<哈希>` 这类可移植键在不知道项目名时直接显示键名而不是只显示 `p`。
 - Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。
-- 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 300 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16 KB、合计 32 KB，插件最多识别 5 个并列技能。
+- 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 300 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16000 字符、合计 32000 字符（含项目标签提示），插件最多识别 5 个并列技能。
 - “查找”是各列表第一行的固定行（不在底部动作里）；底部依次是六个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表把“返回 Skill”放在最前，再“清除查找”和翻页）。
 - 手机端按 Kettu 手机端源码适配，没有在真机上目测；HTML 面板能否在手机端绘制取决于该端是否声明支持自定义页面，未确认前不作承诺，不支持的端显示原生回退列表 `dashboard-list`。
 - 面板刷新由 Kettu 控制：点击右上角刷新会重新读取；HTML 面板的“自动刷新”开关打开后每分钟由页面自己请求一次新读数。
-- Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；插件通过「一键注入」、后台按分钟自动注入以及面板刷新时的重新注册来更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。Kettu 的系统级灵动岛与托盘面板仅 macOS 提供，本插件不显示面板内灵动岛；macOS 上通过 `island.item` 槽位（id `quota-island`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）在 Kettu 灵动岛显示同一条额度，Windows 不显示该槽位；输入框下方使用原生 `statusbar.item` 状态条显示固定供应商的额度。
+- Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；面板刷新只读，插件仅通过「一键注入」或后台按分钟自动注入更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。Kettu 的系统级灵动岛与托盘面板仅 macOS 提供，本插件不显示面板内灵动岛；macOS 上通过 `island.item` 槽位（id `quota-island`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）在 Kettu 灵动岛显示同一条额度，Windows 不显示该槽位；输入框下方使用原生 `statusbar.item` 状态条显示固定供应商的额度。
 - 命令映射会在首次加载、面板打开与 Skill/MCP 刷新时同步 Library 的技能和 MCP 服务；同名 Skill 取第一个，名称不合法的自动跳过并生成 `mcp-<服务名>`。命令只引导智能体调用插件的网关工具，不下载或安装本机 Skill/MCP 服务器；若要直接把 Magpie MCP 挂进 Kettu，请在 Kettu 的 MCP 库手动添加 Streamable HTTP 服务器：URL 填 `http://<网关地址>/mcp/magpie/hub`，请求头填 `Authorization: Bearer <网关密钥>`。
 
 <a id="kettu-memory"></a>
@@ -202,16 +204,18 @@ Magpie 的 scope 不使用（Docker 部署下只有「所有地方」）；通�
 ## 开发与测试
 
 ```sh
+npm ci
+npm run build:native -- --all
 npm test
 npm run typecheck
 npm run validate
 ```
 
-- `npm test`：本地 mock 的契约、视图、面板、注入与 Tier 3 原生测试（`plugins/magpie-gateway/test/`，144 项），不访问网络；`test/native.test.js` 在 Windows 上会用随包 exe 做协议/导出实测。
+- `npm test`：本地 mock 的契约、视图、面板、注入与 Tier 3 原生测试（`plugins/magpie-gateway/test/`），不访问真实网关；`test/native.test.js` 在 Windows 上会用随包 exe 做协议/导出实测。
 - `npm run typecheck`：用 JSDoc 对插件入口和源码做 TypeScript 检查。
 - `npm run validate`：扫描 `plugins/magpie-gateway` 目录，检查 manifest、权限、native 程序、文件路径、大小、疑似密钥和图标格式。
 - `npm run build:native`（或 `node scripts/build-native.mjs --all`）：用 Go 重新构建 `native/magpie-companion` 并写入 `plugins/magpie-gateway/sh.kettu/bin/`；Go 单测：`cd native/magpie-companion && go test ./...`。
-- 原生程序协议：脚本与程序各写一行 JSON。程序启动后写 `{"type":"hello","program":"magpie-companion","version":"0.22.0",...}`；脚本发送 `{"id":"n1","type":"lan"|"probe"|"gatewayProbe"|"proxy"|"portIsFree"|"writeFile"|"readFile"|"copy",...}`，程序回 `{"type":"reply","id":"n1","ok":true,"data":{...}}` 或 `{"type":"reply","id":"n1","ok":false,"error":{"code":"...","message":"..."}}`；未知类型不回包，非 JSON 行只写 stderr（进插件日志）。脚本只把 `lan`、`proxy`、`gatewayProbe`、`probe`、`portIsFree`、`writeFile`、`readFile`、`copy` 列入允许清单，`native.send` 带 4 秒超时，`native.exited` 后按 1 秒、2 秒有限退避最多重启 2 次（`down`/`stopped` 不重启，下次用户操作时重试）。
+- 原生程序协议：脚本与程序各写一行 JSON。程序启动后写 `{"type":"hello","program":"magpie-companion","version":"0.22.2",...}`；脚本发送 `{"id":"n1","type":"lan"|"probe"|"gatewayProbe"|"proxy"|"portIsFree"|"writeFile"|"readFile"|"copy",...}`，程序回 `{"type":"reply","id":"n1","ok":true,"data":{...}}` 或 `{"type":"reply","id":"n1","ok":false,"error":{"code":"...","message":"..."}}`；未知类型不回包，非 JSON 行只写 stderr（进插件日志）。脚本只把 `lan`、`proxy`、`gatewayProbe`、`probe`、`portIsFree`、`writeFile`、`readFile`、`copy` 列入允许清单，`native.send` 带 4 秒超时，`native.exited` 后按 1 秒、2 秒有限退避最多重启 2 次（`down`/`stopped` 不重启，下次用户操作时重试）。
 
 `plugins/magpie-gateway/sh.kettu/main.js` 是 Kettu 沙箱实际运行的入口；`plugins/magpie-gateway/src/` 是 Node 开发适配器，不会作为沙箱入口加载。`scripts/` 下的真实网关脚本（`e2e-magpie-gateway.js`、`simulate-kettu-views.js`）只读访问网关，需要本地 `config/magpie-gateway.local.json`（含网关地址与密钥，已被 `.gitignore` 排除，不随仓库发布）。更多设计说明见 [`docs/views-and-models.md`](./docs/views-and-models.md)。
 

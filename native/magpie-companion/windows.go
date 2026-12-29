@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -68,16 +69,41 @@ var (
 	procRegOpenKeyExW    = advapi32.NewProc("RegOpenKeyExW")
 	procRegQueryValueExW = advapi32.NewProc("RegQueryValueExW")
 	procRegCloseKey      = advapi32.NewProc("RegCloseKey")
-	procOpenClipboard    = user32.NewProc("OpenClipboard")
-	procCloseClipboard   = user32.NewProc("CloseClipboard")
-	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
-	procSetClipboardData = user32.NewProc("SetClipboardData")
-	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
-	procGlobalLock       = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
-	procGlobalFree       = kernel32.NewProc("GlobalFree")
 	procMoveMemory       = kernel32.NewProc("RtlMoveMemory")
+	procCreateWindow     = user32.NewProc("CreateWindowExW")
 )
+
+type clipboardCall func(...uintptr) (uintptr, uintptr, error)
+
+type clipboardAPI struct {
+	alloc, lock, unlock, free clipboardCall
+	open, empty, set, close   clipboardCall
+	owner                     func() uintptr
+	destroy                   clipboardCall
+	fill                      func(uintptr, []uint16)
+}
+
+var clipboard = clipboardAPI{
+	alloc:  kernel32.NewProc("GlobalAlloc").Call,
+	lock:   kernel32.NewProc("GlobalLock").Call,
+	unlock: kernel32.NewProc("GlobalUnlock").Call,
+	free:   kernel32.NewProc("GlobalFree").Call,
+	open:   user32.NewProc("OpenClipboard").Call,
+	empty:  user32.NewProc("EmptyClipboard").Call,
+	set:    user32.NewProc("SetClipboardData").Call,
+	close:  user32.NewProc("CloseClipboard").Call,
+	// EmptyClipboard with a NULL owner can make SetClipboardData fail. Use a message-only window.
+	owner: func() uintptr {
+		const hwndMessage = ^uintptr(2) // HWND_MESSAGE (-3)
+		class, _ := syscall.UTF16PtrFromString("STATIC")
+		hwnd, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+		return hwnd
+	},
+	destroy: user32.NewProc("DestroyWindow").Call,
+	fill: func(ptr uintptr, text []uint16) {
+		procMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)*2))
+	},
+}
 
 const (
 	cfUnicodeText = 13
@@ -91,37 +117,48 @@ func setClipboardText(text string) error {
 	if err != nil || len(utf16) == 0 {
 		return errors.New("text cannot be put on the clipboard")
 	}
-	// OpenClipboard can fail briefly while another program holds it; try a few times.
-	var opened uintptr
-	for attempt := 0; attempt < 8; attempt++ {
-		opened, _, _ = procOpenClipboard.Call(0)
-		if opened != 0 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if opened == 0 {
-		return errors.New("clipboard is busy")
-	}
-	defer procCloseClipboard.Call()
-	procEmptyClipboard.Call()
-	size := uintptr(len(utf16) * 2)
-	mem, _, _ := procGlobalAlloc.Call(gmemMoveable, size)
+	return clipboard.put(utf16)
+}
+
+func (c clipboardAPI) put(text []uint16) error {
+	mem, _, _ := c.alloc(gmemMoveable, uintptr(len(text)*2))
 	if mem == 0 {
 		return errors.New("clipboard memory unavailable")
 	}
-	ptr, _, _ := procGlobalLock.Call(mem)
+	defer func() {
+		if mem != 0 {
+			c.free(mem)
+		}
+	}()
+	ptr, _, _ := c.lock(mem)
 	if ptr == 0 {
-		procGlobalFree.Call(mem)
 		return errors.New("clipboard memory unavailable")
 	}
-	// Copy through RtlMoveMemory so no uintptr is turned back into a Go pointer.
-	procMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&utf16[0])), size)
-	procGlobalUnlock.Call(mem)
-	if handle, _, _ := procSetClipboardData.Call(cfUnicodeText, mem); handle == 0 {
-		procGlobalFree.Call(mem)
-		return errors.New("clipboard refused the text")
+	c.fill(ptr, text)
+	// The final successful GlobalUnlock returns zero with ERROR_SUCCESS.
+	if locked, _, err := c.unlock(mem); locked != 0 || err != syscall.Errno(0) {
+		return errors.New("clipboard memory unlock failed")
 	}
-	// The clipboard owns mem now; it must not be freed here.
-	return nil
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	owner := c.owner()
+	if owner == 0 {
+		return errors.New("clipboard owner unavailable")
+	}
+	defer c.destroy(owner)
+	for attempt := 0; attempt < 8; attempt++ {
+		if opened, _, _ := c.open(owner); opened != 0 {
+			defer c.close()
+			if emptied, _, _ := c.empty(); emptied == 0 {
+				return errors.New("clipboard could not be emptied")
+			}
+			if handle, _, _ := c.set(cfUnicodeText, mem); handle == 0 {
+				return errors.New("clipboard refused the text")
+			}
+			mem = 0 // SetClipboardData transferred ownership to Windows.
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return errors.New("clipboard is busy")
 }
