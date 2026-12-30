@@ -102,7 +102,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.2";
+const PLUGIN_VERSION = "0.22.4";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */

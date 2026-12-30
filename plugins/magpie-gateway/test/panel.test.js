@@ -715,44 +715,21 @@ test("P-018 a hidden page sends no debounced search and applies locale, search a
   assert.equal(page.doc.stats.mutations > 0, true);
 });
 
-test("P-018 native results wait for visibility before rendering", async () => {
-  const page = bootPanel();
-  page.sendPanel(panelMessage("quotas", "", { groups: [], native: { available: true, lan: { ipv4: "192.0.2.1" } } }));
-  for (const [act, result, expected] of [
-    ["native-export", { path: "fixture.md" }, /fixture\.md/],
-    ["native-import", { name: "fixture.txt", bytes: 7, text: "preview" }, /preview/],
-    ["native-port-check", { result: { port: 3425, open: true } }, /3425 · 端口已开放/],
-    ["native-copy", { ok: false, error: "COPY_FAILED" }, /复制失败/]
-  ]) {
-    if (act === "native-port-check") page.doc.querySelector(".native__num").value = "3425";
-    const before = page.posted.length;
-    page.fire(page.doc.querySelector(`[data-act="${act}"]`), "click", { bubbles: true });
-    assert.equal(page.posted.length, before + 1);
-    const { token } = page.posted.at(-1);
-    assert.ok(token);
-    page.hide();
-    page.doc.resetMutations();
-    page.sendPanel({ type: "native", token, ok: true, ...result });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(page.doc.stats.mutations, 0, act);
-    page.show();
-    assert.match(page.doc.querySelector(".native-card").textContent, expected);
-  }
-});
-
-test("Copy distinguishes refusal, unconfirmed replies and timeout in both locales", async () => {
-  const page = bootPanel({ locale: "en" });
-  page.sendPanel(panelMessage("quotas", "", { groups: [], native: { available: true, lan: { ipv4: "192.0.2.1" } } }));
-  const card = page.doc.querySelector(".native-card");
-  for (const error of ["COPY_FAILED", "COPY_UNCONFIRMED", "timeout", ""]) {
-    page.fire(page.doc.querySelector('[data-act="native-copy"]'), "click", { bubbles: true });
-    if (error === "timeout") { page.emitLocale("zh-CN"); page.win.runTimeouts(); }
-    else page.sendPanel({ type: "native", token: page.posted.at(-1).token, ok: !error, error });
-    await new Promise(resolve => setImmediate(resolve));
-    if (error === "COPY_FAILED") assert.match(card.textContent, /Copy failed/);
-    else if (error === "COPY_UNCONFIRMED") assert.match(card.textContent, /Copy not confirmed/);
-    else if (error) assert.match(card.textContent, /复制结果未确认/);
-    else assert.doesNotMatch(card.textContent, /复制失败|未确认|Copy failed|not confirmed/);
+test("All panel modules ignore inline and delayed companion data in both locales", () => {
+  const native = { available: true, lan: { hostname: "fixture-pc", ipv4: "192.0.2.1" }, health: { reachable: false } };
+  for (const locale of ["zh-CN", "en"]) {
+    for (const module of ["quotas", "usage", "models", "skill", "mcp", "memory"]) {
+      const page = bootPanel({ locale });
+      const seq = page.readies()[0].seq;
+      page.sendPanel(panelMessage(module, "", { seq, native, groups: [], models: [], entries: [], items: [] }));
+      const main = page.doc.querySelector("main");
+      assert.ok(main.textContent, module);
+      assert.equal(page.doc.querySelector(".native-card"), null);
+      assert.doesNotMatch(main.textContent, /本机|This computer|Local address|fixture-pc|网关探测|Gateway probe|端口探测|Port check|导出 Markdown|Export Markdown|导入文本|Import text/);
+      const before = main.textContent;
+      page.sendPanel({ type: "nativeStatus", seq, native });
+      assert.equal(main.textContent, before);
+    }
   }
 });
 
@@ -849,25 +826,22 @@ test("Leaving Models drops the queued refresh and a late write cannot navigate b
   assert.equal(page.doc.querySelector(".inject"), null);
 });
 
-test("A module switch removes stale injection and export controls while Memory loads", () => {
+test("A module switch removes stale injection controls while Memory loads", () => {
   const page = bootPanel();
-  page.sendPanel(panelMessage("models", "", { models: [], inject: { protocol: "chat" }, native: { available: true } }));
+  page.sendPanel(panelMessage("models", "", { models: [], inject: { protocol: "chat" } }));
   const inject = page.doc.querySelector('[data-op="inject"]');
-  const save = page.doc.querySelector('[data-act="native-export"]');
-  assert.ok(inject && save);
+  assert.ok(inject);
   page.fire(page.doc.querySelector('.tab[data-module="memory"]'), "click", { bubbles: true });
   const next = page.routes().at(-1);
   assert.equal(next.route.module, "memory");
   assert.equal(page.doc.querySelector('[data-op="inject"]'), null);
-  assert.equal(page.doc.querySelector('[data-act="native-export"]'), null);
   page.fire(inject, "click", { bubbles: true });
-  page.fire(save, "click", { bubbles: true });
   assert.equal(page.posted.at(-1), next);
   page.sendPanel(panelMessage("memory", "", { seq: next.seq, entries: [{ id: "m_ok", text: "current memory" }] }));
   assert.match(page.doc.querySelector("main").textContent, /current memory/);
 });
 
-test("Gateway errors keep Retry and local diagnostics, but do not offer stale exports", () => {
+test("Gateway errors keep Retry without local diagnostics", () => {
   const page = bootPanel();
   const seq = page.readies()[0].seq;
   const button = act => page.doc.querySelector(`button[data-act="${act}"]`);
@@ -875,35 +849,12 @@ test("Gateway errors keep Retry and local diagnostics, but do not offer stale ex
   assert.ok(button("retry"));
   assert.equal(page.doc.querySelector(".native-card"), null);
   page.sendPanel({ type: "nativeStatus", seq, native: { available: true, health: { reachable: false } } });
-  assert.match(page.doc.querySelector(".native-card").textContent, /网关不可达/);
-  assert.equal(button("native-export"), null);
-  page.doc.querySelector(".native__num").value = "3425";
-  page.fire(button("native-port-check"), "click", { bubbles: true });
-  assert.equal(page.posted.at(-1).op, "portCheck");
+  assert.equal(page.doc.querySelector(".native-card"), null);
   page.fire(button("retry"), "click", { bubbles: true });
   const retry = page.refreshes().at(-1);
   assert.equal(retry.route.module, "quotas");
   page.sendPanel(panelMessage("quotas", "", { seq: retry.seq, groups: [] }));
-  assert.ok(button("native-export"));
   assert.equal(button("retry"), null);
-});
-
-test("Refresh clears old health and ignores late diagnostics independently of navigation", () => {
-  const page = bootPanel();
-  const ready = page.readies()[0].seq;
-  page.sendPanel(panelMessage("quotas", "", { seq: ready, groups: [] }));
-  const health = (seq, reachable) => page.sendPanel({ type: "nativeStatus", seq, native: { available: true, health: { reachable, magpie: true, status: 401, latencyMs: 4 } } });
-  health(ready, false);
-  const card = page.doc.querySelector(".native-card");
-  assert.match(card.textContent, /网关不可达/);
-  page.fire(page.doc.getElementById("refresh"), "click", { bubbles: true });
-  const seq = page.refreshes()[0].seq;
-  assert.doesNotMatch(card.textContent, /网关不可达/);
-  page.sendPanel(panelMessage("quotas", "", { seq, groups: [] }));
-  health(seq, true);
-  health(ready, false);
-  assert.match(card.textContent, /Magpie 网关可达/);
-  assert.doesNotMatch(card.textContent, /网关不可达/);
 });
 
 test("P-019 in-flight search replies settle while hidden and stale ones never replace newer input or the last search", () => {
@@ -1137,7 +1088,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.2");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.4");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
 
     // M20: the hint must not consume a slot or a notification when the skills fill the budget.
@@ -1482,4 +1433,36 @@ test("M13 output already includes reasoning in the summary, shares and spark val
   assert.equal(zh.usageTiles(data, "usd").find(t => t.label === "Token").value, "35");
   assert.equal(zh.usageRows(data, "usd")[0].tokenShare, 100);
   assert.equal(model.tokenTotal(row), 35);
+});
+
+test("local search matches terms within one row and keeps totals unfiltered", () => {
+  const ui = model.createModel("zh-CN");
+  const models = [{ provider: "Acme", name: "Alpha", capabilities: "工具", calls: 1 }, { provider: "Beta", name: "Alpha" }];
+  assert.deepEqual(ui.filterModels(models, " 工具  ACME　alpha "), [models[0]]);
+  assert.deepEqual(ui.filterModels(models, "Beta 工具"), []);
+  const rows = ui.usageRows({ summary: { calls: 4 }, models }, "usd", "alpha acme");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].callsShare, 25);
+  const group = { name: "Acme", items: [{ name: "Tom", bars: [{ name: "weekly" }] }, { name: "Ada", bars: [{ name: "daily" }] }] };
+  assert.equal(ui.visible(group, { query: "Acme Ada daily" }).items.length, 1);
+  assert.equal(ui.visible(group, { query: "Tom daily" }).show, false);
+});
+
+test("local queries survive tab changes, stay off routes and clear independently", () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("quotas", "", { groups: [] }));
+  const tab = module => page.fire(page.doc.querySelector('.tab[data-module="' + module + '"]'), "click", { bubbles: true });
+  const value = () => page.doc.getElementById("search").value;
+  page.type("private account");
+  tab("usage");
+  assert.equal(value(), "");
+  page.type("model name");
+  tab("quotas");
+  assert.equal(value(), "private account");
+  page.fire(page.doc.getElementById("search-clear"), "click", { bubbles: true });
+  tab("usage");
+  assert.equal(value(), "model name");
+  tab("quotas");
+  assert.equal(value(), "");
+  assert.doesNotMatch(JSON.stringify(page.routes()), /private account|model name/);
 });

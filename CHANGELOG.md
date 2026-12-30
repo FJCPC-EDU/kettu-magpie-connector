@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.22.4 — 多关键词查找与栏目切换（2026-12-31）
+
+- 额度、用量和模型支持用空格组合关键词。例如在模型页输入 `OpenAI 工具`，可同时按供应商和能力查找。英文不区分大小写，也支持连续空格和全角空格。
+- 三个栏目分别记住当前面板内的查找词。切换回来可继续查看，清除时只影响当前栏目。查找词不发往网关，关闭面板后不持久保存。
+- 额度按同一供应商、账号和窗口逐层匹配，避免把不同账号的关键词拼在一起。用量占比仍以全部用量为基准。
+- 整合 0.22.3 的面板清理，移除六个栏目及网关错误页中的「本机」卡片，保留原生伴随程序和状态视图。
+
+## 0.22.3 — Panel cleanup
+
+- Removed the “This computer” card and its controls from all six panel tabs and gateway error screens. The native companion and status view are unchanged.
+
 ## 0.22.2 — Request attribution and native release
 
 - Derive the gateway User-Agent from the trusted Kettu session client, not tool input. Send X-Magpie-Mcp-Client only to Memory. Do not forward account suffixes or session IDs.

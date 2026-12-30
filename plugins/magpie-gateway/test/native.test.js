@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.2");
+  assert.equal(manifest.version, "0.22.4");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -823,90 +823,6 @@ test("A sent export without confirmation reports once on timeout or exit and ign
     assert.deepEqual(replies.filter(r => r.token === token).map(r => [r.ok, r.error]), [[false, "EXPORT_UNCONFIRMED"]]);
   }
 });
-
-test("N-011 the panel draws the native card only when the companion answered, and its copy button asks the script", async () => {
-  // The card lives in panel.js; the pure DOM check runs in panel.test.js (mini DOM).  Here the
-  // wording and the model contract are checked.
-  const model = require("../sh.kettu/ui/panel-model.js");
-  assert.equal(typeof model.createModel("zh-CN").t("nativeTitle"), "string");
-  for (const key of ["nativeTitle", "nativeThis", "nativeCopyIp", "nativePortCheck", "nativeExportMd", "nativeImportDone"]) {
-    assert.notEqual(model.TEXT.zh[key], undefined, key);
-    assert.notEqual(model.TEXT.en[key], undefined, key);
-  }
-  const { mountPanel } = require("./support/mini-dom.js");
-  const source = fs.readFileSync(path.join(ROOT, "sh.kettu", "ui", "panel.js"), "utf8");
-  const boot = () => mountPanel({ model, source });
-  const state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { skill: "", mcp: "", memory: "" } };
-  const base = { type: "panel", ok: true, module: "quotas", query: "", state, status: null, at: "2026-12-25T10:00:00.000Z", groups: [] };
-  // Without native data the card is absent.
-  const plain = boot();
-  plain.sendPanel(base);
-  assert.equal(plain.doc.querySelector(".native-card"), null, "no native card without a companion");
-  assert.equal(plain.doc.querySelector("main").textContent.includes("This computer") || plain.doc.querySelector("main").textContent.includes("本机地址"), false);
-  // With native data the card shows the LAN address and its buttons; copy posts a native op to the script.
-  const page = boot();
-  page.sendPanel({ ...base, native: {
-    version: 1, available: true, companion: true,
-    lan: { hostname: "my-pc", ipv4: "192.168.1.20", addresses: ["192.168.1.20", "10.0.0.7"], loopback: "127.0.0.1" },
-    proxy: { httpProxy: "http://127.0.0.1:7890", httpsProxy: "", noProxy: "localhost", system: { enabled: true, server: "127.0.0.1:7890", autoConfig: "" } },
-    health: { origin: "http://192.0.2.10:3430", reachable: true, status: 401, magpie: true, latencyMs: 3, reason: "" }
-  } });
-  const card = page.doc.querySelector(".native-card");
-  assert.ok(card, "the native card is drawn when the companion answered");
-  const cardText = card.textContent;
-  assert.match(cardText, /my-pc · 192\.168\.1\.20/);
-  assert.match(cardText, /127\.0\.0\.1:7890/);
-  const copy = page.doc.querySelector('button[data-act="native-copy"][data-copy="192.168.1.20"]');
-  assert.ok(copy, "a copy-IP button exists");
-  page.fire(copy, "click", { bubbles: true });
-  const sent = page.posted.find((m) => m.type === "native");
-  assert.ok(sent, "copy asks the script for the native op");
-  assert.equal(sent.op, "copy");
-  assert.equal(sent.text, "192.168.1.20");
-  // Export button posts an export op for the current module.
-  const exportMd = page.doc.querySelector('button[data-act="native-export"][data-format="md"]');
-  assert.ok(exportMd);
-  page.fire(exportMd, "click", { bubbles: true });
-  const exp = page.posted.filter((m) => m.type === "native").pop();
-  assert.equal(exp.op, "export");
-  assert.equal(exp.module, "quotas");
-  assert.equal(exp.format, "md");
-  // Export reply echoes the token and settles into the card; the script echoes it too.
-  assert.ok(exp.token, "the panel sends a token with each native op");
-  page.sendPanel({ type: "native", op: "export", token: exp.token, ok: true, path: "C:\\Downloads\\x.md", module: "quotas" });
-  return Promise.resolve().then(() => new Promise((r) => setTimeout(r, 0))).then(() => {
-    assert.match(page.doc.querySelector(".native-card").textContent, /x\.md|已保存|Exported/);
-    // A port check posts its op and settles the answer into the card (token correlated).
-    const num = page.doc.querySelector(".native__num");
-    assert.ok(num, "the port number input exists");
-    num.value = "3430";
-    const probeBtn = page.doc.querySelector('button[data-act="native-port-check"]');
-    page.fire(probeBtn, "click", { bubbles: true });
-    const portOp = page.posted.filter((m) => m.type === "native").pop();
-    assert.equal(portOp.op, "portCheck");
-    assert.equal(portOp.port, 3430);
-    assert.ok(portOp.token);
-    page.sendPanel({ type: "native", op: "portCheck", token: portOp.token, ok: true, result: { port: 3430, host: "127.0.0.1", open: true, latencyMs: 2 } });
-    return Promise.resolve().then(() => new Promise((r) => setTimeout(r, 0)));
-  }).then(() => {
-    assert.match(page.doc.querySelector(".native-card").textContent, /3430 · 端口已开放/);
-    page.sendPanel({ type: "nativeStatus", native: { available: true, health: { reachable: true, reason: "https-tcp-only" } } });
-    assert.match(card.textContent, /仅 TCP 端口可连接，未验证网关类型/);
-    assert.doesNotMatch(card.textContent, /HTTP \?|不像 Magpie/);
-    page.fire(exportMd, "click", { bubbles: true });
-    assert.doesNotMatch(card.textContent, /x\.md/);
-    page.sendPanel({ type: "native", token: page.posted.at(-1).token, ok: false, error: "EXPORT_TOO_LARGE" });
-    return new Promise(resolve => setImmediate(resolve));
-  }).then(async () => {
-    assert.match(card.textContent, /导出失败.*UTF-8/);
-    page.fire(exportMd, "click", { bubbles: true });
-    page.win.runTimeouts();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.match(card.textContent, /未确认/);
-    assert.doesNotMatch(card.textContent, /导出失败|x\.md/);
-  });
-});
-
 
 test("M03 --check compares in isolation, reporting a missing or stale target without repairing it", () => {
   const { spawnSync } = require("node:child_process");

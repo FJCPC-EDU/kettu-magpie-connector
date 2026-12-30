@@ -23,7 +23,7 @@
   /** @type {Record<string, any>|null} */ let data = null;
   /** The compact item the composer shows, computed by the plugin's script. */
   /** @type {Record<string, any>|null} */ let status = null;
-  let state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { skill: "", mcp: "", memory: "" } };
+  let state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { quotas: "", usage: "", models: "", skill: "", mcp: "", memory: "" } };
   /** What the list of the current module shows: null for its list. */
   /** @type {{ source: string, name: string, id: string }|null} */ let detail = null;
   let query = "";
@@ -50,22 +50,13 @@
   let queryDirty = false;
   /** The last route sent, so out-of-order replies from an older module or query are ignored. */
   /** @type {{ module: string, search: boolean, query: string|null }|null} */ let sentRoute = null;
-  let routeSeq = 0, diagnosticSeq = 0;
-  let copySeq = 0, copyNote = "";
+  let routeSeq = 0;
   let refreshBusy = false;
   let booted = false;
   /** A locale change that arrived while hidden, applied once on resume. */
   let pendingLocale = false;
   let composing = false;
   let injectSeq = 0, refreshAfterInject = false;
-  /** Tier 3: the companion's answers (LAN/proxy/gateway health) delivered independently after the first panel reply. */
-  let nativeInfo = null;
-  /** Pending panel-initiated companion requests (port check, export, import, copy). */
-  /** @type {Record<string, (reply: Record<string, any>) => void>} */ const nativeWaiting = {};
-  let nativeBusy = false;
-  /** Results kept for the "本機" card: port check and import preview. */
-  /** @type {Record<string, any>|null} */ let portResult = null;
-  /** @type {Record<string, any>|null} */ let importResult = null;
   /** @type {HTMLElement|null} */ let tipRow = null;
   /** @type {{ el: HTMLElement, meta: HTMLElement|null, bar: Record<string, any>, card: number }[]} */ let live = [];
   /** @type {Map<string, { bar: Record<string, any>, card: number }>} */ let meterInfo = new Map();
@@ -809,69 +800,6 @@
     return { tiles, body: [v("section", { class: "card", "aria-label": t("tab_memory"), key: "list" }, rows)] };
   }
 
-  /** Tier 3 native card: LAN address + copy buttons, proxy state, gateway probe, port check and
-   * (on the memory/usage/model/skill/mcp modules) Export / Import.  Shown only when the companion
-   * answered; without it the panel is exactly the sandbox panel it was. */
-  function nativeCardV() {
-    if (!nativeInfo || nativeInfo.available !== true) return null;
-    const lan = nativeInfo.lan || {};
-    const proxy = nativeInfo.proxy || {};
-    const health = nativeInfo.health || null;
-    const system = proxy.system || {};
-    const kids = [];
-    const rowStyle = { display: "grid", "grid-template-columns": "auto minmax(0, 1fr)", gap: "7px 14px", "align-items": "baseline", "font-size": "12.5px" };
-    const labelStyle = { color: "var(--ink3)", "white-space": "nowrap" };
-    const valueStyle = { color: "var(--ink)", "min-width": "0", "overflow-wrap": "anywhere" };
-    const actionsStyle = { display: "flex", "flex-wrap": "wrap", gap: "7px", "align-items": "center" };
-    const numStyle = { width: "88px", padding: "4px 8px", border: "1px solid var(--line)", "border-radius": "9px", background: "var(--raised)", color: "var(--ink)", "font-size": "12.5px" };
-    const row = (/** @type {string} */ label, /** @type {string} */ value, /** @type {string} */ key) => v("div", { style: rowStyle, key },
-      v("span", { style: labelStyle }, label), v("span", { style: valueStyle, class: "mono", title: value }, value));
-    if (lan.ipv4 || lan.hostname) {
-      kids.push(row(t("nativeThis"), (lan.hostname ? lan.hostname + " · " : "") + (lan.ipv4 || "—"), "lan"));
-      const buttons = [];
-      if (lan.ipv4) buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": lan.ipv4, key: "copy-ip" }, t("nativeCopyIp")));
-      if (lan.addresses && lan.addresses.length > 1) buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": lan.addresses.join(", "), key: "copy-all" }, t("nativeCopyAll")));
-      buttons.push(v("button", { class: "btn", type: "button", "data-act": "native-copy", "data-copy": (lan.hostname ? lan.hostname + " = " : "") + (lan.addresses || []).join(", "), key: "copy-host" }, t("nativeCopyHost")));
-      kids.push(v("div", { style: actionsStyle, key: "lan-actions" }, buttons));
-      if (copyNote) kids.push(v("div", { role: "status", key: "copy-result" }, t(copyNote)));
-    }
-    if (proxy.httpProxy || proxy.httpsProxy || system.enabled) {
-      const text = proxy.httpProxy || proxy.httpsProxy || system.server || "";
-      kids.push(row(t("nativeProxy"), text ? text + (system.enabled && system.server && system.server !== text ? " · " + t("nativeSystem") + " " + system.server : "") : t("nativeNone"), "proxy"));
-    }
-    if (health) {
-      kids.push(row(t("nativeGateway"), health.reason === "https-tcp-only" ? t("nativeTcpOnly") : health.reachable ? (health.magpie ? t("nativeGwUp") : t("nativeGwOther")) + " · HTTP " + (health.status || "?") + " · " + health.latencyMs + " ms" : t("nativeGwDown"), "health"));
-    }
-    // Port check: whether a local port of the Magpie gateway answers.
-    kids.push(v("div", { style: rowStyle, key: "port" },
-      v("span", { style: labelStyle }, t("nativePort")),
-      v("span", { style: { ...valueStyle, display: "flex", "flex-wrap": "wrap", gap: "7px", "align-items": "center" } }, [
-        v("input", { class: "native__num", style: numStyle, type: "number", min: "1", max: "65535", step: "1", inputmode: "numeric", placeholder: "3425", "aria-label": t("nativePort"), value: portResult && portResult.port ? String(portResult.port) : (lan.port ? String(lan.port) : ""), "data-act": "native-port-num", key: "num" }),
-        v("button", { class: "btn", type: "button", "data-act": "native-port-check", key: "check" }, t("nativePortCheck")),
-        v("button", { class: "btn", type: "button", "data-act": "native-port-free", key: "free" }, t("nativePortFree"))
-      ])));
-    if (portResult) {
-      const said = portResult.error ? t("nativePortFailed") : portResult.free === true || portResult.free === false ? (portResult.free ? t("nativePortIsFree") : t("nativePortInUse")) : (portResult.open ? t("nativePortOpen") : t("nativePortClosed"));
-      const extra = portResult.gateway ? (portResult.gateway.reason === "https-tcp-only" ? " · " + t("nativeTcpOnly") : portResult.gateway.magpie ? " · " + t("nativeGwUp") : portResult.gateway.reachable ? " · " + t("nativeGwOther") : " · " + t("nativeGwDown")) : "";
-      kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "port-result" }, String(portResult.port) + " · " + said + extra));
-    }
-    // Export / Import (only on modules that hold data).
-    const canExport = data?.ok && data.module === state.module && MODULES.includes(state.module);
-    if (canExport && !detail) {
-      kids.push(v("div", { style: actionsStyle, key: "export-actions" },
-        v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "md" }, t("nativeExportMd")),
-        v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-export", "data-format": "json" }, t("nativeExportJson")),
-        v("button", { class: "btn", type: "button", disabled: nativeBusy, "data-act": "native-import" }, t("nativeImport"))));
-      if (nativeInfo.lastExport && nativeInfo.lastExport.module === state.module) kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, role: "status", key: "export-result" }, nativeInfo.exportNote));
-      if (importResult) {
-        kids.push(v("div", { style: { color: "var(--ink3)", "font-size": "11.5px", "line-height": "1.45", "overflow-wrap": "anywhere" }, key: "import-result" }, importResult.ok ? t("nativeImportDone", { name: importResult.name || "", bytes: importResult.bytes || 0 }) : t("nativeImportFailed") + (importResult.hint ? "：" + importResult.hint : "")));
-        if (importResult.ok && importResult.text) kids.push(v("pre", { class: "doc", key: "import-preview" }, String(importResult.text).slice(0, 4000)));
-      }
-    }
-    return v("section", { class: "card native-card", key: "native", "aria-label": t("nativeTitle") },
-      v("div", { class: "card__head" }, v("span", { class: "card__mark-wrap" }, iconV(ICONS.monitor, "ico card__mark")), v("span", { class: "card__name" }, t("nativeTitle"))),
-      v("div", { class: "card__body", style: { display: "grid", gap: "10px" } }, kids));
-  }
 
   function buildView() {
     if (!data) {
@@ -880,12 +808,10 @@
     if (!data.ok) {
       const said = model.errorText(data.code);
       const text = [data.code === "MEMORY_PARTIAL" ? t("memoryPartial") : data.hint || said.text || "", said.code].filter(Boolean).join(" · ");
-      return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) }), nativeCardV()], crumb: "" };
+      return { tiles: [], body: [stateV(said.title, text, { kind: "error", icon: ICONS.alert, action: v("button", { class: "btn btn--primary", type: "button", "data-act": "retry" }, t("retry")) })], crumb: "" };
     }
     const view = data.module === "usage" ? usageView() : data.module === "models" ? modelsView() : data.module === "skill" ? skillView() : data.module === "mcp" ? mcpView() : data.module === "memory" ? memoryView() : quotaView();
     if (data.partial) view.body.unshift(v("p", { role: "status", key: "partial" }, t("memoryPartial")));
-    const native = nativeCardV();
-    if (native) view.body = [native, ...view.body];
     return view;
   }
 
@@ -998,8 +924,8 @@
         query = String(input.value || "");
         const clearNow = $("search-clear");
         if (clearNow) clearNow.hidden = !query;
+        state.query[state.module] = query;
         if (SERVER_SEARCH.includes(state.module)) {
-          state.query[state.module] = query;
           queryDirty = true;
           window.clearTimeout(searchTimer);
           searchTimer = 0;
@@ -1106,30 +1032,9 @@
   /** @param {Record<string, any>} message */
   function send(message) {
     if (!host) return;
-    if (message.type !== "native") {
-      message.prefSeq = ++prefSeq;
-      if (message.state) for (const key of Object.keys(message.state)) prefEdits.set(key, { seq: prefSeq, pending: true });
-    }
+    message.prefSeq = ++prefSeq;
+    if (message.state) for (const key of Object.keys(message.state)) prefEdits.set(key, { seq: prefSeq, pending: true });
     try { host.postMessage(message); } catch {}
-  }
-  /** Send one companion request through the script; resolves null without the native companion. */
-  /** @param {string} op @param {Record<string, any>} [fields] @returns {Promise<Record<string, any>|null>} */
-  function nativeOp(op, fields) {
-    if (!host || !nativeInfo || nativeInfo.available !== true) return Promise.resolve(null);
-    return new Promise((resolve) => {
-      const token = "n" + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-      let done = false;
-      const finish = (/** @type {Record<string, any>|null} */ reply) => {
-        if (done) return;
-        done = true;
-        delete nativeWaiting[token];
-        window.clearTimeout(timer);
-        resolve(reply);
-      };
-      const timer = window.setTimeout(() => finish(null), op === "export" ? 30000 : 8000);
-      nativeWaiting[token] = finish;
-      send({ type: "native", op, token, ...(fields || {}) });
-    });
   }
   // Another frame may already have changed any switch this event did not touch.
   function save(key) {
@@ -1152,7 +1057,7 @@
     queryDirty = false;
     if (module !== state.module) {
       data = null; // Retire controls from the previous module before changing the active route.
-      query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : "";
+      query = state.query[module] || "";
       state.module = module;
     }
     detail = next.source || next.name || next.id ? { source: String(next.source || ""), name: String(next.name || ""), id: String(next.id || "") } : null;
@@ -1173,10 +1078,8 @@
     refreshBusy = true;
     syncRefreshBusy();
     sentRoute = { module: state.module, search: SERVER_SEARCH.includes(state.module) && !detail, query: SERVER_SEARCH.includes(state.module) && !detail ? query : null };
-    if (nativeInfo) nativeInfo = { ...nativeInfo, health: null };
-    diagnosticSeq = ++routeSeq;
     renderMain();
-    send({ type: "refresh", seq: diagnosticSeq, ...currentRoute() });
+    send({ type: "refresh", seq: ++routeSeq, ...currentRoute() });
   }
   /** @param {Record<string, any>} msg */
   function applyPreferences(msg) {
@@ -1345,20 +1248,6 @@
       else { renderPreview(); syncChrome(); }
       return;
     }
-    if (msg.type === "nativeStatus") {
-      if (msg.seq !== undefined && msg.seq !== diagnosticSeq) return;
-      if (msg.native?.available) {
-        nativeInfo = { ...nativeInfo, ...msg.native };
-        renderNativeResult();
-      }
-      return;
-    }
-    if (msg.type === "native") {
-      const token = typeof msg.token === "string" ? msg.token : "";
-      const waiting = token && nativeWaiting[token];
-      if (waiting) waiting(msg);
-      return;
-    }
     if (msg.type !== "panel") return;
     if (injectSeq && msg.seq === injectSeq) {
       injectSeq = 0;
@@ -1383,7 +1272,6 @@
     const hadFocus = active && active !== doc.body && active.getAttribute ? active.getAttribute("data-key") : null;
     const pressed = active && active.getAttribute ? active.getAttribute("data-value") : null;
     data = msg;
-    if (msg.native && typeof msg.native === "object" && msg.native.available === true) nativeInfo = msg.native;
     busy = false;
     refreshBusy = false;
     // Only the accepted route, never another frame's saved tab, selects this page.
@@ -1437,8 +1325,7 @@
     chrome();
     syncSearchDom();
     if (host) {
-      diagnosticSeq = ++routeSeq;
-      send({ type: "ready", seq: diagnosticSeq });
+      send({ type: "ready", seq: ++routeSeq });
     }
   }
   /** One resume pass: locale, busy/search and any data that settled while hidden are applied once. */
@@ -1480,75 +1367,10 @@
     }
     resumeVisible();
   }
-  function renderNativeResult() {
-    if (doc.visibilityState === "hidden") deferred = true;
-    else renderMain();
-  }
-  /** Copy text to the system clipboard through the companion (a click the user made). */
-  /** @param {string} text */
-  function copyNative(text) {
-    const clean = String(text || "").slice(0, 60000);
-    if (!clean || !nativeInfo || nativeInfo.available !== true) return;
-    const seq = ++copySeq;
-    nativeOp("copy", { text: clean }).then((reply) => {
-      if (seq !== copySeq) return;
-      const note = reply?.ok ? "" : !reply || reply.error === "COPY_UNCONFIRMED" ? "copyUnknown" : "copyFailed";
-      if (copyNote === note) return;
-      copyNote = note;
-      renderNativeResult();
-    });
-  }
-  /** Ask the companion whether a port is free or answers; shows the result in the card. */
-  /** @param {boolean} free */
-  function checkNativePort(free) {
-    if (nativeBusy) return;
-    const input = $("main").querySelector(".native__num");
-    const port = Number(input ? input.value : 0);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) { portResult = { port, error: "INPUT_INVALID" }; renderMain(); return; }
-    nativeBusy = true;
-    renderMain();
-    nativeOp("portCheck", free ? { mode: "free", port } : { port, host: "127.0.0.1" }).then((reply) => {
-      nativeBusy = false;
-      portResult = reply && reply.ok && reply.result ? reply.result : { port, error: (reply && reply.error) || "FAILED" };
-      renderNativeResult();
-    });
-  }
-  /** Export the current module to a file through the companion (the script asks where and writes it). */
-  /** @param {"md"|"json"} format */
-  function exportNative(format) {
-    if (nativeBusy || !data?.ok || data.module !== state.module) return;
-    const module = state.module;
-    nativeBusy = true;
-    nativeInfo = { ...nativeInfo, lastExport: null, exportNote: "" };
-    renderMain();
-    nativeOp("export", { module: state.module, format, name: detail ? detail.name : "", fresh: false }).then((reply) => {
-      nativeBusy = false;
-      const reason = reply?.error === "EXPORT_TOO_LARGE" ? t("exportTooLarge") : reply?.reason || reply?.error;
-      const exportNote = reply?.ok ? (reply.partial ? t("exportPartial") + " · " : "") + t("nativeExported", { path: reply.path })
-        : !reply || reply.error === "EXPORT_UNCONFIRMED" ? t("exportUnknown") : t("exportFailed", { reason });
-      nativeInfo = { ...nativeInfo, lastExport: { module }, exportNote };
-      renderNativeResult();
-    });
-  }
-  /** Import a Skill / memory text file the user named in settings; shows a bounded preview. */
-  function importNative() {
-    if (nativeBusy) return;
-    nativeBusy = true;
-    renderMain();
-    nativeOp("import", {}).then((reply) => {
-      nativeBusy = false;
-      importResult = reply ? { ok: reply.ok === true, name: reply.name, bytes: reply.bytes, text: reply.text || "", hint: reply.hint || "", error: reply.error || "" } : { ok: false, hint: "" };
-      renderNativeResult();
-    });
-  }
   /** @param {HTMLElement} target */
   function handleAct(target) {
     const act = target.getAttribute("data-act");
     if (act === "retry") { refresh(); return; }
-    if (act === "native-copy") { copyNative(target.getAttribute("data-copy") || ""); return; }
-    if (act === "native-port-check" || act === "native-port-free") { checkNativePort(act === "native-port-free"); return; }
-    if (act === "native-export") { exportNative(target.getAttribute("data-format") === "json" ? "json" : "md"); return; }
-    if (act === "native-import") { importNative(); return; }
     if (act === "inject") { injectOp({ op: target.getAttribute("data-op") || "inject" }); return; }
     if (act === "inject-auto-off") { injectOp({ op: "auto", minutes: 0 }); return; }
     if (act === "inject-auto-on") {
@@ -1592,7 +1414,6 @@
   main.addEventListener("keydown", (event) => {
     const target = event.target;
     if (event.key === "Enter" && target && target.getAttribute && target.getAttribute("data-act") === "inject-auto-num") { event.preventDefault(); submitAuto(target); return; }
-    if (event.key === "Enter" && target && target.getAttribute && target.getAttribute("data-act") === "native-port-num") { event.preventDefault(); checkNativePort(false); return; }
     const row = target && target.closest ? target.closest(".meter[role=meter]") : null;
     const entry = row ? live.find((item) => item.el === row) : null;
     if (!entry) return;
