@@ -1088,7 +1088,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.3");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.4");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
 
     // M20: the hint must not consume a slot or a notification when the skills fill the budget.
@@ -1433,4 +1433,36 @@ test("M13 output already includes reasoning in the summary, shares and spark val
   assert.equal(zh.usageTiles(data, "usd").find(t => t.label === "Token").value, "35");
   assert.equal(zh.usageRows(data, "usd")[0].tokenShare, 100);
   assert.equal(model.tokenTotal(row), 35);
+});
+
+test("local search matches terms within one row and keeps totals unfiltered", () => {
+  const ui = model.createModel("zh-CN");
+  const models = [{ provider: "Acme", name: "Alpha", capabilities: "工具", calls: 1 }, { provider: "Beta", name: "Alpha" }];
+  assert.deepEqual(ui.filterModels(models, " 工具  ACME　alpha "), [models[0]]);
+  assert.deepEqual(ui.filterModels(models, "Beta 工具"), []);
+  const rows = ui.usageRows({ summary: { calls: 4 }, models }, "usd", "alpha acme");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].callsShare, 25);
+  const group = { name: "Acme", items: [{ name: "Tom", bars: [{ name: "weekly" }] }, { name: "Ada", bars: [{ name: "daily" }] }] };
+  assert.equal(ui.visible(group, { query: "Acme Ada daily" }).items.length, 1);
+  assert.equal(ui.visible(group, { query: "Tom daily" }).show, false);
+});
+
+test("local queries survive tab changes, stay off routes and clear independently", () => {
+  const page = bootPanel();
+  page.sendPanel(panelMessage("quotas", "", { groups: [] }));
+  const tab = module => page.fire(page.doc.querySelector('.tab[data-module="' + module + '"]'), "click", { bubbles: true });
+  const value = () => page.doc.getElementById("search").value;
+  page.type("private account");
+  tab("usage");
+  assert.equal(value(), "");
+  page.type("model name");
+  tab("quotas");
+  assert.equal(value(), "private account");
+  page.fire(page.doc.getElementById("search-clear"), "click", { bubbles: true });
+  tab("usage");
+  assert.equal(value(), "model name");
+  tab("quotas");
+  assert.equal(value(), "");
+  assert.doesNotMatch(JSON.stringify(page.routes()), /private account|model name/);
 });

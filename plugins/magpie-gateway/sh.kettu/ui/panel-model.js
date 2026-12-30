@@ -195,28 +195,37 @@
       if (bar.resetsAt && clock(bar.resetsAt)) parts.push(t("reset", { time: clock(bar.resetsAt), distance: distance(bar.resetsAt, t("due"), t("inDays"), t("inHours"), t("inMinutes"), now) }));
       return parts.join(" · ");
     }
+    /** Each term may match a different field of the same row. @param {string} [query] */
+    function searchTerms(query) {
+      return String(query || "").toLowerCase().match(/\S+/g) || [];
+    }
+    /** @param {string[]} terms @param {unknown[]} fields */
+    function unmatched(terms, fields) {
+      if (!terms.length) return terms;
+      var text = fields.join(" ").toLowerCase();
+      return terms.filter((term) => !text.includes(term));
+    }
     /**
      * What a provider shows under a keyword and the “needs attention” switch. A provider, an account
      * or a window that matches brings its own rows with it; nothing else is shown.
      * @param {Record<string, any>} group @param {{ query?: string, onlyWarn?: boolean }} [opts] */
     function visible(group, opts) {
-      var q = String((opts && opts.query) || "").trim().toLowerCase();
+      var terms = searchTerms(opts && opts.query);
       var onlyWarn = !!(opts && opts.onlyWarn);
-      var hit = function (/** @type {unknown[]} */ ...parts) { return !q || parts.some((part) => String(part == null ? "" : part).toLowerCase().includes(q)); };
-      var groupHit = hit(group.name, group.plan, group.account);
-      var keep = function (/** @type {Record<string, any>} */ bar, /** @type {boolean} */ nameHit) {
-        return (groupHit || nameHit || hit(barTitle(bar), bar && bar.name)) && (!onlyWarn || needsAttention(bar));
+      var remaining = unmatched(terms, [group.name, group.plan, group.account]);
+      var keep = function (/** @type {Record<string, any>} */ bar, /** @type {string[]} */ missing) {
+        return (!onlyWarn || needsAttention(bar)) && (!missing.length || !unmatched(missing, [barTitle(bar), bar && bar.name]).length);
       };
-      var bars = (group.bars || []).filter((bar) => keep(bar, false));
+      var bars = (group.bars || []).filter((bar) => keep(bar, remaining));
       /** @type {{ item: Record<string, any>, bars: Record<string, any>[] }[]} */ var items = [];
       for (var item of group.items || []) {
-        var accountHit = hit(item.name, item.plan);
-        var own = (item.bars || []).filter((bar) => keep(bar, accountHit));
-        var says = (item.failed || item.balance) && !onlyWarn && (groupHit || accountHit);
+        var missing = unmatched(remaining, [item.name, item.plan]);
+        var own = (item.bars || []).filter((bar) => keep(bar, missing));
+        var says = (item.failed || item.balance) && !onlyWarn && !missing.length;
         if (own.length || says) items.push({ item, bars: own });
       }
       var named = num(group.accounts) === 1 ? String(group.account || "") : "";
-      var plain = groupHit && !onlyWarn && !(group.bars || []).length && !(group.items || []).length;
+      var plain = !remaining.length && !onlyWarn && !(group.bars || []).length && !(group.items || []).length;
       return { bars, items, named, show: bars.length > 0 || items.length > 0 || plain };
     }
     /** The headline counts, over every meter the bars draw: each provider's summary and every
@@ -254,9 +263,9 @@
      * @param {Record<string, any>} data @param {string} currency @param {string} [query] */
     function usageRows(data, currency, query) {
       var s = (data && data.summary) || {};
-      var q = String(query || "").trim().toLowerCase();
+      var terms = searchTerms(query);
       var models = (data && Array.isArray(data.models) ? data.models : []).filter(function (/** @type {Record<string, any>} */ m) {
-        return !q || [m.name, m.provider].some(function (part) { return String(part == null ? "" : part).toLowerCase().includes(q); });
+        return !unmatched(terms, [m.name, m.provider]).length;
       });
       var totalCalls = num(s.calls) || 0;
       var totalTokens = tokenTotal(s);
@@ -275,10 +284,10 @@
     }
     /** The models a keyword keeps: name, id, provider or capability. @param {Record<string, any>[]} models @param {string} query */
     function filterModels(models, query) {
-      var q = String(query || "").trim().toLowerCase();
-      if (!q) return models;
+      var terms = searchTerms(query);
+      if (!terms.length) return models;
       return models.filter(function (/** @type {Record<string, any>} */ m) {
-        return [m.name, m.id, m.provider, m.capabilities].some(function (part) { return String(part == null ? "" : part).toLowerCase().includes(q); });
+        return !unmatched(terms, [m.name, m.id, m.provider, m.capabilities]).length;
       });
     }
     /** The badges of one memory: kind, layer, the Kettu source and the user's own tags.

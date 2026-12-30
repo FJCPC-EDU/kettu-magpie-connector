@@ -23,7 +23,7 @@
   /** @type {Record<string, any>|null} */ let data = null;
   /** The compact item the composer shows, computed by the plugin's script. */
   /** @type {Record<string, any>|null} */ let status = null;
-  let state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { skill: "", mcp: "", memory: "" } };
+  let state = { module: "quotas", mode: "remaining", currency: "usd", auto: false, onlyWarn: false, opened: [], pinned: "auto", query: { quotas: "", usage: "", models: "", skill: "", mcp: "", memory: "" } };
   /** What the list of the current module shows: null for its list. */
   /** @type {{ source: string, name: string, id: string }|null} */ let detail = null;
   let query = "";
@@ -924,8 +924,8 @@
         query = String(input.value || "");
         const clearNow = $("search-clear");
         if (clearNow) clearNow.hidden = !query;
+        state.query[state.module] = query;
         if (SERVER_SEARCH.includes(state.module)) {
-          state.query[state.module] = query;
           queryDirty = true;
           window.clearTimeout(searchTimer);
           searchTimer = 0;
@@ -1057,7 +1057,7 @@
     queryDirty = false;
     if (module !== state.module) {
       data = null; // Retire controls from the previous module before changing the active route.
-      query = SERVER_SEARCH.includes(module) ? state.query[module] || "" : "";
+      query = state.query[module] || "";
       state.module = module;
     }
     detail = next.source || next.name || next.id ? { source: String(next.source || ""), name: String(next.name || ""), id: String(next.id || "") } : null;
