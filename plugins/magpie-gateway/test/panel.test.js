@@ -10,6 +10,7 @@ const core = require("../sh.kettu/main.js");
 const { createPluginApi, createGatewayAdapters, validateView } = core;
 const model = require("../sh.kettu/ui/panel-model.js");
 const { FakeEvent, mountPanel } = require("./support/mini-dom.js");
+const { withStreams } = require("./support/streams.js");
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "plugin.json"), "utf8"));
 const ext = manifest.extensions["sh.kettu"];
@@ -951,7 +952,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
       }
       if (name === "ui.postMessage") { posted.push(args); return 1; }
       if (name === "ui.setItem") { setItems.push(args); return null; }
-      if (name === "network.fetch") {
+      if (name === "network.fetch" || name === "network.open") {
         fetches.push(args[0]);
         if (args[0] === "https://open.er-api.com/v6/latest/USD") {
           assert.equal(args[1].timeoutMs, 8000);
@@ -983,6 +984,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
       throw new Error(`unexpected call ${name}`);
     }
   };
+  withStreams(globalThis.kettu);
   const file = require.resolve("../sh.kettu/main.js");
   delete require.cache[file];
   try {
@@ -1088,7 +1090,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.4");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.5");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
 
     // M20: the hint must not consume a slot or a notification when the skills fill the budget.

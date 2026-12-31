@@ -537,6 +537,21 @@ test("V-007c an unreadable MCP hub never breaks Skill or the MCP detail", async 
   await api.viewAction("dashboard-list", "module-mcp");
   const servers = await api.viewData("dashboard-list");
   assert.equal(validateView("list", servers, IDS), null);
+  assert.deepEqual(servers.rows.map(row => row.id), ["problem"]);
+  assert.equal(servers.rows[0].title, "读取失败");
+  assert.match(servers.rows[0].subtitle, /MCP_LIST_RPC_ERROR/);
+  assert.deepEqual(servers.actions, moduleActions("mcp"));
+  const detail = await api.viewData("resource-detail", { type: "mcp", name: "github" });
+  assert.equal(validateView("detail", detail, IDS), null);
+  assert.equal(detail.title, "读取失败");
+  assert.equal(detail.badges[0].text, "MCP_LIST_RPC_ERROR");
+});
+
+test("A valid empty Hub is distinct from a failed read", async () => {
+  const { api } = makeViewHarness({ toolsData: { jsonrpc: "2.0", id: 1, result: { tools: [] } } });
+  await api.viewAction("dashboard-list", "module-mcp");
+  const servers = await api.viewData("dashboard-list");
+  assert.equal(validateView("list", servers, IDS), null);
   assert.deepEqual(servers.rows.map((row) => row.id), ["mcp-note"]);
   assert.equal(servers.rows[0].title, "没有 MCP", "an empty list is a note row, not a blank panel");
   assert.deepEqual(servers.actions, moduleActions("mcp"));
@@ -1376,7 +1391,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(value("MCP 服务").value, "2 个");
   assert.equal(value("记忆（最近）").value, "2 条");
   assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
-  assert.equal(value("插件版本").value, "0.22.4");
+  assert.equal(value("插件版本").value, "0.22.5");
   assert.equal(value("插件版本").mono, true);
   assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
   assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
@@ -1393,7 +1408,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
-  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.4");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.5");
   assert.equal("actions" in english, false);
   const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");
@@ -1859,7 +1874,7 @@ test("view.data bounds runtime and injection setup by the same eight-second dead
         if ((name === "settings.get" || name === "storage.get") && key === delayed) await gate.promise;
         if (key === "commands") return { at: new Date().toISOString() };
         if (key === "origin") return "http://192.0.2.10:3430";
-        if (["network.fetch", "native.start", "settings.secret"].includes(name)) work.push(name);
+        if (["network.fetch", "network.open", "native.start", "settings.secret"].includes(name)) work.push(name);
         return null;
       }
     };

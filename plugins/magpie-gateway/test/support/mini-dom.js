@@ -373,6 +373,7 @@ function createWindow(doc) {
     matchMedia() { return { matches: false, addEventListener() {}, addListener() {} }; },
     pendingTimeouts() { return timeouts.size; },
     pendingIntervals() { return intervals.size; },
+    runIntervals(ms) { for (const item of intervals.values()) if (item.ms === ms) item.fn(); },
     runTimeouts() {
       const pending = [...timeouts.entries()];
       timeouts.clear();

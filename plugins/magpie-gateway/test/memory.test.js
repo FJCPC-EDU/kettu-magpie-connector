@@ -3,6 +3,7 @@
 // Kettu memory backend tests: the plugin exposes Magpie shared memory through the
 // 7 `memory.*` hooks, mapping Kettu layers to reserved Magpie tags.
 const assert = require("node:assert/strict");
+const { withStreams } = require("./support/streams.js");
 const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -676,7 +677,7 @@ test("M-014 only the current host session identifies plugin requests on the wire
       other.push({ url: req.url, headers: req.headers, body });
       const payload = req.url === "/v1/models" ? { data: [{ id: "synthetic" }] }
         : req.url === "/v1/chat/completions" ? { choices: [{ message: { content: "ok" } }] }
-        : req.url === "/mcp/magpie/hub" ? { result: { tools: [{ name: "sample__read" }], content: [{ type: "text", text: "ok" }] } }
+        : req.url === "/mcp/magpie/hub" ? { jsonrpc: "2.0", id: JSON.parse(body).id, result: { tools: [{ name: "sample__read" }], content: [{ type: "text", text: "ok" }] } }
         : req.url.endsWith("/skills") ? { skills: [{ name: "example" }] } : { data: [] };
       return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(payload));
     }
@@ -697,7 +698,7 @@ test("M-014 only the current host session identifies plugin requests on the wire
         if (arg === "hidden") throw new Error("unavailable");
         return { id: arg === "mismatch" ? "different" : arg, agent: agents.get(arg) || "unknown", model: "codex" };
       }
-      if (name === "network.fetch") {
+      if (name === "network.fetch" || name === "network.open") {
         assert.equal(new URL(arg).origin, origin);
         assert.equal(options.redirect, "manual");
         const response = await fetch(arg, { method: options.method, headers: options.headers, body: options.body, redirect: "error" });
@@ -706,6 +707,7 @@ test("M-014 only the current host session identifies plugin requests on the wire
       return null;
     }
   };
+  withStreams(host);
   const exported = {};
   require("node:vm").runInNewContext(fs.readFileSync(require.resolve("../sh.kettu/main.js"), "utf8"), {
     kettu: host, exports: exported, module: { exports: exported }, setTimeout, clearTimeout

@@ -5,6 +5,13 @@
 /** @typedef {import('../src/types').Input} Input */
 /** @typedef {import('../src/types').Result} Result */
 const MAX_BYTES = 256 * 1024;
+// Only tools/list can exceed the single-response limit. The budget spans every page.
+const MCP_LIST_BYTES = 4 * 1024 * 1024;
+const MCP_LIST_PAGES = 32;
+const MCP_LIST_TOOLS = 4096;
+// Leave room for the frame, status and preferences in Kettu's 1 MiB messages.
+const MCP_MESSAGE_BYTES = 960 * 1024;
+/** @typedef {{ id: number, remaining: number, reads: number, deadline: number, session: string, authorization?: string }} McpListing */
 /** @param {string} code @param {string} message @param {Result} [extra] @returns {Result} */
 function fail(code, message, extra = {}) { return { version: 1, code, message, ...extra }; }
 /** @param {unknown} value @returns {value is Record<string, any>} */
@@ -70,6 +77,98 @@ function statusError(status, headers = {}) {
   if (typeof retry === "string" && /^\d{1,6}$/.test(retry)) result.retryAfter = retry;
   return result;
 }
+function invalidList() { return fail("MCP_LIST_INVALID", "Invalid MCP tool list"); }
+function largeList() { return fail("MCP_LIST_TOO_LARGE", "MCP tool list limit exceeded"); }
+function incompleteList() { return fail("MCP_LIST_INCOMPLETE", "Incomplete MCP pagination"); }
+/** @param {Result} value */
+function fitsMcpMessage(value) { return utf8Length(JSON.stringify(value)) <= MCP_MESSAGE_BYTES; }
+
+/** Accept only the response to this request. Notifications on an event stream
+ * are informational and never trigger a request or a tool call.
+ * @param {string} data @param {number} id @param {boolean} events @returns {Result|null} */
+function mcpListMessage(data, id, events) {
+  let rpc;
+  try { rpc = JSON.parse(data); }
+  catch { return fail("MCP_LIST_BAD_JSON", "Invalid MCP response JSON"); }
+  if (!object(rpc) || rpc.jsonrpc !== "2.0") return invalidList();
+  if (events && !("id" in rpc) && text(rpc.method) && !("result" in rpc) && !("error" in rpc)) return null;
+  if ("method" in rpc || (rpc.id !== id && !(rpc.id === null && "error" in rpc))) return invalidList();
+  if ("error" in rpc) {
+    if ("result" in rpc || !object(rpc.error) || !Number.isInteger(rpc.error.code) || typeof rpc.error.message !== "string") return invalidList();
+    return fail("MCP_LIST_RPC_ERROR", "Gateway rejected MCP tools/list");
+  }
+  if (!object(rpc.result) || rpc.result.isError === true || !Array.isArray(rpc.result.tools)) return invalidList();
+  return { result: rpc.result };
+}
+
+/** Consume complete SSE events, including CRLF split over reads. A stream can
+ * remain open after the JSON-RPC answer, so don't wait for EOF to return it.
+ * @param {number} id */
+function mcpEvents(id) {
+  /** @type {string[]} */ const line = [];
+  /** @type {string[]} */ const data = [];
+  let cr = false;
+  /** @param {string} chunk @returns {Result|null} */
+  return chunk => {
+    if (!chunk) return null;
+    let start = cr && chunk[0] === "\n" ? 1 : 0;
+    cr = chunk.endsWith("\r");
+    const newline = /\r\n?|\n/g;
+    newline.lastIndex = start;
+    let match;
+    while ((match = newline.exec(chunk))) {
+      line.push(chunk.slice(start, match.index));
+      const field = line.join("");
+      line.length = 0;
+      start = newline.lastIndex;
+      if (field === "" && data.length) {
+        const message = mcpListMessage(data.join("\n"), id, true);
+        data.length = 0;
+        if (message) return message;
+      } else if (field === "data" || field.startsWith("data:")) {
+        data.push(field.slice(field[5] === " " ? 6 : 5));
+      }
+    }
+    if (start < chunk.length) line.push(chunk.slice(start));
+    return null;
+  };
+}
+
+/** @param {Result} response @param {McpListing} listing
+ * @param {() => Promise<{data: string, done: boolean}>} read @returns {Promise<Result>} */
+async function readMcpPage(response, listing, read) {
+  const headers = response.headers || {};
+  const session = headers["mcp-session-id"] ?? headers["Mcp-Session-Id"] ?? headers["MCP-Session-Id"];
+  if (session !== undefined) {
+    // Never copy arbitrary response headers. A session belongs to this one list only.
+    if (typeof session !== "string" || !/^[\x21-\x7e]{1,512}$/.test(session) || (listing.session && listing.session !== session)) return invalidList();
+    listing.session = session;
+  }
+  if (Number(headers["content-length"] ?? headers["Content-Length"]) > listing.remaining) return largeList();
+  const type = str(headers["content-type"] || headers["Content-Type"]).split(";")[0].trim().toLowerCase();
+  const events = type === "text/event-stream" ? mcpEvents(listing.id) : null;
+  if (type && !events && type !== "application/json" && !type.endsWith("+json")) return invalidList();
+  /** @type {string[]} */ const parts = [];
+  let first = true;
+  for (;;) {
+    // Also bound empty keepalives and very small parts. Kettu's text mode
+    // always returns complete characters, including at a UTF-8 byte boundary.
+    if (++listing.reads > 8192) return largeList();
+    const part = await read();
+    if (!object(part) || typeof part.data !== "string" || typeof part.done !== "boolean") return invalidList();
+    listing.remaining -= utf8Length(part.data);
+    if (listing.remaining < 0) return largeList();
+    const data = first ? part.data.replace(/^\uFEFF/, "") : part.data;
+    if (part.data) first = false;
+    if (events) {
+      const message = events(data);
+      if (message) return message;
+    } else if (data) parts.push(data);
+    if (part.done) break;
+  }
+  return events ? invalidList() : mcpListMessage(parts.join(""), listing.id, false) || invalidList();
+}
+
 /** What one view may hold, as Kettu checks it. */
 const VIEW_LIMITS = {
   rows: 200, rowId: 128, title: 200, subtitle: 300, end: 40, badges: 4, badgeText: 40,
@@ -102,7 +201,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.4";
+const PLUGIN_VERSION = "0.22.5";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -413,7 +512,11 @@ function textMatches(query, ...parts) {
 /** Match only the tool suffix; keep its full wire name for display and calls.
  * @param {Result[]} tools @param {string} query */
 function matchingTools(tools, query) {
-  return tools.map(tool => str(tool.name)).filter(name => textMatches(query, name.slice(name.indexOf("__") + 2)));
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return tools.map(tool => str(tool.name)).filter(name => {
+    const suffix = name.slice(name.indexOf("__") + 2).toLowerCase();
+    return terms.every(term => suffix.includes(term));
+  });
 }
 /** Whether a Skill matches the Skill find text (name, description or source).
  * @param {Input} skill @param {string} query @returns {boolean} */
@@ -980,14 +1083,35 @@ function failureHint(code, locale = "zh-CN") {
   /** @type {Record<string, string>} */ const zhHints = {
     CREDENTIALS_MISSING: "检查插件设置中的网关 API 密钥", AUTH_UNAUTHORIZED: "检查插件设置中的网关 API 密钥",
     CONFIG_INVALID: "在插件设置中保存网关地址", GATEWAY_UNAVAILABLE: "网关不可达，稍后点刷新重试",
-    GATEWAY_RATE_LIMITED: "网关正在限流，稍后重试", GATEWAY_SERVER_ERROR: "网关出错，稍后重试", RESPONSE_INVALID: "网关返回了无法解析的数据"
+    GATEWAY_RATE_LIMITED: "网关正在限流，稍后重试", GATEWAY_SERVER_ERROR: "网关出错，稍后重试", RESPONSE_INVALID: "网关返回了无法解析的数据",
+    LIBRARY_TOO_LARGE: "资源库响应超过 256 KiB，请检查 Skill 或指令集清单大小",
+    MCP_LIST_TOO_LARGE: "MCP 工具清单超出读取上限，请检查清单大小和工具数量",
+    MCP_LIST_BAD_JSON: "MCP 工具清单的 JSON 无法解析，请刷新重试",
+    MCP_LIST_INVALID: "MCP 工具清单结构不正确，请检查网关返回格式",
+    MCP_LIST_RPC_ERROR: "网关报告 MCP 工具清单读取错误，请稍后重试",
+    MCP_LIST_INCOMPLETE: "MCP 工具清单分页未读完，请刷新重试",
+    MCP_LIST_TIMEOUT: "读取 MCP 工具清单超时，请刷新重试"
   };
   /** @type {Record<string, string>} */ const enHints = {
     CREDENTIALS_MISSING: "Add the gateway API key in the plugin settings", AUTH_UNAUTHORIZED: "Check the gateway API key in the plugin settings",
     CONFIG_INVALID: "Save the gateway address in the plugin settings", GATEWAY_UNAVAILABLE: "Gateway unreachable; refresh to try again",
-    GATEWAY_RATE_LIMITED: "Gateway rate limited; try again later", GATEWAY_SERVER_ERROR: "Gateway error; try again later", RESPONSE_INVALID: "Gateway returned data the plugin cannot read"
+    GATEWAY_RATE_LIMITED: "Gateway rate limited; try again later", GATEWAY_SERVER_ERROR: "Gateway error; try again later", RESPONSE_INVALID: "Gateway returned data the plugin cannot read",
+    LIBRARY_TOO_LARGE: "The library response exceeds 256 KiB. Check the skill and instruction lists.",
+    MCP_LIST_TOO_LARGE: "The MCP tool list exceeds the size or tool count limit",
+    MCP_LIST_BAD_JSON: "Invalid JSON in the MCP tool list. Refresh to retry.",
+    MCP_LIST_INVALID: "Unexpected MCP tool list structure. Check the gateway response format.",
+    MCP_LIST_RPC_ERROR: "The gateway reported an error while listing MCP tools. Try again later.",
+    MCP_LIST_INCOMPLETE: "Could not read all pages of the MCP tool list. Refresh to retry.",
+    MCP_LIST_TIMEOUT: "The MCP tool list timed out. Refresh to retry."
   };
   return (en ? enHints : zhHints)[str(code)] || (en ? "Refresh to try again" : "点右上角刷新重试");
+}
+/** The Library includes two ordinary fetches in addition to the Hub read.
+ * Don't attribute a failure of those requests to the tool list.
+ * @param {Result} catalog @returns {Result|null} */
+function mcpCatalogError(catalog) {
+  if (catalog.code) return catalog.tooLarge ? fail("LIBRARY_TOO_LARGE", failureHint("LIBRARY_TOO_LARGE")) : catalog;
+  return catalog.hubError ? fail(catalog.hubError, failureHint(catalog.hubError)) : null;
 }
 /** The compact item under the composer from a status answer, or null when the line must stay hidden:
  * a gateway that is not configured yet must not put an alert in every session.
@@ -1195,7 +1319,7 @@ function createPluginApi(options = {}) {
   // A client-specific catalog cannot authorize calls by another harness or the panel.
   /** @type {Map<string, { revision: number, ids: Set<string> }>} */ const clientModels = new Map();
   let modelSequence = 0, modelRevision = 0;
-  /** @type {Set<AbortController>} */ const controllers = new Set();
+  /** @type {Set<() => void>} */ const cancellations = new Set();
   /** @returns {Result|null} */ const disabled = () => enabled ? null : fail("PLUGIN_DISABLED", "Plugin is disabled");
   /** @returns {Promise<Result>} */
   async function readCredentials() {
@@ -1229,56 +1353,105 @@ function createPluginApi(options = {}) {
     if (typeof path !== "string" || !/^\/[A-Za-z0-9/_.?=&%-]+$/.test(path) || path.includes("..")) return fail("CONFIG_INVALID", "Invalid endpoint path");
     return { url: origin + path, path, method: input.method || "GET", headers: object(input.headers) ? { ...input.headers } : {}, body: input.body };
   }
-  /** @param {Input} [input] @returns {Promise<Result>} */
-  async function raw(input = {}) {
+  /** The optional stream reader is private to tools/list. All transports share
+   * the same origin, authentication, client, status and cancellation checks.
+   * @param {Input} [input] @param {McpListing} [listing] @returns {Promise<Result>} */
+  async function raw(input = {}, listing) {
     const off = disabled(); if (off) return off;
     if (input.response && input.response.redirect) return fail("REDIRECT_ORIGIN_REJECTED", "Redirects are not followed");
     const req = buildRequest(input); if (req.code) return req;
     const origin = originOf(input.origin === undefined ? defaultOrigin : input.origin);
     // Tools cannot select a different origin; only the configured setting grants access.
     if (origin !== originOf(defaultOrigin)) return fail("CONFIG_INVALID", "Origin differs from the configured origin");
-    if (input.deadline !== undefined && Date.now() >= input.deadline) return fail("GATEWAY_UNAVAILABLE", "Read deadline expired");
-    if (input.credentialed !== false) {
-      const value = await credential(); if (value.code) return value;
-      req.headers.Authorization = value.authorization;
-    }
-    // The configured gateway alone receives the host-confirmed product identity.
-    // Do not forward raw headers, synthesize a version, or change the gateway key.
-    const product = callerProduct(input.client);
-    if (product) req.headers["User-Agent"] = product;
-    const remaining = input.deadline === undefined ? 60000 : input.deadline - Date.now();
-    if (remaining <= 0) return fail("GATEWAY_UNAVAILABLE", "Read deadline expired");
-    if (!host.network) return fail("GATEWAY_UNAVAILABLE", "Network adapter unavailable; retry after configuration", { origin });
-    initialized = true;
+    const network = host.network;
+    const stream = listing && network?.stream;
+    const deadline = listing?.deadline ?? input.deadline ?? Infinity;
+    const timeout = Math.min(Math.max(input.timeoutMs || 20000, 1), 60000, deadline - Date.now());
+    const expired = () => input.deadline !== undefined ? fail("STATUS_TIMEOUT", "Status read timed out")
+      : listing ? fail("MCP_LIST_TIMEOUT", "MCP list read timed out") : fail("GATEWAY_UNAVAILABLE", "Read deadline expired");
+    if (timeout <= 0) return expired();
+    if (input.signal?.aborted) return fail("GATEWAY_UNAVAILABLE", "Call cancelled");
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    if (controller) { controllers.add(controller); req.signal = controller.signal; }
-    const abort = () => { if (controller) controller.abort(); };
-    if (input.signal) { if (input.signal.aborted) return fail("GATEWAY_UNAVAILABLE", "Call cancelled", { origin }); input.signal.addEventListener("abort", abort); }
-    let timer, timedOut = false;
-    try {
-      const timeout = Math.min(Math.max(input.timeoutMs || 20000, 1), 60000, remaining);
-      req.timeoutMs = timeout;
-      const response = await Promise.race([
-        new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; reject(new Error("timeout")); abort(); }, timeout); }),
-        host.network.request(req),
-        new Promise((_, reject) => { if (controller) controller.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }); })
-      ]);
+    if (controller) req.signal = controller.signal;
+    let stopped = false, handle = "";
+    const release = async () => {
+      if (!stream || !handle) return;
+      const current = handle;
+      handle = "";
+      // The host also closes on EOF. Explicit close is idempotent.
+      try { await stream.close(current); } catch {}
+    };
+    const exchange = async () => {
+      if (input.credentialed !== false) {
+        const value = await credential(); if (value.code) return value;
+        if (listing) {
+          // A cursor and session must never cross a credential change.
+          if (listing.authorization && listing.authorization !== value.authorization) return incompleteList();
+          listing.authorization = value.authorization;
+        }
+        req.headers.Authorization = value.authorization;
+      }
+      if (!enabled || stopped) return fail("PLUGIN_DISABLED", "Plugin disabled during call");
+      // Only the configured gateway receives the host-confirmed product identity.
+      const product = callerProduct(input.client);
+      if (product) req.headers["User-Agent"] = product;
+      req.timeoutMs = Math.min(timeout, deadline - Date.now());
+      if (req.timeoutMs <= 0) return expired();
+      if (!network) return fail("GATEWAY_UNAVAILABLE", "Network adapter unavailable; retry after configuration");
+      initialized = true;
+      /** @type {Result} */ const response = stream ? await stream.open(req) : await network.request(req);
+      if (!object(response)) return listing ? invalidList() : fail("RESPONSE_INVALID", "Invalid gateway response");
+      if (stream) {
+        if (typeof response.handle !== "string" || !response.handle) return invalidList();
+        handle = response.handle;
+        // Headers may arrive after the deadline, when the outer finally already ran.
+        if (stopped) return expired();
+      }
       if (!enabled) return fail("PLUGIN_DISABLED", "Plugin disabled during call");
-      if (!object(response)) return fail("RESPONSE_INVALID", "Invalid gateway response");
-      const finalOrigin = response.url === undefined ? origin : responseOrigin(response.url);
-      if (!finalOrigin || finalOrigin !== origin || (response.redirected === true && response.url === undefined)) return fail("REDIRECT_ORIGIN_REJECTED", "Final gateway response origin is not authorized", { origin });
+      const finalOrigin = response.url === undefined && !stream ? origin : responseOrigin(response.url);
+      if (!finalOrigin || finalOrigin !== origin || (response.redirected === true && (listing || response.url === undefined))) return fail("REDIRECT_ORIGIN_REJECTED", "Final gateway response origin is not authorized");
       if (Array.isArray(input.allowStatuses) && input.allowStatuses.includes(response.status)) return { response };
       const error = statusError(response.status, response.headers);
-      if (error) return { ...error, endpointTried: req.path, method: req.method };
-      return { response };
+      if (error) {
+        if (listing) return error.code === "RESPONSE_INVALID" ? invalidList() : error;
+        return { ...error, endpointTried: req.path, method: req.method };
+      }
+      if (!listing) return { response };
+      return readMcpPage(response, listing, async () => {
+        if (stopped || Date.now() >= deadline) throw new Error("timeout");
+        // The Node development adapter supplies the complete body in memory.
+        return stream ? stream.read(handle) : { data: response.body, done: true };
+      });
+    };
+    // The QuickJS host need not provide AbortController. Always stop our own
+    // wait, including on settings changes and while network.read is pending.
+    let abort = () => {};
+    /** @type {Promise<never>} */ const cancelled = new Promise((_, reject) => {
+      abort = () => { stopped = true; reject(new Error("cancelled")); controller?.abort(); };
+    });
+    cancellations.add(abort);
+    input.signal?.addEventListener("abort", abort);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; abort(); }, timeout);
+    try {
+      // The exchange owns late handles, even if cancellation already won the race.
+      const work = exchange();
+      return await Promise.race([stream ? work.finally(release) : work, cancelled]);
     } catch (err) {
-      if (input.deadline !== undefined && timedOut) return fail("STATUS_TIMEOUT", "Status read timed out");
+      if (!enabled) return fail("PLUGIN_DISABLED", "Plugin disabled during call");
+      if (timedOut || Date.now() >= deadline) return expired();
       const detail = safeDetail(err);
       // Kettu rejects oversized replies before returning a body (docs/api/errors, Network).
-      if (/; read it in parts with network\.open\.?$/i.test(detail) || /^(?:network\.fetch: )?(?:the )?response(?: body)? (?:is )?(?:too large|(?:exceeds|larger than) (?:256 ?Ki?B|262,?144 bytes))\.?$/i.test(detail)) return oversizedResponse();
+      if (/; read it in parts with network\.open\.?$/i.test(detail) || /^(?:network\.fetch: )?(?:the )?response(?: body)? (?:is )?(?:too large|(?:exceeds|larger than) (?:256 ?Ki?B|262,?144 bytes))\.?$/i.test(detail)) return listing ? largeList() : oversizedResponse();
+      if (listing) return fail("GATEWAY_UNAVAILABLE", "MCP tool list unavailable");
       return fail("GATEWAY_UNAVAILABLE", "Gateway unavailable; retry later", detail ? { origin, detail } : { origin });
+    } finally {
+      stopped = true;
+      clearTimeout(timer);
+      cancellations.delete(abort);
+      input.signal?.removeEventListener("abort", abort);
+      if (handle) void release(); // Abort a blocked read without waiting for its 25s host timeout.
     }
-    finally { clearTimeout(timer); if (controller) controllers.delete(controller); if (input.signal) input.signal.removeEventListener("abort", abort); }
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function request(input = {}) {
@@ -1499,21 +1672,43 @@ function createPluginApi(options = {}) {
   async function mcpTools(timeoutMs, deadline, fresh = false, client = "") {
     const off = disabled(); if (off) return off;
     const load = async () => {
-      const result = await fetchJson({ path: "/mcp/magpie/hub", client, method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }), timeoutMs: timeoutMs || 15000, deadline });
-      if (result.code) return result;
-      const list = object(result.result) && Array.isArray(result.result.tools) ? result.result.tools : null;
-      if (!list || (result.result.nextCursor != null && result.result.nextCursor !== "")) return fail("RESPONSE_INVALID", "MCP hub did not answer a complete tool list");
-      /** @type {Record<string, Result[]>} */ const tools = {};
-      let own = 0;
-      for (const tool of list) {
-        if (!object(tool) || !str(tool.name) || /\s|^__|__$/.test(tool.name)) return fail("RESPONSE_INVALID", "Invalid MCP tool name");
-        const item = { name: tool.name, description: cutText(str(tool.description).replace(/\s+/g, " ").trim(), 120) };
-        const cut = tool.name.indexOf("__");
-        if (cut <= 0) { own += 1; continue; }
-        const server = tool.name.slice(0, cut);
-        (tools[server] = tools[server] || []).push(item);
+      const until = Math.min(deadline ?? Infinity, Date.now() + Math.min(timeoutMs || 15000, 30000));
+      /** @type {McpListing} */ const listing = { id: 1, remaining: MCP_LIST_BYTES, reads: 0, deadline: until, session: "" };
+      /** @type {Record<string, Result[]>} */ const tools = Object.create(null);
+      const names = new Set(), cursors = new Set();
+      let cursor = "", own = 0, count = 0;
+      for (; listing.id <= MCP_LIST_PAGES; listing.id++) {
+        const response = await raw({
+          path: "/mcp/magpie/hub", method: "POST", client, timeoutMs, deadline,
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+            ...(listing.session ? { "Mcp-Session-Id": listing.session } : {}) },
+          body: JSON.stringify({ jsonrpc: "2.0", id: listing.id, method: "tools/list", params: cursor ? { cursor } : {} })
+        }, listing);
+        if (response.code) {
+          if (cursor && !["PLUGIN_DISABLED", "STATUS_TIMEOUT", "MCP_LIST_TOO_LARGE", "AUTH_UNAUTHORIZED", "REDIRECT_ORIGIN_REJECTED"].includes(response.code)) return incompleteList();
+          return response;
+        }
+        const { tools: page, nextCursor } = response.result;
+        count += page.length;
+        if (count > MCP_LIST_TOOLS) return largeList();
+        for (const tool of page) {
+          if (!object(tool) || !text(tool.name, 256) || /\s|^__|__$/.test(tool.name)) return cursor ? incompleteList() : invalidList();
+          if (names.has(tool.name)) continue;
+          names.add(tool.name);
+          const cut = tool.name.indexOf("__");
+          if (cut < 0) { own++; continue; }
+          const server = tool.name.slice(0, cut);
+          const description = cutText(str(tool.description).replace(/\s+/g, " ").trim(), 120).replace(/[\uD800-\uDBFF]$/, "");
+          (tools[server] = tools[server] || []).push({ name: tool.name, description });
+        }
+        if (Date.now() >= until) return deadline !== undefined ? fail("STATUS_TIMEOUT", "Status read timed out") : fail("MCP_LIST_TIMEOUT", "MCP list read timed out");
+        if (nextCursor == null || nextCursor === "") return { version: 1, tools, own };
+        if (!text(nextCursor, 4096)) return invalidList();
+        if (cursors.has(nextCursor)) return incompleteList();
+        cursors.add(nextCursor);
+        cursor = nextCursor;
       }
-      return { version: 1, tools, own };
+      return incompleteList();
     };
     // A session must not reuse or replace another client's tool visibility.
     return client ? load() : cached("mcp-tools", fresh ? 0 : CACHE_MS, load);
@@ -1762,7 +1957,8 @@ function createPluginApi(options = {}) {
     if (hub.code) return hub;
     const listed = object(hub.tools) && Array.isArray(hub.tools[server]) ? hub.tools[server] : null;
     if (!listed) return fail("NOT_FOUND", "The gateway MCP Hub lists no such server");
-    return { version: 1, server, tools: listed.filter(object).map((/** @type {Input} */ tool) => ({ name: str(tool.name), description: cutText(str(tool.description), 200) })) };
+    const result = { version: 1, server, tools: listed.filter(object).map((/** @type {Input} */ tool) => ({ name: str(tool.name), description: cutText(str(tool.description), 200) })) };
+    return fitsMcpMessage(result) ? result : largeList();
   }
   const tools = ["list_models", "invoke_model", "list_resources", "read_skill", "query_memory", "list_quotas", "get_usage", "call_mcp", "list_mcp_tools"];
   /** @param {string} name @param {Input} input @returns {Promise<Result>} */
@@ -1771,13 +1967,18 @@ function createPluginApi(options = {}) {
     switch (name) {
       case "list_models": return listModels({ client });
       case "invoke_model": return invokeModel(input, client);
-      case "list_resources": return listResources({ client });
+      // Even a caller without a recognized agent must stay out of the panel's
+      // cache. The default product is not forwarded as a custom User-Agent.
+      case "list_resources": {
+        const result = await listResources({ client: client || "Kettu" });
+        return fitsMcpMessage(result) ? result : largeList();
+      }
       case "read_skill": return readSkill(input && input.name, { client });
       case "query_memory": return queryMemory(input, client);
       case "list_quotas": return listQuotas({ client });
       case "get_usage": return getUsage({ client });
-      case "call_mcp": return callMcp(input, client);
-      case "list_mcp_tools": return listMcpTools(input, client);
+      case "call_mcp": return callMcp(input, client || "Kettu");
+      case "list_mcp_tools": return listMcpTools(input, client || "Kettu");
       default: return fail("INPUT_INVALID", "Unknown tool");
     }
   }
@@ -2020,7 +2221,8 @@ function createPluginApi(options = {}) {
     if (!type || !name) return guideView("detail", "资源详情", "在 Magpie 面板的 MCP 模块点一个服务，查看它的介绍与工具。", [{ id: "back", label: "返回面板", icon: "list", open: openView(panelView(), {}) }]);
     const back = [{ id: "back", label: type === "mcp" ? "返回 MCP" : "返回 Skill", icon: "list", open: openView(panelView(), type === "mcp" ? { mcpQuery: params.mcpQuery } : { skillQuery: params.skillQuery }) }];
     const result = await listResources();
-    if (result.code) return { title: "读取失败", badges: [{ text: cutText(str(result.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(result) }], actions: back };
+    const error = type === "mcp" ? mcpCatalogError(result) : result.code ? result : null;
+    if (error) return { title: "读取失败", badges: [{ text: cutText(str(error.code) || "ERROR", VIEW_LIMITS.badgeText), tone: "danger" }], fields: [{ label: "错误", value: describeFailure(error) }], actions: back };
     const resource = result.resources.find((/** @type {Input} */ item) => str(item.type) === type && str(item.name) === name);
     if (!resource) return { title: "未找到资源", fields: [{ label: "资源", value: cutText(name || "—", VIEW_LIMITS.fieldValue) }], actions: back };
     const label = type === "mcp" ? "MCP" : type || "资源";
@@ -2146,10 +2348,11 @@ function createPluginApi(options = {}) {
     const query = findQuery("mcp", params.mcpQuery);
     const from = "";
     const result = await listResources({ reuse: true });
-    if (result.code) return problemView(result, "mcp");
+    const error = mcpCatalogError(result);
+    if (error) return problemView(error, "mcp");
     const allResources = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
     /** @type {Map<string, string[]>} */ const matchedTools = new Map();
-    if (query && !result.hubError) {
+    if (query) {
       const tools = result.hub || await mcpTools();
       if (tools.code) return problemView(tools, "mcp");
       const toolList = tools.tools;
@@ -2162,7 +2365,7 @@ function createPluginApi(options = {}) {
     // The MCP module lists servers, but Find matches tool names only, never a server's name or description.
     const resources = query ? allResources.filter((/** @type {Result} */ resource) => matchedTools.has(str(resource.name))) : allResources;
     const page = pageInfo("mcp", resources.length);
-    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [noteRow("mcp", "没有 MCP", result.hubError ? "MCP Hub 暂时无法读取，请稍后刷新。" : "Magpie MCP Hub 里还没有 MCP 服务。")], actions: dashboardActions("mcp") };
+    if (allResources.length === 0) return { scope: ["0 个 MCP"], rows: [noteRow("mcp", "没有 MCP", "Magpie MCP Hub 里还没有 MCP 服务。")], actions: dashboardActions("mcp") };
     const pageResources = resources.slice(page.start, page.end);
     const calls = await mcpCallCounts(pageResources.map((/** @type {Result} */ resource) => str(resource.name)));
     /** @type {Record<string, number|null>} */ const todayCalls = calls.code ? {} : calls.counts;
@@ -2463,7 +2666,10 @@ function createPluginApi(options = {}) {
     }
     if (module === "mcp") {
       const result = options.library || await listResources({ fresh, reuse: true });
-      if (result.code || result.hubError) return failed(result.code ? result : fail(result.hubError, "MCP Hub unavailable"));
+      const error = mcpCatalogError(result);
+      if (error) return failed(error);
+      /** @param {Result} message */
+      const checked = message => fitsMcpMessage(message) ? message : failed(largeList());
       const servers = result.resources.filter((/** @type {Result} */ resource) => resource.type === "mcp");
       const tools = result.hub || await mcpTools();
       if (tools.code) return failed(tools);
@@ -2482,17 +2688,17 @@ function createPluginApi(options = {}) {
         const server = servers.find((/** @type {Result} */ item) => str(item.name) === name);
         if (!server) return { version: 1, ok: false, module, code: "NOT_FOUND", hint: locale.startsWith("en") ? "This MCP server is no longer in the hub" : "MCP Hub 里已经没有这个服务" };
         const calls = await mcpCallCounts([name]);
-        return {
+        return checked({
           version: 1, ok: true, module, name,
           server: { name: server.name, description: cutText(str(server.description), 1000), transport: str(server.transport), address: cutText(str(server.address), 300), version: cutText(str(server.version), 40) },
-          tools: toolsOf(name).slice(0, 500).map((/** @type {Result} */ tool) => ({ name: str(tool.name), description: cutText(str(tool.description), 300) })),
+          tools: toolsOf(name).map(tool => ({ name: str(tool.name), description: cutText(str(tool.description), 300) })),
           calls: calls.code ? null : calls.counts[name]
-        };
+        });
       }
       // The MCP module lists servers, but a find matches tool names only, never a server's name or description.
       const shown = query ? servers.filter((/** @type {Result} */ server) => matched.has(str(server.name))) : servers;
       const calls = await mcpCallCounts(shown.map((/** @type {Result} */ server) => str(server.name)));
-      return {
+      return checked({
         version: 1, ok: true, module,
         servers: shown.map((/** @type {Result} */ server) => ({
           name: server.name, description: cutText(str(server.description), 400), transport: str(server.transport), address: cutText(str(server.address), 200),
@@ -2500,7 +2706,7 @@ function createPluginApi(options = {}) {
           calls: calls.code ? null : calls.counts[server.name],
           matched: (matched.get(str(server.name)) || []).slice(0, 3)
         }))
-      };
+      });
     }
     const result = await recentMemory({ limit: 100 });
     if (result.code) return failed(result);
@@ -2533,9 +2739,8 @@ function createPluginApi(options = {}) {
       updated: entry.updated
     };
   }
-  /** What the panel is told for a route: that module's data, its own switches and the compact
-   * composer status. One quota reading serves the module's bars and the status line; the gateway
-   * caps a response at 256 KiB, so one message always fits.
+  /** Each panel message contains the selected module, switches and compact
+   * composer status. For MCP only the checked summaries or tool descriptions cross the bridge.
    * @param {unknown} [stored] @param {Input} [request] @param {string} [locale] @param {Input} [options] @returns {Promise<Result>} */
   async function panelMessage(stored, request = {}, locale = "zh-CN", options = {}) {
     const raw = panelState(stored);
@@ -3445,7 +3650,7 @@ function createPluginApi(options = {}) {
     /** @param {Input} [input] */
     getStatus: async (input = {}) => input.models ? { version: 1, initialized, enabled, ...input } : ({ version: 1, initialized, enabled, ...states }),
     inspectState: async () => ({ version: 1, enabled, initialized, modelCount: models.size, cacheKeys: [...cache.keys()] }),
-    close: async () => { enabled = false; for (const c of controllers) c.abort(); models.clear(); clientModels.clear(); cache.clear(); return { ok: true }; },
+    close: async () => { enabled = false; for (const cancel of cancellations) cancel(); models.clear(); clientModels.clear(); cache.clear(); return { ok: true }; },
     enable: async () => { enabled = true; initialized = false; return { ok: true }; }, invokeTool
   };
 }
@@ -3882,7 +4087,14 @@ if (typeof kettu !== "undefined") {
           } catch {}
           return { authorization: /^Bearer\s+/i.test(token) ? token : "Bearer " + token };
         } },
-        network: { request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, { method: req.method, headers: req.headers, body: req.body, redirect: "manual", timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) }) },
+        network: {
+          request: async (/** @type {Input} */ req) => kettu.call("network.fetch", req.url, networkInit(req)),
+          stream: {
+            open: async (/** @type {Input} */ req) => kettu.call("network.open", req.url, networkInit(req)),
+            read: async (/** @type {string} */ handle) => kettu.call("network.read", handle, { encoding: "text" }),
+            close: async (/** @type {string} */ handle) => kettu.call("network.close", handle)
+          }
+        },
         fx: { rate: async () => {
           try {
             const response = await kettu.call("network.fetch", FX_URL, { method: "GET", headers: { Accept: "application/json" }, timeoutMs: 8000 });
@@ -3902,6 +4114,10 @@ if (typeof kettu !== "undefined") {
       Object.assign(host, createGatewayAdapters(api));
     }
     return api;
+  }
+  /** @param {Input} req */
+  function networkInit(req) {
+    return { method: req.method, headers: req.headers, body: req.body, redirect: "manual", timeoutMs: Math.min(Math.max(Number(req.timeoutMs) || 20000, 1000), 60000) };
   }
   // Serialize only storage edits, never quota reads or module loading.
   let panelWrites = Promise.resolve();
