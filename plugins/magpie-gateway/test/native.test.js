@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.4");
+  assert.equal(manifest.version, "0.22.7");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -674,6 +674,7 @@ test("N-010 the script's native client starts on demand, correlates ids, times o
     const status = () => emit("view.data", { view: "status", locale: "en" }).then(list => list.find(Boolean));
     assert.equal((await status()).badges[0].text, "Not configured");
     assert.equal(calls.some(([name]) => name === "network.fetch"), false);
+    assert.equal(calls.some(([name]) => name === "network.open"), false);
     assert.equal(native.sent.some(m => m.type === "gatewayProbe"), false);
     assert.equal(native.starts, 0);
     configured = true;

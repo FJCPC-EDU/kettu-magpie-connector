@@ -7,7 +7,14 @@ export interface CapabilityAdapter {
 }
 export interface Host {
   credentials?: { read(): Promise<unknown> };
-  network?: { request(input: Input): Promise<{status: number; body: string; headers?: Record<string, string>}> };
+  network?: {
+    request(input: Input): Promise<{ status: number; body: string; headers?: Record<string, string> }>;
+    stream?: {
+      open(input: Input): Promise<{ handle: string; status: number; headers: Record<string, string>; url: string }>;
+      read(handle: string): Promise<{ data: string; done: boolean }>;
+      close(handle: string): Promise<unknown>;
+    };
+  };
   library?: CapabilityAdapter;
   memory?: CapabilityAdapter;
   fx?: { rate(): Promise<unknown> };

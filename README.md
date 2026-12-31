@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.4-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.2"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.7-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.7"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -65,6 +65,10 @@
 
 ## 功能
 
+**Kettu 原生套餐限额**　配置网关后，在「用量 → 套餐限额」和左下角的套餐限额弹窗查看 Magpie。5 小时、7 天、总积分、基础积分、额外积分和各模型的 Token 限额按账户展示。钱包显示原币余额。插件只读网关保存的额度，缓存 60 秒。
+
+在 Magpie 分组打开「计入主圆环」，也可以使用弹窗里的「主圆环」开关。没有原生订阅卡时，Kettu 0.2.1 会自动计入。实际圆环跟随宿主选择的账户、服务商和模型，余额没有百分比。插件内固定供应商只影响输入框状态条和灵动岛。详见[显示条件和去重规则](docs/views-and-models.md#native-quotas)。
+
 在额度、用量和模型面板中，用空格分隔多个查找词，结果需同时匹配所有词。例如在模型页输入 `OpenAI 工具`，按供应商和能力一起查找。三个栏目各自保留本次打开面板期间的查找词，只在本地匹配。
 
 | 模块 | 能看到什么 |
@@ -72,7 +76,7 @@
 | **额度** | 按供应商汇总总积分或余额（每个供应商显示品牌图标，没有内置图标的显示通用供应商图标），显示剩余 / 已用百分比和重置倒计时；进度条按剩余可用度分绿、黄、橙、红四档，已用越多越接近红色（剩余与已用使用同一套映射）。ChatGPT 等多窗口订阅保留 5h、7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。 |
 | **模型** | 网关当前的模型目录；标签依次是供应商（带图标）、上下文、输出上限三个，下面的小字是分组/模型 id 和完整能力（推理最高档位、工具、图片、音频、视频、PDF 等）。 |
 | **Skill** | 按来源（仓库）收纳 Magpie Library 里的 Skill：先列出每个来源及 Skill 数量（每页 10 个来源）；列表第一行是“查找 Skill”行，点它打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 `SKILL.md` 原文。 |
-| **MCP** | MCP Hub 里的 MCP 服务；可查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 **MCP 工具名**查找（不按服务名）。 |
+| **MCP** | 查看 MCP 服务、工具清单和今日调用次数。输入多个关键词时，所有词都要出现在同一个**工具名**中，忽略英文大小写。原生列表每页 10 个服务。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 <具体名称> / Bot <具体名称>，项目与 Bot 均显示 Kettu 提供的具体名称，不知道名称时回退保留标签）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行都用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），供应商标签带图标；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
 | **界面** | 会话右侧面板与左侧边栏的 Magpie 页是插件自己的 HTML 面板（`custom` 视图）；插件页（设置 → 状态）是 Kettu 原生状态视图（`detail` 视图，类似 Kettu 网关）：显示连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本，卡片内不带按钮（操作按钮由 Kettu 显示在卡片下方），未配置或连接失败时给出修复提示。HTML 面板顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
@@ -146,7 +150,7 @@
 | `query_memory` | 搜索 Magpie 共享记忆 |
 | `invoke_model` | 通过网关调用一次模型（会消耗额度） |
 | `call_mcp` | 经网关 MCP Hub 调用某个 MCP 服务器的一个工具（会调用外部服务） |
-| `list_mcp_tools` | 列出某个 MCP 服务器经网关提供的工具 |
+| `list_mcp_tools` | 按服务列工具，支持多关键词和分页，详见[用法](./plugins/magpie-gateway/README.md#mcp-search) |
 
 工具在 Kettu 中通过自带的 MCP 服务暴露为 `magpie_gateway__<工具名>`，智能体可以直接调用。
 
@@ -172,7 +176,7 @@
 - Kettu Tier 2 列表每行最多 4 个原生标签、每个标签最多 40 个字符，不能显示自定义图片，也没有原生进度条字段；原生回退列表只使用 Kettu 支持的文字和原生圆角标签（HTML 面板是插件自己的页面，不受此限制）。
 - HTML 面板是 Kettu 0.1.98 起的 `custom` 视图，入口是会话右侧面板的插件分组和左侧边栏的 Magpie 页（`sidebar.page` 槽位，点击在主区域显示同一个面板，可在 Kettu 外观设置里隐藏）；插件详情页的「状态」是 Kettu 原生 `detail` 视图；Kettu 没有让插件强制自动展开右侧面板的字段。输入框下方状态条是原生 `statusbar.item`（只有一个槽位 `quota-status`，条目不带 `icon` 覆盖，使用槽位清单里的 Magpie 单色喜鹊标志 `sh.kettu/icon.svg`）：ChatGPT 的 5h 与 7d 合并成一行，进度条与颜色取已用最多的窗口；刷新间隔最短 15 秒，切换固定供应商或显示方式时插件立即推送一次更新；状态条选择“不显示”时隐藏；未配置网关时自动隐藏。
 - 原生回退列表 `dashboard-list` 里，除额度外模型、用量、Skill、MCP 与记忆每页显示 10 条；HTML 面板不分页，一次列出网关返回的全部行。
-- 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条；Kettu 记忆后端同样受此限制，列表看不到第 50 条以后。插件响应上限 256 KiB；Kettu 记忆后端在记忆很长时会把 `memory_search` 的条数减半重试（50→25→…→1），单页条数可能变少，单条超过 256 KiB 时无法读取。
+- 记忆最多读取 50 条（网关 `memory_search` 的上限），每页显示 10 条；Kettu 记忆后端同样受此限制，列表看不到第 50 条以后。记忆响应上限为 256 KiB。Kettu 记忆后端在记忆很长时会把 `memory_search` 的条数减半重试（50→25→…→1），单页条数可能变少，单条超过 256 KiB 时无法读取。
 - 项目记忆标签：通过 Kettu 记忆后端写入项目层时，插件自动加 `kettu` 与 `kettu-project-<projectKey>` 标签；全局层只加 `kettu`。智能体若直接使用 Kettu 外的 Magpie `memory_save` 工具写作，不会经过插件，因而默认没有项目标签；插件会在项目会话的首条消息附加一条提示（之后仅在记忆相关消息且间隔 30 分钟以上再次提示），告诉智能体该会话的项目标签，要求它在调用 Magpie `memory_save` 时传入同一标签。已有的历史全局记忆不会自动改写；面板显示项目标签时，`kettu-project-p-<哈希>` 这类可移植键在不知道项目名时直接显示键名而不是只显示 `p`。
 - Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。

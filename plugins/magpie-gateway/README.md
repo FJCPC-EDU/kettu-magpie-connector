@@ -1,5 +1,9 @@
 从仓库源码安装前，请先在仓库根目录执行 `npm run build:native -- --all`（Node.js 和 Go 1.21+）；可执行文件不纳入 Git。
 
+**原生套餐限额**　沿用现有网关连接，在 Kettu「用量 → 套餐限额」和左下角弹窗按账户查看 5 小时、7 天、积分包、模型 Token 限额和钱包余额。读数缓存 60 秒，手动刷新只读取网关保存的数据。相同品牌和邮箱通过本机摘要合并，原生卡片不显示账号名。
+
+要让 Magpie 参与侧边栏圆环，在用量页开启「计入主圆环」或在弹窗开启「主圆环」。Kettu 0.2.1 在没有原生订阅卡时自动计入。当前服务商和模型需要匹配可用卡片。多账户时会参考网关最近服务的账户，这个标记可能来自其他客户端。纯余额显示金额，无法确定限额的窗口不画百分比。
+
 Magpie 把局域网里的 Magpie 网关接入 Kettu：在会话右侧面板中查看额度、模型、Skill、MCP、记忆和今日用量，可把网关模型注入为 Kettu 模型服务商、把 Library 的 Skill 与 MCP 映射为 `/命令`，并把 9 个工具交给智能体调用。
 
 <p align="center">
@@ -12,7 +16,7 @@ Magpie 把局域网里的 Magpie 网关接入 Kettu：在会话右侧面板中�
 - 额度：按供应商汇总总积分或余额（供应商卡片标题前显示品牌图标，没有内置图标的供应商显示通用图标），显示剩余/已用百分比和重置倒计时；进度条按剩余可用度分绿、黄、橙、红四档，已用越多越接近红色，剩余和已用使用同一套映射；ChatGPT 这类多窗口订阅保留 5h 和 7d 两个独立窗口。只读取网关保存的读数，不向供应商刷新。
 - 模型：网关当前的模型目录；标签依次是供应商（带图标）、上下文、输出上限三个，下面的小字是分组/模型 id 和完整能力（推理最高档位、工具、图片、音频、视频、PDF 等）。
 - Skill：按来源（仓库）收纳 Magpie Library 里的 Skill；先列出各来源及 Skill 数量（每页 10 个）；列表第一行是“查找 Skill”行，点它打开带文字输入框的表单，可按名称、介绍或来源查找全部或单个来源；点进来源后列出该来源的 Skill（每页 10 条），可阅读 SKILL.md 原文。
-- MCP：MCP Hub 里的 MCP 服务，可以查看工具清单和今日调用次数；每页 10 条，可翻页；列表第一行的“查找 MCP”行按 MCP 工具名查找（不按服务名）。
+- MCP 模块显示服务、工具清单和今日调用次数。查找时可用空格分隔多个关键词，例如 `read file` 匹配 `read_file`。所有词都要出现在同一个工具名中，忽略英文大小写。清单读取失败时可点击“重试”或等待自动刷新。
 - 记忆：网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 <具体名称> / Bot <具体名称>，项目与 Bot 均显示 Kettu 提供的具体名称，不知道名称时回退保留标签）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。
 - 用量：今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行全部用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），没有副标题小字；点击用量页的汇总行可以切换美元 / 人民币，按汇率换算花费。
 - 插件自己的 HTML 面板与输入框状态条：会话右侧面板与左侧边栏的 Magpie 页是 `custom` HTML 面板（源文件在 `sh.kettu/ui/`），入口是会话右侧面板的插件分组与左侧边栏的 **Magpie** 页（`sidebar.page` 槽位，id `magpie`，与总览、产物、定时任务、市场、用量并列，可在 Kettu 外观设置里隐藏）；设置 → 状态 的插件页是 Kettu 原生详情视图（`status`，`kind: "detail"`，类似 Kettu 网关）：显示连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本，卡片内不带按钮（操作按钮由 Kettu 显示在卡片下方），未配置或连接失败时给出修复提示。HTML 面板顶部标签切换额度、用量、模型、Skill、MCP、记忆。0.21.7 起面板采用统一现代仪表盘视觉：1px 细边框圆角卡片、胶囊标签、大号 tabular 数字 KPI 与纯 DOM/SVG 迷你柱状图、环形图；0.21.14 起面板不再自带整套浅色 / 深色配色与整页背景，所有表面、边框、文字、强调色与状态色直接读取 Kettu 注入到页面 root 的主题变量（`--bg-app`、`--bg-surface`、`--bg-subtle`、`--bg-hover`、`--border-default`、`--border-strong`、`--text-primary`、`--text-secondary`、`--text-tertiary`、`--text-placeholder`、`--focus`、`--primary-from`、`--primary-hover-from`、`--primary-foreground`、`--success` / `--warning` / `--attention` / `--danger` 及其 `-tint`、`--merged`、`--agent-teal`），浅色 / 深色随 Kettu 主题实时切换；`html`、`body` 撑满整个窗口，`html` 铺 `--bg-app`、`body` 透明，窗口拉高后整屏颜色统一，内容列仍最大 1120px 居中，页面不监听 `prefers-color-scheme` 或自设 `data-theme`；额度页多窗口订阅（5h / 7d）并排展示，模型页能力胶囊标签统一，长目录（>80 个模型）自动切换紧凑行；页面按 key 增量补丁、不整页重建，输入不丢焦点并兼容中文输入法拼写，页面不可见时暂停刷新与倒计时，无外部依赖。额度只用条形图显示百分比（没有表格视图，也没有右上角展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注、自动刷新；供应商卡片默认收起账号明细，标题下方仍显示该供应商的汇总条形，点击标题展开账号；条形图上不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。额度页可选择把某个供应商固定到输入框下方：只有一个状态条 `quota-status`，画一条迷你进度条，ChatGPT 这类双窗口供应商把两个窗口合并在数值行（如 `5h 剩余 31% · 7d 剩余 85%`，英文用更紧凑的 `5h 31% · 7d 85%`，已用为 `已用` / `used`；单窗口不带窗口名，总积分行如 `总积分 剩余 70.81%` / `Credits left 70.81%`，均不超过 24 字符），行内文字只显示供应商短名（按 130px 宽度截断，约 9 个汉字或 18 个英文字符）；进度条与颜色取已用占比最高的窗口；只有窗口带重置时间时才设置悬停提示（如 `刷新 22:42 · 5h 距 3h 20m · 7d 距 4d 4h`，只有部分窗口有重置时间就只写有的，没有重置时间时不添加提示内容）；条目不带 `icon` 覆盖，图标使用槽位清单里的 Magpie 单色喜鹊标志 `sh.kettu/icon.svg`；钱包余额无进度条；选项含自动、各供应商和不显示，选择保存在插件 storage。需要 Kettu 0.1.98 及以上；不声明支持自定义页面的端显示原生列表。
@@ -57,3 +61,9 @@ Kettu 记忆：
 图标与许可：图标为 Magpie 官方喜鹊标志（`https://usemagpie.ai/img/magpie.svg`），放在橙色渐变圆角主题底色上（`#ff8a3d` → `#e2440a`，参考 WorkBuddy 的 Kettu 主题色风格）；矢量源文件为 `plugins/magpie-gateway/assets/icon.svg`，`assets/icon.png` 是 512×512 渲染结果，侧边栏、输入框状态条与灵动岛槽位使用单色版 `sh.kettu/icon.svg`。喜鹊标志归 Magpie 项目所有，本插件不是 Magpie 的官方产品。
 
 许可：本插件以 [MIT License](./LICENSE) 发布。第三方参考与致谢见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)：[yetone/magpie](https://github.com/yetone/magpie)（MIT，Copyright (c) 2026 yetone；Magpie 插件 API、网关协议与标志素材参考，名称与喜鹊标志为 Magpie 官方标志，MIT 不授予商标权，本插件为社区独立实现、不代表官方）与 [prgrmrwy/dsh-magpie-connector](https://github.com/prgrmrwy/dsh-magpie-connector)（MIT，Copyright (c) 2026 prgrmrwy；仅作连接器与界面边界参考），两者均未复制或移植源码；Kettu 插件 API 按公开文档使用（`@kettuai/plugin-api` 为 MIT；Kettu 宿主为 AGPL-3.0，本插件只以插件形式调用公开 API，不包含宿主源码）。
+
+## MCP Search
+
+用 `list_mcp_tools` 查找工具，例如 `{"server":"github","query":"list issues","limit":10}`。关键词以空格分隔，忽略大小写和服务名前缀，必须同时出现在同一工具名里。查找词最多 100 个字符。
+
+只传 server 仍返回完整列表。指定非空 query、limit 或 offset 后，先筛选再分页，每页默认 50 条，可指定 1–100 条。total 是匹配总数，下一页保留原参数，把 nextOffset 作为 offset 传入，直到 nextOffset 为 null。每次请求重新读取网关清单，清单变化时请从头查找。

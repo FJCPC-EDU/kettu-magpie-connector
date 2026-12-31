@@ -1,7 +1,7 @@
 // @ts-nocheck
 "use strict";
 // Exercises the real Kettu binding in sh.kettu/main.js against the real gateway, read-only.
-// A stand-in `kettu` global answers settings, secrets, network.fetch and status.set the way
+// A stand-in `kettu` global answers settings, secrets, network and status.set the way
 // Kettu's sandbox does, so the listeners registered with kettu.on are the ones under test.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -16,6 +16,8 @@ const statuses = [];
 const storage = new Map();
 const posted = [];
 const setItems = [];
+const readers = new Map();
+let streamId = 0;
 globalThis.kettu = {
   on(name, listener) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(listener); return () => listeners.get(name).delete(listener); },
   async call(name, ...args) {
@@ -27,14 +29,32 @@ globalThis.kettu = {
     if (name === "storage.set") { storage.set(args[0], args[1]); return null; }
     if (name === "ui.postMessage") { posted.push(args); return 1; }
     if (name === "ui.setItem") { setItems.push(args); return null; }
-    if (name === "network.fetch") {
+    if (name === "network.read") {
+      const reader = readers.get(args[0]);
+      const part = reader ? await reader.read() : { done: true };
+      if (part.done) readers.delete(args[0]);
+      return { data: part.value || "", done: part.done };
+    }
+    if (name === "network.close") {
+      const reader = readers.get(args[0]);
+      readers.delete(args[0]);
+      await reader?.cancel();
+      return null;
+    }
+    if (name === "network.fetch" || name === "network.open") {
       const [url, init] = args;
+      if (name === "network.open" && (url !== config.origin.replace(/\/$/, "") + "/mcp/magpie/hub" || init.method !== "POST" || JSON.parse(init.body).method !== "tools/list")) throw new Error("Unexpected stream request");
       const response = await fetch(url, { method: init.method || "GET", headers: init.headers || {}, body: init.body, redirect: "manual", signal: AbortSignal.timeout(init.timeoutMs || 20000) });
       const headers = {};
       for (const [key, value] of response.headers.entries()) headers[key] = value;
       if (typeof response.headers.getSetCookie === "function") {
         const cookies = response.headers.getSetCookie();
         if (cookies.length) headers["set-cookie"] = cookies.join(", ");
+      }
+      if (name === "network.open") {
+        const handle = String(++streamId);
+        readers.set(handle, response.body?.pipeThrough(new TextDecoderStream()).getReader());
+        return { handle, status: response.status, headers, url: response.url };
       }
       return { status: response.status, headers, body: await response.text() };
     }
@@ -260,9 +280,10 @@ function answer(name, payload) {
     if (item !== null && (typeof item.text !== "string" || [...item.text].length > 80 || typeof item.value !== "string" || [...item.value].length > 24)) fail("ui.setItem", "item is not compact");
   }
 
-  const network = calls.filter((call) => call.name === "network.fetch");
+  const network = calls.filter((call) => call.name === "network.fetch" || call.name === "network.open");
+  if (readers.size) fail("network", "unclosed response stream");
   const posts = network.filter((call) => call.args[1].method !== "GET");
-  console.log("network.fetch calls:", network.length, "| non-GET:", posts.length, posts.map((call) => `${call.args[1].method} ${new URL(call.args[0]).pathname}`).join(", "));
+  console.log("network requests:", network.length, "| non-GET:", posts.length);
   // Model calls are opt-in. The only other POSTs are documented read-only MCP calls:
   // hub tools/list, hub get_skill and memory_search.
   const mcpReads = posts.filter((call) => {
@@ -275,8 +296,8 @@ function answer(name, payload) {
   if (posts.length !== mcpReads.length + (process.argv.includes("--invoke") ? 1 : 0)) fail("network", "a view or refresh made a request that is not a read");
   if (!process.argv.includes("--invoke") && posts.some((call) => new URL(call.args[0]).pathname === "/v1/chat/completions")) fail("network", "an unrequested model call was sent");
   const secrets = [config.gatewayKey];
-  const leak = calls.filter((call) => call.name !== "network.fetch" && call.name !== "settings.secret").some((call) => secrets.some((secret) => JSON.stringify(call.args).includes(secret)));
-  if (leak) fail("secrets", "a key was passed to a host call other than network.fetch");
+  const leak = calls.filter((call) => !network.includes(call) && call.name !== "settings.secret").some((call) => secrets.some((secret) => JSON.stringify(call.args).includes(secret)));
+  if (leak) fail("secrets", "a key was passed to a non-network host call");
 
   if (bad) process.exitCode = 1;
   else console.log("\nALL BINDING CHECKS PASSED");

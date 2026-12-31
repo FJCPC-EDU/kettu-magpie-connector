@@ -1,5 +1,6 @@
 // Tests for model-provider injection, slash-command mapping and the gateway MCP tools.
 const assert = require("node:assert/strict");
+const { withStreams } = require("./support/streams.js");
 const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -57,7 +58,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.22.4");
+  assert.equal(manifest.version, "0.22.7");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -160,6 +161,28 @@ test("I-005 every Library skill and MCP server becomes one safe slash command th
   assert.deepEqual(many.map((command) => command.name), ["Same", "a.b-c_d", "mcp-srv"]);
 });
 
+test("list_mcp_tools filters before paging and rejects invalid options before fetching", async () => {
+  const { api, requests } = makeHost();
+  const list = options => api.invokeTool("list_mcp_tools", { server: "github", ...options });
+  for (const options of [{ query: 3 }, { query: "x".repeat(101) }, { limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 0.5 }]) {
+    assert.equal((await list(options)).code, "INPUT_INVALID");
+  }
+  assert.equal(requests.length, 0);
+  const all = await list({});
+  assert.equal("total" in all, false);
+  const first = await list({ limit: 1 });
+  assert.equal(first.total, 2);
+  assert.equal(first.nextOffset, 1);
+  const last = await list({ limit: 1, offset: first.nextOffset });
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual([...first.tools, ...last.tools], all.tools);
+  const filtered = await list({ query: "  ISSues  list ", limit: 1 });
+  assert.deepEqual(filtered.tools, last.tools);
+  assert.equal(filtered.total, 1);
+  assert.deepEqual((await list({ query: "github" })).tools, []);
+  assert.deepEqual((await list({ offset: 2 })).tools, []);
+});
+
 test("I-006 the gateway MCP tools check the hub and pass one tool call through it", async () => {
   const { api, requests } = makeHost();
   const tools = await api.invokeTool("list_mcp_tools", { server: "github" });
@@ -206,13 +229,14 @@ test("Shared bindings order catalog writes and apply current quota preferences a
       if (name === "extensions.list") { await listGate; return [...installed.values()]; }
       if (name === "extensions.addCommand") { edits.push("+" + arg.name); await addGate; installed.set(arg.name, arg); return; }
       if (name === "extensions.remove") { edits.push("-" + arg.name); installed.delete(arg.name); return; }
-      if (name === "network.fetch") {
+      if (name === "network.fetch" || name === "network.open") {
         const path = new URL(arg).pathname;
         if (failInstructions && path.endsWith("/instructions")) return { status: 503, headers: {}, body: "{}" };
         const used = quotaUsed;
         if (path.endsWith("/quotas")) await quotaGate;
+        const rpc = path.endsWith("/hub") && JSON.parse(value.body);
         const body = path.endsWith("/skills") ? { skills: await skills }
-          : path.endsWith("/hub") ? { jsonrpc: "2.0", id: 1, result: await hub }
+          : rpc ? { jsonrpc: "2.0", id: rpc.id, result: typeof hub === "function" ? hub(rpc.params.cursor) : await hub }
           : path.endsWith("/quotas") ? { data: [{ provider: "sample", name: "Sample", windows: [{ used, remaining: 100 - used, name: "week" }] }] } : {};
         return { status: 200, headers: {}, body: JSON.stringify(body) };
       }
@@ -220,6 +244,7 @@ test("Shared bindings order catalog writes and apply current quota preferences a
       return null;
     }
   };
+  withStreams(globalThis.kettu);
   delete require.cache[file];
   t.after(() => { delete globalThis.kettu; delete require.cache[file]; require(file); });
   require(file);
@@ -228,10 +253,14 @@ test("Shared bindings order catalog writes and apply current quota preferences a
     assert.deepEqual(await page({ type: "refresh", route: { module }, seq: 1 }, frame), { sent: true });
     await tick();
   };
-  hub = { tools: [{ name: "one__read" }, { name: "two__read" }] };
+  hub = cursor => cursor === "more" ? { tools: [{ name: "two__read" }] } : { tools: [{ name: "one__read" }], nextCursor: "more" };
   await refresh();
   assert.deepEqual([...installed.keys()].sort(), ["mcp-one", "mcp-two"]);
-  for (hub of [{ tools: [{ name: "one__read" }, {}] }, { tools: [{ name: "one__read" }], nextCursor: "more" }]) {
+  for (hub of [
+    { tools: [{ name: "one__read" }, {}] },
+    { tools: [{ name: "one__read" }], nextCursor: "more" }, // cursor loop
+    cursor => cursor ? {} : { tools: [{ name: "one__read" }], nextCursor: "more" }
+  ]) {
     edits.length = 0;
     await refresh();
     assert.ok(storage.get("commands").error);
@@ -385,7 +414,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
       if (name === "background.list") return { lastWoke: null, schedules: [] };
       if (name === "background.schedule") { scheduled.push(args); return { name: args[0], every: args[1].every, next: Date.now() + 60000 }; }
       if (name === "background.cancel") { cancelled.push(args[0]); return true; }
-      if (name === "network.fetch") {
+      if (name === "network.fetch" || name === "network.open") {
         networkCalls += 1;
         const p = args[0].replace(/^https?:\/\/[^/]+/, "");
         paths.push(p);
@@ -404,6 +433,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
       throw new Error(`unexpected call ${name}`);
     }
   };
+  withStreams(globalThis.kettu);
   const file = require.resolve("../sh.kettu/main.js");
   delete require.cache[file];
   try {
@@ -506,7 +536,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
     assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.4");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.7");
     assert.equal("actions" in status, false, "the status view draws no buttons of its own");
     assert.deepEqual(ext.actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"]);
 
