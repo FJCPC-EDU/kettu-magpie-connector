@@ -201,7 +201,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.7";
+const PLUGIN_VERSION = "0.22.8";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -1020,7 +1020,7 @@ function planAccounts(items, now) {
     const state = empty ? "error" : item.readError ? "stale" : "ready";
     const tier = /^(?:free|pro|plus|team|business|enterprise|ultra|max(?: \d+x)?)(?: plan)?$/i.test(str(item.plan)) ? item.plan : null;
     const shared = str(item.sharedBalance) || str(item.creditsPool);
-    const reading = { key, email: !!email, brand, tier, last: item.last === true, observedAt, state, balances,
+    const reading = { key, email: !!email, brand, owner: str(item.provider), tier, last: item.last === true, observedAt, state, balances,
       shared: shared && brand + "\0" + shared, balanceAt: balances.length ? observedAt : 0,
       limits: [...limits.values()].sort((a, b) => Number(!!a.extraUsage) - Number(!!b.extraUsage)).slice(0, 16) };
     const previous = accounts.get(key);
@@ -1029,7 +1029,20 @@ function planAccounts(items, now) {
     const [newer, older] = observedAt > previous.observedAt ? [reading, previous] : [previous, reading];
     const plan = newer.limits.length ? newer : older.limits.length ? older : newer.state === "error" ? older : newer;
     const money = newer.balanceAt >= older.balanceAt ? newer : older;
-    accounts.set(key, { ...plan, last: newer.last || older.last, balances: money.balances, balanceAt: money.balanceAt, shared: money.shared });
+    accounts.set(key, { ...plan, balances: money.balances, balanceAt: money.balanceAt, shared: money.shared });
+  }
+  // The gateway's last account is meaningful only within its own upstream. Resolve
+  // ties before the host cap or shared-wallet filtering can hide another account.
+  /** @type {Map<string, Input[]>} */ const byOwner = new Map();
+  for (const account of accounts.values()) {
+    const group = byOwner.get(account.owner);
+    if (group) group.push(account);
+    else byOwner.set(account.owner, [account]);
+  }
+  for (const group of byOwner.values()) {
+    const last = group.filter(a => a.last);
+    const selected = last.length ? last : group;
+    if (selected.length === 1 && selected[0].state === "ready" && selected[0].limits.length) selected[0].selected = true;
   }
   // Apply Kettu's cap after de-duplication, giving usable readings priority over failures.
   const shared = new Set();
@@ -1040,6 +1053,35 @@ function planAccounts(items, now) {
       shared.add(account.shared);
       return account.balances.length || account.limits.length;
     }).slice(0, 64);
+}
+/** Identify a provider by the registration receipt or Kettu's Magpie preset.
+ * @param {Input} p @param {string} origin @param {Input|null} injected */
+function quotaEndpoint(p, origin, injected) {
+  if (!object(p) || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(str(p.id)) || !object(p.endpoints) || !Array.isArray(p.models) || !p.models.length) return null;
+  const protocols = Object.keys(p.endpoints);
+  const preset = p.kind === "preset" && p.presetId === INJECT_ID;
+  const registered = p.kind === "plugin" && injected?.ok && p.id === injected.provider && protocols.length === 1 && protocols[0] === injected.protocol;
+  if (!preset && !registered) return null;
+  const base = (/** @type {string} */ key) => str(p.endpoints[key]).replace(/\/$/, "");
+  if (protocols.length && protocols.every(key => INJECT_PROTOCOLS.includes(key) &&
+    (base(key) === injectProviderBase(origin, key) || (preset && key === "anthropic" && base(key) === origin)))) return "exact";
+  // A different port is only a candidate for the preset's standard pair on
+  // the same LAN host. Require the complete, qualified catalog below as well.
+  const lan = /^(http:\/\/(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}):\d+$/.exec(origin);
+  if (preset && lan && protocols.length === 2 && base("anthropic") === lan[1] + ":3425" && base("chat") === lan[1] + ":3425/v1") return "preset-port";
+  return null;
+}
+/** Kettu 0.2.1 falls back from a window's models[] to the whole model family.
+ * A named model pool instead scopes account windows to a distinct route prefix.
+ * @param {Input} account @param {Input|null} provider @returns {Input[]|null} */
+function routedLimits(account, provider) {
+  const { owner, limits } = account;
+  if (!account.selected || !provider?.owners.has(owner)) return null;
+  if (provider.owners.size === 1) return limits;
+  if (!/^[a-z][a-z0-9]{0,31}$/.test(owner) || /^(?:claude|gemini|gpt|openai|chatgpt|and|or)$/.test(owner)) return null;
+  if (provider.models.some((/** @type {string} */ id) => !id.startsWith(owner + "/") && id.toLowerCase().split(/[^a-z0-9]+/).includes(owner))) return null;
+  if (limits.some((/** @type {Input} */ w) => w.models || w.label.includes(" · "))) return null;
+  return limits.map((/** @type {Input} */ w) => ({ ...w, window: shortHash(owner) + "_" + w.window, label: w.label + " · " + owner + " models" }));
 }
 /** Select the advertised account total, never sum its constituent/bonus buckets.
  * @param {Input} entry @returns {Input|null} */
@@ -1617,7 +1659,7 @@ function createPluginApi(options = {}) {
   /** @type {Map<string, number>} */ const revisions = new Map();
   /** @param {string[]} keys */
   function invalidate(...keys) {
-    if (keys.includes("quotas")) quotaPending = null;
+    if (keys.includes("quotas")) { quotaPending = null; keys.push("quota-models"); }
     for (const key of keys) { revisions.set(key, ++readSequence); cache.delete(key); }
   }
   /** @param {string} key @param {number} ttl @param {() => Promise<Result>} load @returns {Promise<Result>} */
@@ -1686,18 +1728,32 @@ function createPluginApi(options = {}) {
     }
     return { version: 1, entries, accounts: input.client ? [] : planAccounts(result.data, num(input.now) ?? Date.now()) };
   }
-  /** Read-only association for the sidebar. Never choose between different providers
-   * sharing an origin, or claim that a historical reading is an active route.
-   * @returns {Promise<string|null>} */
-  async function quotaProvider() {
-    if (!host.providers?.list || !originOf(defaultOrigin)) return null;
-    try {
-      const providers = await host.providers.list();
-      if (!Array.isArray(providers)) return null;
-      const matches = providers.filter(p => object(p) && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(str(p.id)) && object(p.endpoints)
-        && INJECT_PROTOCOLS.some(protocol => str(p.endpoints[protocol]).replace(/\/$/, "") === injectProviderBase(defaultOrigin, protocol)));
-      return matches.length === 1 ? matches[0].id : null;
-    } catch { return null; }
+  /** Display only. Never contact a provider endpoint or change the inference allowlist.
+   * @param {Input} input @param {number} deadline @returns {Promise<Input|null>} */
+  async function quotaProvider(input, deadline) {
+    const origin = originOf(defaultOrigin);
+    if (!host.providers?.list || !origin) return null;
+    const providers = await host.providers.list();
+    if (!Array.isArray(providers)) return null;
+    const injected = (await input.injectStored?.())?.last;
+    const matches = providers.map(p => ({ provider: p, endpoint: quotaEndpoint(p, origin, injected) })).filter(m => m.endpoint);
+    if (matches.length !== 1) return null;
+    const { provider, endpoint } = matches[0];
+    const differentPort = endpoint === "preset-port";
+    if (differentPort && provider.id !== INJECT_ID) return null;
+    const enabled = new Set(provider.models);
+    const catalog = await cached("quota-models", CACHE_MS, () => request({ path: "/v1/models", deadline }));
+    if (!Array.isArray(catalog.data) || enabled.size !== provider.models.length || (differentPort && catalog.data.length !== enabled.size)) return null;
+    const found = new Set(), owners = new Set();
+    for (const model of catalog.data) {
+      if (!object(model) || !enabled.has(model.id)) continue;
+      const owner = str(model.owned_by);
+      if (found.has(model.id) || !owner || !text(model.id, 512) || !model.id.startsWith(owner + "/") || !model.id.slice(owner.length + 1).trim()) return null;
+      found.add(model.id);
+      owners.add(owner);
+    }
+    if (found.size !== enabled.size || (differentPort && owners.size < 2)) return null;
+    return { id: provider.id, models: provider.models, owners };
   }
   /** @param {Input} input @param {(data: string) => Promise<string>} digest @returns {Promise<Result>} */
   async function planQuotas(input, digest) {
@@ -1705,13 +1761,17 @@ function createPluginApi(options = {}) {
     const result = await readQuotas({ ...input, plan: true });
     if (result.code) return { code: result.code };
     /** @type {Input[]} */ const accounts = result.accounts;
-    const usable = accounts.filter(a => a.state !== "error");
-    const selected = accounts.some(a => a.last) ? usable.filter(a => a.last) : usable;
-    const providerId = selected.length === 1 ? await quotaProvider() : null;
+    // Optional routing must not turn a successful quota read into a timeout.
+    const deadline = Math.min((input.deadline ?? Infinity) - 500, Date.now() + 2000);
+    const provider = accounts.some(a => a.selected) ? await beforeDeadline(deadline, () => quotaProvider(input, deadline)).catch(() => null) : null;
     /** @type {Record<string, string>} */ const titles = { codex: "ChatGPT", claude: "Claude", gemini: "Gemini", deepseek: "DeepSeek",
       workbuddy: "WorkBuddy", officeace: "OfficeAce", codearts: "CodeArts", antigravity: "Antigravity", copilot: "Copilot" };
     const cards = await Promise.all(accounts.map(async account => {
       const { key, brand, tier, limits, balances, observedAt, state } = account;
+      const routed = routedLimits(account, provider);
+      // A merged native card inherits the route even if its unscoped windows
+      // replace ours. Keep model pools separate, with the same anonymous id.
+      const modelPool = routed && provider?.owners.size > 1;
       const same = accounts.filter(a => a.brand === brand);
       const ordinal = same.indexOf(account) + 1;
       const title = (Object.prototype.hasOwnProperty.call(titles, brand) ? titles[brand] : brand) + (same.length > 1 ? " #" + ordinal : "");
@@ -1719,9 +1779,9 @@ function createPluginApi(options = {}) {
       try { hash = await digest(key); } catch {} // The display still works on a host without hashing.
       const hashed = /^[0-9a-f]{64}$/.test(hash);
       return {
-        id: hashed ? "a-" + hash.slice(0, 24) : brand + "-" + ordinal, title, brand, tier, limits, balances, observedAt, state,
-        ...(account.email && hashed ? { accountIdentityHash: hash } : {}),
-        ...(providerId && account === selected[0] ? { route: { providerId } } : {}),
+        id: hashed ? "a-" + hash.slice(0, 24) : brand + "-" + ordinal, title, brand, tier, limits: routed || limits, balances, observedAt, state,
+        ...(account.email && hashed && !modelPool ? { accountIdentityHash: hash } : {}),
+        ...(provider && routed ? { route: { providerId: provider.id } } : {}),
         ...(state === "error" ? { error: "Magpie 账户额度读取失败" } : state === "stale" ? { error: "Magpie 暂时使用上次读数" } : {})
       };
     }));
@@ -4552,7 +4612,7 @@ if (typeof kettu !== "undefined") {
     const deadline = Date.now() + STATUS_BUDGET_MS, revision = settingsRevision;
     const result = await beforeDeadline(deadline, async () => {
       const runtimeApi = await runtime();
-      return runtimeApi.planQuotas({ fresh: request?.force === true || request?.reason === "manual", now: request?.now, deadline, timeoutMs: STATUS_READ_TIMEOUT_MS },
+      return runtimeApi.planQuotas({ fresh: request?.force === true || request?.reason === "manual", now: request?.now, deadline, timeoutMs: STATUS_READ_TIMEOUT_MS, injectStored },
         async data => (await kettu.call("crypto.sha256", { data })).hex);
     }).catch(() => null);
     if (revision !== settingsRevision) return { version: 1, cards: [] };
