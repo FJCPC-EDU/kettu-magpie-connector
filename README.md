@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.5-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.5"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.6-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.6"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -64,6 +64,10 @@
 <a id="功能"></a>
 
 ## 功能
+
+**Kettu 原生套餐限额**　配置网关后，在「用量 → 套餐限额」和左下角的套餐限额弹窗查看 Magpie。5 小时、7 天、总积分、基础积分、额外积分和各模型的 Token 限额按账户展示。钱包显示原币余额。插件只读网关保存的额度，缓存 60 秒。
+
+在 Magpie 分组打开「计入主圆环」，也可以使用弹窗里的「主圆环」开关。没有原生订阅卡时，Kettu 0.2.1 会自动计入。实际圆环跟随宿主选择的账户、服务商和模型，余额没有百分比。插件内固定供应商只影响输入框状态条和灵动岛。详见[显示条件和去重规则](docs/views-and-models.md#native-quotas)。
 
 在额度、用量和模型面板中，用空格分隔多个查找词，结果需同时匹配所有词。例如在模型页输入 `OpenAI 工具`，按供应商和能力一起查找。三个栏目各自保留本次打开面板期间的查找词，只在本地匹配。
 

@@ -201,7 +201,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.5";
+const PLUGIN_VERSION = "0.22.6";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -888,12 +888,163 @@ function quotaPercent(window) {
 }
 /** @param {Input} window */
 function quotaLeft(window) { const used = quotaPercent(window); return used === null ? 100 : 100 - used; }
+/** Kettu timestamps are epoch milliseconds. Magpie also accepts seconds and ISO dates.
+ * @param {unknown} value */
+function quotaTime(value) {
+  const time = typeof value === "number" ? (value < 1e11 ? value * 1000 : value)
+    : /^\d{4}-\d\d-\d\dT/.test(str(value)) ? Date.parse(str(value)) : NaN;
+  return Number.isFinite(time) && time > 0 && time <= 8640000000000000 ? Math.trunc(time) : null;
+}
+/** @type {Record<string, string>} */
+const QUOTA_BRANDS = {
+  chatgpt: "codex", openai: "codex", anthropic: "claude", "claude-code": "claude", google: "gemini", "gemini-cli": "gemini",
+  agy: "antigravity", "agy-cli": "antigravity", "github-copilot": "copilot", "copilot-cli": "copilot", "kimi-code": "kimi",
+  zhipu: "glm", "grok-build": "grok", "minimax-code": "minimax", "qwen-code": "qwen", "cursor-cli": "cursor"
+};
+const TOTAL_CREDITS = /^(?:total\s+(?:credits?|points?)|总积分|总额度|总点数)$/i;
+/** A public model or provider identifier, never a free-form gateway display string.
+ * @param {unknown} value */
+function quotaLabel(value) {
+  const label = str(value).trim();
+  return text(label, 70) && /^[\w\u3400-\u9fff][\w\u3400-\u9fff .+()/:-]*$/.test(label)
+    && !/(?:\bBearer\b|\b(?:sk|ghp|gho|github_pat)[-_.]|[A-Za-z0-9_-]{40}|:\/\/)/i.test(label) ? label : "";
+}
+/** @param {string} unit */
+function quotaUnit(unit) {
+  if (/^(credits?|points?|积分|点数)$/i.test(unit)) return "credits";
+  if (/^(tokens?|令牌)$/i.test(unit)) return "tokens";
+  if (/^(requests?|次)$/i.test(unit)) return "requests";
+  if (/^(?:[$]|USD)$/i.test(unit)) return "USD";
+  if (/^(?:[¥￥]|CNY|RMB|元)$/i.test(unit)) return "CNY";
+  if (unit === "€") return "EUR";
+  if (unit === "£") return "GBP";
+  return /^[a-z]{3}$/i.test(unit) ? unit.toUpperCase() : "";
+}
+/** A wallet can be a formatted account balance or a numeric window in its own unit.
+ * @param {unknown} value @param {string} [unit] */
+function quotaBalance(value, unit = "") {
+  let amount = num(value);
+  if (amount === null) {
+    const match = /^([^\d.,+\-\s]+)?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d.,+\-\s]+)?$/.exec(str(value).trim());
+    if (!match || (match[1] && match[3])) return null;
+    unit = match[1] || match[3] || unit;
+    amount = Number(match[2].replace(/,/g, ""));
+  }
+  const currency = quotaUnit(unit);
+  return currency && Number.isFinite(amount) ? { label: "Balance", amount, currency } : null;
+}
+/** The popover keeps only recognized window kinds. A scoped key must end in the
+ * kind and its label must use Kettu's " · " separator, or sibling packs/models collapse.
+ * @param {Input} w @param {number} observedAt @param {boolean} hasTotal @returns {Result|null} */
+function planLimit(w, observedAt, hasTotal) {
+  const name = str(w.name).trim();
+  if (w.unlimited || w.text || w.notReadSince || /estimate|估算|预估/i.test(name)) return null;
+  const limit = num(w.limit), amount = num(w.amount);
+  if ((limit !== null && limit <= 0) || (amount !== null && amount < 0)) return null;
+  const used = limit !== null && amount !== null ? Math.min(100, amount / limit * 100) : quotaPercent(w);
+  if (used === null) return null;
+  let unit = quotaUnit(str(w.unit).trim()), extra = w.aside === true, window = "usage", label = "Usage";
+  const short = shortWindowName(name);
+  const total = TOTAL_CREDITS.test(name);
+  const base = /^(?:(?:(?:base|plan|basic)\s+)?(?:credits?|points?)|(?:基础|套餐|基本)?积分)$/i.test(name);
+  const bonus = /^(?:(?:extra|bonus|additional)\s+(?:credits?|points?)|(?:额外|附加|加量包)积分)$/i.test(name);
+  const models = [w.model, ...(Array.isArray(w.models) ? w.models : [])].map(quotaLabel).filter(Boolean);
+  let scope = quotaLabel(w.pool) || models[0] || "";
+  if (/^(?:5\s*(?:h|小时)|five_hour|rolling)$/i.test(short)) { window = "five_hour"; label = "5h"; }
+  else if (/^(?:7\s*(?:d|天)|seven_day|weekly|week)$/i.test(short)) { window = "seven_day"; label = "7d"; }
+  else if (total || base || bonus || unit === "credits") {
+    if ((extra || hasTotal) && !total && !base && !bonus) return null; // Individual gifts are already in the pack.
+    unit = "credits";
+    window = "resource_pack";
+    label = total ? "Total credits" : "Credits";
+    if (bonus || (base && (hasTotal || extra))) {
+      scope = bonus ? "Extra credits" : "Base credits";
+      extra = true;
+    }
+  } else if (unit === "tokens" || /\btokens?\b/i.test(name)) {
+    unit = "tokens";
+    label = "Tokens";
+    const model = name.length <= 100 ? quotaLabel(name.replace(/^tokens?\b[\s:·-]*|[\s:·-]+tokens?$/ig, "")) : "";
+    if (!models.length && model && !w.pool) models.push(model);
+    scope = quotaLabel(w.pool) || models[0] || "";
+  } else if (/^(month(?:ly)?|每月)$/i.test(name)) { window = "monthly"; label = "Monthly"; }
+  else if (/^(annual|yearly|每年)$/i.test(name)) { window = "annual"; label = "Annual"; }
+  else if (extra || w.group) return null;
+  else scope = scope || quotaLabel(name);
+  if (scope) {
+    const prefix = scope === "Base credits" ? "base" : scope === "Extra credits" ? "extra" : shortHash(scope.toLowerCase());
+    window = prefix + "_" + window;
+    label += " · " + scope;
+  }
+  const usedPercent = Math.round(used * 100) / 100;
+  // The gateway omits a zero amount. Never infer an absolute count from a rounded percentage.
+  const count = amount ?? (used === 0 ? 0 : null);
+  return {
+    window, label, usedPercent, resetsAt: quotaTime(w.resetsAt), observedAt,
+    state: usedPercent >= 100 ? "reached" : usedPercent >= 90 ? "warning" : "ok",
+    ...(count !== null && limit !== null && unit ? { amount: { used: count, total: limit, unit } } : {}),
+    ...(models.length ? { models: [...new Set(models)].slice(0, 32) } : {}), ...(extra ? { extraUsage: true } : {})
+  };
+}
+/** Private projection of the kept readings. Never forward account labels, pins, vendor
+ * errors, raw displays or a provider's untrusted route to Kettu's quota cards.
+ * @param {Input[]} items @param {number} now */
+function planAccounts(items, now) {
+  /** @type {Map<string, Input>} */ const accounts = new Map();
+  for (const item of items) {
+    const provider = quotaLabel(str(item.provider).split("/").pop()).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    const brand = /^[a-z0-9][a-z0-9-]{0,31}$/.test(provider) ? (Object.prototype.hasOwnProperty.call(QUOTA_BRANDS, provider) ? QUOTA_BRANDS[provider] : provider) : "magpie";
+    const user = str(item.user).trim();
+    const email = text(user, 320) && /^[^\s@*…]+@[^\s@*…]+$/.test(user) ? user.toLowerCase() : "";
+    const key = email ? "kettu:quota-account:v1\0" + brand + "\0" + email
+      : "magpie\0" + brand + "\0" + (str(item.pin) || user || "#" + accounts.size);
+    const observedAt = quotaTime(item.readAt) ?? quotaTime(item.asOf) ?? now;
+    const windows = (Array.isArray(item.windows) && !item.error ? item.windows : []).filter(object);
+    const hasTotal = windows.some((/** @type {Input} */ w) => TOTAL_CREDITS.test(str(w.name).trim()));
+    /** @type {Map<string, Result>} */ const limits = new Map();
+    const wallet = !item.error && quotaBalance(item.balance);
+    const balances = wallet ? [wallet] : [];
+    for (const w of windows) {
+      if (w.balance != null && w.balance !== "") {
+        const balance = quotaBalance(w.balance, str(w.unit).trim());
+        if (balance && balances.length < 8 && (w.apart || !balances.some(b => b.currency === balance.currency && b.amount === balance.amount))) balances.push(balance);
+        continue;
+      }
+      const limit = planLimit(w, observedAt, hasTotal);
+      if (limit && !limits.has(limit.window)) limits.set(limit.window, limit);
+    }
+    const empty = !limits.size && !balances.length;
+    if (empty && !item.error && !item.readError) continue;
+    const state = empty ? "error" : item.readError ? "stale" : "ready";
+    const tier = /^(?:free|pro|plus|team|business|enterprise|ultra|max(?: \d+x)?)(?: plan)?$/i.test(str(item.plan)) ? item.plan : null;
+    const shared = str(item.sharedBalance) || str(item.creditsPool);
+    const reading = { key, email: !!email, brand, tier, last: item.last === true, observedAt, state, balances,
+      shared: shared && brand + "\0" + shared, balanceAt: balances.length ? observedAt : 0,
+      limits: [...limits.values()].sort((a, b) => Number(!!a.extraUsage) - Number(!!b.extraUsage)).slice(0, 16) };
+    const previous = accounts.get(key);
+    if (!previous) { accounts.set(key, reading); continue; }
+    // A subscription and a separate wallet can have the same identity. Their clocks are independent.
+    const [newer, older] = observedAt > previous.observedAt ? [reading, previous] : [previous, reading];
+    const plan = newer.limits.length ? newer : older.limits.length ? older : newer.state === "error" ? older : newer;
+    const money = newer.balanceAt >= older.balanceAt ? newer : older;
+    accounts.set(key, { ...plan, last: newer.last || older.last, balances: money.balances, balanceAt: money.balanceAt, shared: money.shared });
+  }
+  // Apply Kettu's cap after de-duplication, giving usable readings priority over failures.
+  const shared = new Set();
+  return [...accounts.values()].sort((a, b) => Number(a.state === "error") - Number(b.state === "error") || (accounts.size > 64 ? Number(b.last) - Number(a.last) : 0))
+    .filter(account => {
+      if (!account.shared || !account.balances.length) return true;
+      if (shared.has(account.shared)) account.balances = [];
+      shared.add(account.shared);
+      return account.balances.length || account.limits.length;
+    }).slice(0, 64);
+}
 /** Select the advertised account total, never sum its constituent/bonus buckets.
  * @param {Input} entry @returns {Input|null} */
 function accountQuota(entry) {
   if (entry.error) return null;
   const windows = (Array.isArray(entry.windows) ? entry.windows : []).filter((/** @type {Input} */ w) => !w.aside && !w.text && !w.unlimited);
-  const total = windows.find((/** @type {Input} */ w) => /^(?:total\s+(?:credits?|points?)|总积分|总额度|总点数)$/i.test(str(w.name).trim()));
+  const total = windows.find((/** @type {Input} */ w) => TOTAL_CREDITS.test(str(w.name).trim()));
   const integral = /^(?:workbuddy|codearts|officeace)$/i.test(str(entry.provider));
   const window = total || (!integral ? windows.filter((/** @type {Input} */ w) => quotaPercent(w) !== null || num(w.limit) !== null && num(w.amount) !== null).sort((/** @type {Input} */ a, /** @type {Input} */ b) => quotaLeft(a) - quotaLeft(b))[0] : null);
   if (!window) return null;
@@ -1464,6 +1615,7 @@ function createPluginApi(options = {}) {
   /** @type {Map<string, number>} */ const revisions = new Map();
   /** @param {string[]} keys */
   function invalidate(...keys) {
+    if (keys.includes("quotas")) quotaPending = null;
     for (const key of keys) { revisions.set(key, ++readSequence); cache.delete(key); }
   }
   /** @param {string} key @param {number} ttl @param {() => Promise<Result>} load @returns {Promise<Result>} */
@@ -1499,12 +1651,18 @@ function createPluginApi(options = {}) {
     const name = str(value).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim();
     return /(?:\bBearer\s|\bsk[-_.]|\b(?:ghp|gho|github_pat)[_-]|^eyJ[A-Za-z0-9_-]{15})/i.test(name) ? "密钥账号" : cutText(name, VIEW_LIMITS.title);
   }
-  /** Private quota cache: minimal fields, including the gateway's display name only.
+  /** @type {Promise<Result>|null} */ let quotaPending = null;
+  /** Only quota.read may join a pending request. Panel and status reads have
+   * independent deadlines and must still be able to supersede older results.
    * @param {Input} [input] @returns {Promise<Result>} */
   async function readQuotas(input = {}) {
     const off = disabled(); if (off) return off;
     if (input.client) return loadQuotas(input);
-    return cached("quotas", input.fresh ? 0 : CACHE_MS, () => loadQuotas(input));
+    if (input.plan && !input.fresh && quotaPending) return quotaPending;
+    const read = cached("quotas", input.fresh ? 0 : CACHE_MS, () => loadQuotas(input));
+    quotaPending = read;
+    try { return await read; }
+    finally { if (quotaPending === read) quotaPending = null; }
   }
   /** @param {Input} input @returns {Promise<Result>} */
   async function loadQuotas(input) {
@@ -1524,7 +1682,48 @@ function createPluginApi(options = {}) {
         }))
       });
     }
-    return { version: 1, entries };
+    return { version: 1, entries, accounts: input.client ? [] : planAccounts(result.data, num(input.now) ?? Date.now()) };
+  }
+  /** Read-only association for the sidebar. Never choose between different providers
+   * sharing an origin, or claim that a historical reading is an active route.
+   * @returns {Promise<string|null>} */
+  async function quotaProvider() {
+    if (!host.providers?.list || !originOf(defaultOrigin)) return null;
+    try {
+      const providers = await host.providers.list();
+      if (!Array.isArray(providers)) return null;
+      const matches = providers.filter(p => object(p) && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(str(p.id)) && object(p.endpoints)
+        && INJECT_PROTOCOLS.some(protocol => str(p.endpoints[protocol]).replace(/\/$/, "") === injectProviderBase(defaultOrigin, protocol)));
+      return matches.length === 1 ? matches[0].id : null;
+    } catch { return null; }
+  }
+  /** @param {Input} input @param {(data: string) => Promise<string>} digest @returns {Promise<Result>} */
+  async function planQuotas(input, digest) {
+    if (input.fresh) invalidate("quotas");
+    const result = await readQuotas({ ...input, plan: true });
+    if (result.code) return { code: result.code };
+    /** @type {Input[]} */ const accounts = result.accounts;
+    const usable = accounts.filter(a => a.state !== "error");
+    const selected = accounts.some(a => a.last) ? usable.filter(a => a.last) : usable;
+    const providerId = selected.length === 1 ? await quotaProvider() : null;
+    /** @type {Record<string, string>} */ const titles = { codex: "ChatGPT", claude: "Claude", gemini: "Gemini", deepseek: "DeepSeek",
+      workbuddy: "WorkBuddy", officeace: "OfficeAce", codearts: "CodeArts", antigravity: "Antigravity", copilot: "Copilot" };
+    const cards = await Promise.all(accounts.map(async account => {
+      const { key, brand, tier, limits, balances, observedAt, state } = account;
+      const same = accounts.filter(a => a.brand === brand);
+      const ordinal = same.indexOf(account) + 1;
+      const title = (Object.prototype.hasOwnProperty.call(titles, brand) ? titles[brand] : brand) + (same.length > 1 ? " #" + ordinal : "");
+      let hash = "";
+      try { hash = await digest(key); } catch {} // The display still works on a host without hashing.
+      const hashed = /^[0-9a-f]{64}$/.test(hash);
+      return {
+        id: hashed ? "a-" + hash.slice(0, 24) : brand + "-" + ordinal, title, brand, tier, limits, balances, observedAt, state,
+        ...(account.email && hashed ? { accountIdentityHash: hash } : {}),
+        ...(providerId && account === selected[0] ? { route: { providerId } } : {}),
+        ...(state === "error" ? { error: "Magpie 账户额度读取失败" } : state === "stale" ? { error: "Magpie 暂时使用上次读数" } : {})
+      };
+    }));
+    return { version: 1, nextRefreshSeconds: CACHE_MS / 1000, cards };
   }
   /** Public tool output stays anonymous; display names are used only by the account-details view.
    * @param {Input} [input] @returns {Promise<Result>} */
@@ -3644,7 +3843,7 @@ function createPluginApi(options = {}) {
     get quotaRevision() { return revisions.get("quotas") || 0; },
     loadCredentials: async () => { const off = disabled(); if (off) return off; const value = await credential(); return value.code ? value : { version: 1, ok: true }; },
     buildRequest, request, fetchJson, parseResponse, listModels, invokeModel, listResources, readSkill, skillAttachment, queryMemory, writeMemory, mcpTools, mcpToolCall, callMcp, listMcpTools,
-    listQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, cnyRate, commandCatalog, injectModels,
+    listQuotas, planQuotas, getUsage, recentMemory, groupQuotas, viewData, viewAction, panelData, panelMessage, panelState, resolvePanelState, quotasStatus, cnyRate, commandCatalog, injectModels,
     nativeStatus, nativeGatewayHealth, lanInfo, portCheck, proxyInfo, exportPayload, saveExport, importText, copyText,
     getCapabilities: async () => ({ version: 1, tools: tools.map(name => ({ name, exposedName: `magpie-gateway__${name}` })) }),
     /** @param {Input} [input] */
@@ -3884,6 +4083,7 @@ exports.validateActionResult = validateActionResult;
 // The following is the only Kettu binding. No Node/browser-only globals run here.
 if (typeof kettu !== "undefined") {
   /** @type {ReturnType<typeof createPluginApi>|undefined} */ let api;
+  let settingsRevision = 0;
   const allViews = ["status", "quota", "skill-search", "skill-group", "mcp-search", "memory-search", "skill", "resource-detail", "memory-detail", PANEL_LIST];
   // ---- Tier 3 native companion client (lazy start, id correlation, timeout, bounded restart) ----
   /** Whether this Kettu host offers the native program calls at all. */
@@ -4070,7 +4270,9 @@ if (typeof kettu !== "undefined") {
   /** @returns {Promise<ReturnType<typeof createPluginApi>>} */
   async function runtime() {
     if (!api) {
+      const revision = settingsRevision;
       const configured = await kettu.call("settings.get", "origin");
+      if (revision !== settingsRevision) return runtime();
       if (api) return api; // Concurrent first events share the same memory queue and caches.
       const host = {
         credentials: { read: async () => {
@@ -4326,6 +4528,38 @@ if (typeof kettu !== "undefined") {
       catch (error) { return fail("TOOL_FAILED", cutText(error instanceof Error ? error.message : String(error), 300)); }
     };
   }
+  let quotaNotified = -Infinity, quotaReported = false;
+  function notifyQuotaChange() {
+    const now = Date.now();
+    if (now - quotaNotified < 5000) return;
+    quotaNotified = now;
+    kettu.call("quota.invalidate").catch(() => {});
+  }
+  kettu.on("quota.read", async (/** @type {Input} */ request) => {
+    // Kettu's 10 s deadline includes settings, credentials, hashing and provider lookup.
+    const deadline = Date.now() + STATUS_BUDGET_MS, revision = settingsRevision;
+    const result = await beforeDeadline(deadline, async () => {
+      const runtimeApi = await runtime();
+      return runtimeApi.planQuotas({ fresh: request?.force === true || request?.reason === "manual", now: request?.now, deadline, timeoutMs: STATUS_READ_TIMEOUT_MS },
+        async data => (await kettu.call("crypto.sha256", { data })).hex);
+    }).catch(() => null);
+    if (revision !== settingsRevision) return { version: 1, cards: [] };
+    if (!result || result.code) {
+      const error = failureHint(result?.code || "GATEWAY_UNAVAILABLE");
+      return { version: 1, nextRefreshSeconds: CACHE_MS / 1000, cards: [
+        { id: "gateway", title: "Magpie", state: "error", error, observedAt: Date.now(), limits: [] }
+      ] };
+    }
+    if (!quotaReported) {
+      quotaReported = true;
+      const cards = result.cards;
+      const limits = cards.flatMap((/** @type {Input} */ card) => card.limits);
+      console.log("Magpie quota.read v1", cards.length, "cards", limits.length, "limits",
+        cards.filter((/** @type {Input} */ card) => card.balances.length).length, "wallets",
+        cards.filter((/** @type {Input} */ card) => card.route).length, "provider matches");
+    }
+    return result;
+  });
   kettu.on("view.data", async (/** @type {Input} */ request) => {
     const view = request && typeof request.view === "string" ? request.view : "";
     if (!allViews.includes(view)) return undefined;
@@ -4426,6 +4660,7 @@ if (typeof kettu !== "undefined") {
         }).catch(() => {});
       }
       await pushStatusSlots(current.status, current.revision, current.reading);
+      if (message.type === "refresh" && said.ok && said.module === "quotas") notifyQuotaChange();
       if (message.type === "ready") syncCommands(false).catch(() => {});
       else if (library) syncCommands(true, library, revision).catch(() => {});
       return { sent: true };
@@ -4457,7 +4692,11 @@ if (typeof kettu !== "undefined") {
     const locale = str(request.locale) || "zh-CN";
     if (action === "open-magpie-panel") return { open: { view: PANEL_VIEW } };
     if (action === "refresh-magpie-status") {
-      try { return await (await runtime()).viewAction(STATUS_VIEW, "refresh", { locale }); }
+      try {
+        const response = await (await runtime()).viewAction(STATUS_VIEW, "refresh", { locale });
+        notifyQuotaChange();
+        return response;
+      }
       catch (error) { return { error: cutText(String(error), VIEW_LIMITS.error) }; }
     }
     return undefined;
@@ -4565,9 +4804,14 @@ if (typeof kettu !== "undefined") {
     try { await runInjection("auto", "zh-CN"); } catch {}
   });
   kettu.on("settings.changed", async (/** @type {Input} */ event) => {
-    if (api) await api.close();
+    settingsRevision++;
+    const previous = api;
     api = undefined;
-    if (object(event) && (event.key === "origin" || event.key === "credential")) syncCommands(true).catch(() => {});
+    if (previous) await previous.close();
+    if (object(event) && (event.key === "origin" || event.key === "credential")) {
+      notifyQuotaChange();
+      syncCommands(true).catch(() => {});
+    }
   });
   // The agent tools Kettu exposes as magpie_gateway__<name>; the script itself is a CommonJS module there.
   /** @type {Record<string, any>} */ const exported = typeof module === "object" && module && module.exports ? module.exports : {};

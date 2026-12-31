@@ -274,3 +274,26 @@ Magpie 的 scope 不使用（Docker 部署下只有“所有地方”），层�
 - 后续请求只携带本次清单的游标和会话标识。读取时按完整工具名去重，读完后缓存名称和精简说明。查找只在同一工具名的后缀内匹配全部关键词。清单读取不会调用工具，分页失败时不更新命令映射。
 - 面板消息给宿主的状态和偏好预留 64 KiB。超出消息预算会提示清单超限。资源库其他响应超限、JSON 无法解析、结构错误、RPC 错误、超时和分页不完整均有单独提示。
 - 本地可运行 `node --test plugins/magpie-gateway/test/mcp.test.js`。用合成响应驱动实际的 Kettu 绑定、资源库、面板消息和重试，覆盖分块、游标、授权隔离和句柄释放。
+
+<a id="native-quotas"></a>
+
+## 0.22.6 原生套餐限额
+
+Kettu 在清单的 `extensions["sh.kettu"].quotaSource` 找到 Magpie，调用 `quota.read` 取得 v1 卡片。用量页、套餐限额弹窗和侧边栏圆环复用这组数据。输入框的 `quota-status` 和原有面板独立显示，固定供应商与剩余量开关只影响原有显示。
+
+| 网关读数 | Kettu 字段 | 说明 |
+| --- | --- | --- |
+| 5 小时、7 天 | `five_hour`、`seven_day` | `usedPercent` 表示已用百分比。只有剩余百分比时用 100 减去剩余值。重置时间转成 Unix 毫秒。 |
+| 总积分、基础积分、额外积分 | `resource_pack`、`base_resource_pack`、`extra_resource_pack` | 分项用 ` · ` 标明范围，设置 `extraUsage`，避免把分项和总额相加。只有独立 Credits 时作为主积分包。 |
+| 模型 Token | 以 `_usage` 结尾的分组键和 `models` | 保留每个模型的标识和单位。Kettu 0.2.1 的弹窗需要支持的窗口类型和带范围的标签，裸模型名会被过滤。 |
+| 账户或窗口余额 | `balances[]` | 保留具体币种或积分单位。显式共享的钱包显示一次，金额相同的独立账户仍然各自显示。 |
+
+网关的 `amount` 是已用量，`limit` 为总量。计数完整时按原始数量求比例，保留超用数量。纯文本、估算值、无上限和重置后尚未重读的窗口跳过。空结果返回空卡片列表，读取失败返回脱敏错误，有旧读数且 `readError` 非空时标为过期。
+
+同品牌和邮箱按 SDK 规则调用本机 `crypto.sha256` 生成 `accountIdentityHash`。重复读数保留较新的可用窗口和对应钱包。Kettu 也可将匹配的原生订阅与插件卡片合并，全部合并后可能隐藏 Magpie 分组。Kettu 0.2.1 每个来源最多接收 64 张卡，每张卡最多 16 个窗口和 8 条余额。
+
+在用量页开启「计入主圆环」或在弹窗开启「主圆环」。没有原生订阅卡时宿主自动计入。服务商会话还需要 Kettu 能为当前模型选到唯一适用的卡。插件只用 `providers.list` 读取已配置的服务商信息。网关端点唯一匹配时，给唯一可用卡或网关唯一标记 `last` 的可用卡附加 `route.providerId`。这个标记表示网关最近一次服务的账户，可能来自其他客户端。插件不声明 `active`，不修改模型路由，匹配不明确时留给宿主决定。只有钱包的卡片可以显示余额，没有可画的百分比。
+
+宿主刷新间隔为 60 秒，读取与原面板共用 `GET /v1/magpie/quotas?kept=1`。手动刷新跳过缓存。单次网关请求最多等 5 秒，整个原生事件最多等 8 秒。连接设置更改、刷新状态动作或面板额度刷新成功后通知宿主，`quota.invalidate` 每 5 秒至多一次。首次成功回调只记录卡片、窗口、钱包和服务商匹配数量。
+
+离线回归运行 `node --test plugins/magpie-gateway/test/quota.test.js`。协议见 [Kettu 的额度源指南](https://www.kettu.sh/docs/plugins/slots.md#quota-source) 和 [后端 API](https://www.kettu.sh/docs/api/backends.md)。
