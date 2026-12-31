@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.6-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.6"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.7-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.7"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -150,7 +150,7 @@
 | `query_memory` | 搜索 Magpie 共享记忆 |
 | `invoke_model` | 通过网关调用一次模型（会消耗额度） |
 | `call_mcp` | 经网关 MCP Hub 调用某个 MCP 服务器的一个工具（会调用外部服务） |
-| `list_mcp_tools` | 列出某个 MCP 服务器经网关提供的工具 |
+| `list_mcp_tools` | 按服务列工具，支持多关键词和分页，详见[用法](./plugins/magpie-gateway/README.md#mcp-search) |
 
 工具在 Kettu 中通过自带的 MCP 服务暴露为 `magpie_gateway__<工具名>`，智能体可以直接调用。
 

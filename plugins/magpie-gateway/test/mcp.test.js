@@ -350,6 +350,10 @@ test("MCP detail is complete beyond 500 names, or reports the bridge limit witho
     } else {
       assert.equal(detail.code, "MCP_LIST_TOO_LARGE");
       assert.equal(detail.tools, undefined);
+      const tail = await h.exported.list_mcp_tools({ server: "sample", query: "item", offset: 2599 });
+      assert.equal(tail.total, total);
+      assert.equal(tail.nextOffset, null);
+      assert.deepEqual(Array.from(tail.tools, tool => tool.name), ["sample__item_2599"]);
     }
   }
 });

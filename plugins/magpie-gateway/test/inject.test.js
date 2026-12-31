@@ -58,7 +58,7 @@ function makeHost(overrides = {}) {
 }
 
 test("I-001 the manifest declares injection, background and command mapping within Kettu's limits", () => {
-  assert.equal(manifest.version, "0.22.6");
+  assert.equal(manifest.version, "0.22.7");
   for (const permission of ["tools", "network.custom", "prompt.attach", "sessions.summary", "sessions.content", "providers.read", "providers.register", "background", "extensions.register"]) assert.ok(ext.permissions.includes(permission), `permission ${permission}`);
   assert.deepEqual(ext.background, { start: true });
   assert.equal(ext.tools.length, 9);
@@ -159,6 +159,28 @@ test("I-005 every Library skill and MCP server becomes one safe slash command th
   assert.match(skillCommandText("x", "line\nbreak"), /description: "Magpie skill x: line break"/);
   const many = buildCommandPlan({ skills: [{ name: "Same", description: "" }, { name: "same", description: "dup" }, { name: "a.b-c_d", description: "" }], servers: [{ name: "srv", toolCount: 2 }] });
   assert.deepEqual(many.map((command) => command.name), ["Same", "a.b-c_d", "mcp-srv"]);
+});
+
+test("list_mcp_tools filters before paging and rejects invalid options before fetching", async () => {
+  const { api, requests } = makeHost();
+  const list = options => api.invokeTool("list_mcp_tools", { server: "github", ...options });
+  for (const options of [{ query: 3 }, { query: "x".repeat(101) }, { limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 0.5 }]) {
+    assert.equal((await list(options)).code, "INPUT_INVALID");
+  }
+  assert.equal(requests.length, 0);
+  const all = await list({});
+  assert.equal("total" in all, false);
+  const first = await list({ limit: 1 });
+  assert.equal(first.total, 2);
+  assert.equal(first.nextOffset, 1);
+  const last = await list({ limit: 1, offset: first.nextOffset });
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual([...first.tools, ...last.tools], all.tools);
+  const filtered = await list({ query: "  ISSues  list ", limit: 1 });
+  assert.deepEqual(filtered.tools, last.tools);
+  assert.equal(filtered.total, 1);
+  assert.deepEqual((await list({ query: "github" })).tools, []);
+  assert.deepEqual((await list({ offset: 2 })).tools, []);
 });
 
 test("I-006 the gateway MCP tools check the hub and pass one tool call through it", async () => {
@@ -514,7 +536,7 @@ test("I-008 the Kettu binding injects providers, schedules auto injection, maps 
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "1 条");
     assert.equal(status.fields.find((field) => field.label === "模型注入").value, "已注入 2 个模型 · 协议 responses · 每 15m 自动注入");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.6");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.7");
     assert.equal("actions" in status, false, "the status view draws no buttons of its own");
     assert.deepEqual(ext.actions.map((action) => action.id), ["open-magpie-panel", "refresh-magpie-status"]);
 

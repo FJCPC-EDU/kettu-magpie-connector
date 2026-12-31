@@ -201,7 +201,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.6";
+const PLUGIN_VERSION = "0.22.7";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -369,7 +369,7 @@ function skillCommandText(name, description = "") {
  * @param {string} name @param {number} [toolCount] @returns {string} */
 function mcpCommandText(name, toolCount = 0) {
   const title = commandLine(`Magpie MCP server ${name}${toolCount > 0 ? ` (${toolCount} tools)` : ""} through the gateway`);
-  return `---\ndescription: ${JSON.stringify(title)}\n---\nUse the Magpie MCP server "${name}" through the Magpie gateway; nothing is installed on this computer. First call magpie_gateway__list_mcp_tools with {"server":${JSON.stringify(name)}} to see its tools, then call the needed tool through magpie_gateway__call_mcp with {"server":${JSON.stringify(name)},"tool":"<tool name>","arguments":"<JSON object of arguments>"}. Then answer the user's request.\n\nUser request after the command: {{arguments}}\n`;
+  return `---\ndescription: ${JSON.stringify(title)}\n---\nUse the Magpie MCP server "${name}" through the Magpie gateway; nothing is installed on this computer. First call magpie_gateway__list_mcp_tools with {"server":${JSON.stringify(name)}} to see its tools (for large lists use query or limit, passing nextOffset as offset until null), then call the needed tool through magpie_gateway__call_mcp with {"server":${JSON.stringify(name)},"tool":"<tool name>","arguments":"<JSON object of arguments>"}. Then answer the user's request.\n\nUser request after the command: {{arguments}}\n`;
 }
 /** Slash commands mapped from the gateway's Library skills and MCP servers. Names stay valid for Kettu;
  * MCP commands get the "mcp-" prefix so they cannot shadow a skill of the same name.
@@ -513,7 +513,9 @@ function textMatches(query, ...parts) {
  * @param {Result[]} tools @param {string} query */
 function matchingTools(tools, query) {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  return tools.map(tool => str(tool.name)).filter(name => {
+  if (!terms.length) return tools;
+  return tools.filter(tool => {
+    const name = str(tool.name);
     const suffix = name.slice(name.indexOf("__") + 2).toLowerCase();
     return terms.every(term => suffix.includes(term));
   });
@@ -2152,11 +2154,21 @@ function createPluginApi(options = {}) {
     const off = disabled(); if (off) return off;
     const server = str(input && (input.server || input.name)).trim();
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(server)) return fail("INPUT_INVALID", "server is required");
+    const { query = "", offset = 0, limit = 50 } = input;
+    if (typeof query !== "string" || query.length > 100 || !Number.isSafeInteger(offset) || offset < 0 ||
+        !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return fail("INPUT_INVALID", "Use a query up to 100 characters, a nonnegative integer offset and an integer limit of 1–100");
+    }
     const hub = await mcpTools(undefined, undefined, false, client);
     if (hub.code) return hub;
     const listed = object(hub.tools) && Array.isArray(hub.tools[server]) ? hub.tools[server] : null;
     if (!listed) return fail("NOT_FOUND", "The gateway MCP Hub lists no such server");
-    const result = { version: 1, server, tools: listed.filter(object).map((/** @type {Input} */ tool) => ({ name: str(tool.name), description: cutText(str(tool.description), 200) })) };
+    const matches = matchingTools(listed.filter(object), query);
+    const paged = input.limit !== undefined || input.offset !== undefined || !!query.trim();
+    const page = paged ? matches.slice(offset, offset + limit) : matches;
+    const result = { version: 1, server,
+      ...(paged ? { total: matches.length, nextOffset: offset + limit < matches.length ? offset + limit : null } : {}),
+      tools: page.map(tool => ({ name: str(tool.name), description: cutText(str(tool.description), 200) })) };
     return fitsMcpMessage(result) ? result : largeList();
   }
   const tools = ["list_models", "invoke_model", "list_resources", "read_skill", "query_memory", "list_quotas", "get_usage", "call_mcp", "list_mcp_tools"];
@@ -2557,7 +2569,7 @@ function createPluginApi(options = {}) {
       const toolList = tools.tools;
       for (const resource of allResources) {
         const list = toolList && Array.isArray(toolList[resource.name]) ? toolList[resource.name] : [];
-        const names = matchingTools(list, query);
+        const names = matchingTools(list, query).map(tool => str(tool.name));
         if (names.length) matchedTools.set(str(resource.name), [...new Set(names)]);
       }
     }
@@ -2878,7 +2890,7 @@ function createPluginApi(options = {}) {
       /** @type {Map<string, string[]>} */ const matched = new Map();
       if (query) {
         for (const server of servers) {
-          const names = matchingTools(toolsOf(str(server.name)), query);
+          const names = matchingTools(toolsOf(str(server.name)), query).map(tool => str(tool.name));
           if (names.length) matched.set(str(server.name), [...new Set(names)]);
         }
       }

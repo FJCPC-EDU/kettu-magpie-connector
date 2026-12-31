@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.6");
+  assert.equal(manifest.version, "0.22.7");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
