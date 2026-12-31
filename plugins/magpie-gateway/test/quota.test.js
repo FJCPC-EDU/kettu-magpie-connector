@@ -9,24 +9,29 @@ const ext = require("../plugin.json").extensions["sh.kettu"];
 const script = fs.readFileSync(require.resolve("../sh.kettu/main.js"), "utf8");
 const digest = data => createHash("sha256").update(data).digest("hex");
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const endpoint = DEFAULT_ORIGIN + "/v1/magpie/quotas?kept=1";
 const sub = { provider: "remote-magpie/codex", name: "Remote / ChatGPT", plan: "Plus", kind: "subscription",
   user: "A@example.test", alias: "private alias", pin: "codex/private-id", readAt: "2026-12-31T04:20:00Z",
   windows: [{ name: "5 hours", used: 17, remaining: 83, resetsAt: "2026-12-31T12:00:00+08:00" }, { name: "7 days", remaining: 6 }] };
 
 // Exercise the real QuickJS entry with no browser/Node globals in the script.
-function boot(data, { providers = [], respond, secret = "synthetic", hash = digest } = {}) {
+function boot(data, { providers = [], models = [], injected, origin = DEFAULT_ORIGIN, respond, secret = "synthetic", hash = digest } = {}) {
   const listeners = new Map(), calls = [], reads = [], logs = [], exposed = {};
+  const catalog = [];
   const host = {
     on(name, fn) { assert.ok(!listeners.has(name), name); listeners.set(name, fn); },
     async call(name, arg, init) {
       calls.push(name);
-      if (name === "settings.get") return DEFAULT_ORIGIN;
+      if (name === "settings.get") return origin;
       if (name === "settings.secret") return secret;
       if (name === "storage.get" && arg === "commands") return { at: new Date().toISOString() };
+      if (name === "storage.get" && arg === "inject") return { last: injected };
       if (name === "providers.list") return providers;
       if (name === "crypto.sha256") return { hex: await hash(arg.data) };
-      if (name === "network.fetch" && arg === endpoint) {
+      if (name === "network.fetch" && arg === origin + "/v1/models") {
+        catalog.push(init);
+        return typeof models === "function" ? models() : { status: 200, body: JSON.stringify({ data: models }) };
+      }
+      if (name === "network.fetch" && arg === origin + "/v1/magpie/quotas?kept=1") {
         reads.push(init);
         return respond ? respond(reads.length) : { status: 200, body: JSON.stringify({ data }) };
       }
@@ -40,7 +45,7 @@ function boot(data, { providers = [], respond, secret = "synthetic", hash = dige
     return structuredClone(await listeners.get(event)(input));
   };
   const read = (request = {}) => fire("quota.read", { reason: "open", force: false, now: Date.now(), ...request });
-  return { exposed, calls, reads, logs, read, fire };
+  return { exposed, calls, reads, catalog, logs, read, fire };
 }
 
 test("one native quota source shares the authorized kept reading with the panel and preserves privacy", async () => {
@@ -127,28 +132,137 @@ test("balances stay balances, with explicit units, no shared duplicates or accid
 });
 
 test("same-brand accounts deduplicate by identity, retain the fresher reading and route only an unambiguous card", async () => {
-  const providers = [{ id: "magpie-demo", kind: "plugin", endpoints: { chat: DEFAULT_ORIGIN + "/v1/" } }];
+  const injected = { ok: true, provider: "demo-magpie", protocol: "chat" };
+  const models = [{ id: "openai/model", owned_by: "openai" }];
+  const providers = [{ id: injected.provider, kind: "plugin", models: [models[0].id], endpoints: { chat: DEFAULT_ORIGIN + "/v1/" } }];
   const other = { ...sub, user: "b@example.test", pin: "codex/second" };
   const latest = { ...sub, provider: "openai", user: "a@example.test", readAt: 1800000000, windows: [{ name: "5h", used: 78 }], last: true };
-  const { cards } = await boot([sub, other, latest, { ...sub, error: "private", readAt: 1900000000 }], { providers }).read();
+  const { cards } = await boot([sub, other, latest, { ...sub, error: "private", readAt: 1900000000 }], { providers, models, injected }).read();
   assert.equal(cards.length, 2);
   assert.equal(cards[0].limits[0].usedPercent, 78);
   assert.equal(cards[0].observedAt, 1800000000000);
-  assert.deepEqual(cards[0].route, { providerId: "magpie-demo" });
+  assert.deepEqual(cards[0].route, { providerId: injected.provider });
   assert.ok(!cards[1].route);
   assert.notEqual(cards[0].title, cards[1].title);
   assert.notEqual(cards[0].id, cards[1].id);
-  const again = await boot([other, sub], { providers }).read();
+  const again = await boot([other, sub], { providers, models, injected }).read();
   assert.deepEqual(again.cards.map(c => c.id).reverse(), cards.map(c => c.id));
   assert.ok(again.cards.every(c => !c.route));
-  for (const list of [[...providers, { ...providers[0], id: "another" }], [{ id: "custom", endpoints: { chat: DEFAULT_ORIGIN + "/other/v1" } }], []]) {
-    const result = await boot([latest], { providers: list }).read();
+  const preset = { ...providers[0], id: "magpie", kind: "preset", presetId: "magpie" };
+  for (const list of [[...providers, preset], [{ ...providers[0], id: "another-magpie" }],
+    [{ ...providers[0], kind: "custom" }], [{ ...providers[0], endpoints: { responses: DEFAULT_ORIGIN + "/v1" } }],
+    [{ ...providers[0], endpoints: { chat: DEFAULT_ORIGIN + "/other/v1" } }], []]) {
+    const result = await boot([latest], { providers: list, models, injected }).read();
     assert.equal(result.cards[0].route, undefined);
   }
+  assert.equal((await boot([latest], { providers, models }).read()).cards[0].route, undefined);
+  assert.equal((await boot([latest], { providers, models: [...models, { ...models[0], owned_by: "other" }], injected }).read()).cards[0].route, undefined);
   const noHash = await boot([sub, other], { hash() { throw new Error("no digest"); } }).read();
   assert.ok(noHash.cards.every(c => !c.accountIdentityHash));
   assert.equal(new Set(noHash.cards.map(c => c.id)).size, 2);
   assert.doesNotMatch(JSON.stringify([cards, noHash]), /@|private|remote-magpie/);
+});
+
+// Kettu 0.2.1's Magpie preset uses an Anthropic root and a versioned chat base.
+// Only the topology and counts of the deployment are reproduced here.
+const origin = "http://10.0.0.42:4130", presetBase = "http://10.0.0.42:3425";
+const ids = ["ar/gpt-6.3-astra", "wallet/gpt-6.3-astra", "codex/gpt-6.3-astra", "codex/gpt-alt",
+  "office/basic", "empty/mini", "other/gpt-6.3-astra", "other/gpt-alt", "work/standard"];
+const models = ids.map(id => ({ id, owned_by: id.split("/")[0] }));
+const preset = { kind: "preset", id: "magpie", presetId: "magpie", name: "Magpie", models: ids,
+  endpoints: { anthropic: presetBase, chat: presetBase + "/v1" } };
+const snapshot = [
+  { ...sub, provider: "codex" },
+  ...Array.from({ length: 11 }, (_, i) => ({ provider: i < 7 ? "office" : "work", windows: [{ name: "Credits", used: i }] })),
+  ...["office", "empty", "ar"].map(provider => ({ provider, error: "private", last: provider === "ar" })),
+  ...["wallet", "other", "other"].map(provider => ({ provider, balance: "$1" }))
+];
+const setup = { providers: [preset], origin, models };
+
+test("the LAN preset maps only verified owner pools, never the failed route's same-name sibling", async () => {
+  const h = boot(snapshot, setup);
+  const { cards } = await h.read();
+  assert.deepEqual([cards.length, cards.flatMap(c => c.limits).length, cards.filter(c => c.balances.length).length], [18, 13, 3]);
+  assert.deepEqual(cards.filter(c => c.route).map(c => c.brand), ["codex"]);
+  assert.deepEqual(cards[0].route, { providerId: "magpie" });
+  assert.deepEqual(cards[0].limits.map(w => [w.label, w.usedPercent]), [["5h · codex models", 17], ["7d · codex models", 94]]);
+  assert.ok(cards[0].limits.every(w => !w.models && /_(five_hour|seven_day)$/.test(w.window)));
+  assert.equal(cards.find(c => c.brand === "ar").state, "error");
+  assert.equal(h.calls.includes("providers.register"), false);
+  assert.equal(h.calls.includes("storage.set"), false);
+  assert.equal(h.catalog[0].method, "GET");
+  assert.equal(h.catalog[0].redirect, "manual");
+  await h.read({ reason: "poll" });
+  assert.equal(h.catalog.length, 1);
+  assert.equal(h.calls.filter(c => c === "network.fetch").length, 2);
+  await h.read({ reason: "manual" });
+  assert.equal(h.catalog.length, 2);
+  assert.doesNotMatch(JSON.stringify([cards, h.logs]), /private|@|10\.0\.|Bearer|astra/);
+
+  const repaired = snapshot.map(row => row.provider === "ar" ? { provider: "ar", windows: [{ name: "5h", used: 42 }] } : row);
+  const routed = (await boot(repaired, setup).read()).cards.filter(c => c.route);
+  assert.deepEqual(routed.map(c => [c.route.providerId, c.brand, c.limits[0].label, c.limits[0].usedPercent]),
+    [["magpie", "codex", "5h · codex models", 17], ["magpie", "ar", "5h · ar models", 42]]);
+});
+
+test("a model pool cannot transfer its route to a newer, unscoped native subscription", async () => {
+  const account = snapshot[0];
+  const { cards: [plain] } = await boot([account]).read();
+  const { cards } = await boot([account, account], setup).read();
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].id, plain.id);
+  assert.ok(plain.accountIdentityHash);
+  assert.equal(cards[0].route.providerId, "magpie");
+  assert.equal(cards[0].accountIdentityHash, undefined);
+  assert.doesNotMatch(JSON.stringify(cards), /@|private/);
+});
+
+test("an unrelated provider, endpoint or catalog never inherits the preset's route", async () => {
+  const row = { ...sub, provider: "ar" };
+  for (const options of [
+    { providers: [{ ...preset, kind: "custom" }] }, { providers: [{ ...preset, presetId: "another" }] }, { providers: [{ ...preset, id: "other" }] },
+    { providers: [preset, { ...preset, id: "magpie-2" }] }, { providers: [{ ...preset, models: ids.slice(1) }] },
+    { providers: [{ ...preset, models: [ids[0]] }], models: [models[0]] },
+    { origin: "http://10.0.0.43:4130" }, { origin: "https://10.0.0.42:4130" },
+    { providers: [{ ...preset, endpoints: { anthropic: origin, chat: presetBase + "/v1" } }] },
+    { providers: [{ ...preset, endpoints: { ...preset.endpoints, chat: presetBase + "/proxy/v1" } }] },
+    { origin: "http://127.0.0.1:4130", providers: [{ ...preset, endpoints: { anthropic: "http://127.0.0.1:3425", chat: "http://127.0.0.1:3425/v1" } }] },
+    { models: [{ ...models[0], owned_by: "codex" }, ...models.slice(1)] }, { models: [...models, models[0]] },
+    { models: [] }, { models: () => { throw new Error("offline"); } }
+  ]) {
+    const { cards: [card] } = await boot([row], { ...setup, ...options }).read();
+    assert.equal(card.route, undefined);
+    assert.deepEqual(card.limits.map(w => w.window), ["five_hour", "seven_day"]);
+  }
+});
+
+test("only a unique ready account within the exact upstream may provide a model pool", async () => {
+  const a = { provider: "ar", pin: "first", windows: [{ name: "5h", used: 20 }] };
+  const b = { ...a, pin: "second", last: true, windows: [{ name: "5h", used: 55 }] };
+  const other = { ...a, provider: "remote/ar", last: true };
+  const { cards } = await boot([a, b, other], setup).read();
+  assert.deepEqual(cards.filter(c => c.route).map(c => c.limits[0].usedPercent), [55]);
+  for (const rows of [[a, { ...b, last: false }], [{ ...a, last: true }, b], [a, { ...b, error: "failed" }],
+    [a, { ...b, readError: "bad cache" }], [other], [{ ...a, windows: [{ name: "Tokens", model: "gpt-6.3-astra", used: 10 }] }]]) {
+    assert.ok((await boot(rows, setup).read()).cards.every(c => !c.route));
+  }
+  // The host tokenizes the whole route, including the model suffix, when matching pool names.
+  const collision = [...models, { id: "other/model-ar", owned_by: "other" }];
+  const ambiguous = { origin, providers: [{ ...preset, models: collision.map(m => m.id) }], models: collision };
+  assert.equal((await boot([a], ambiguous).read()).cards[0].route, undefined);
+});
+
+test("a stalled catalog leaves quota cards intact and does not extend the event deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const h = boot(snapshot, { ...setup, models: () => new Promise(() => {}) });
+  const pending = h.read();
+  await tick();
+  assert.equal(h.catalog.length, 1);
+  t.mock.timers.tick(2001);
+  const { cards } = await pending;
+  assert.equal(cards.length, 18);
+  assert.equal(cards.flatMap(c => c.limits).length, 13);
+  assert.ok(cards.every(c => !c.route));
 });
 
 test("no invented limits for unlimited, unread, empty or failed accounts", async () => {
