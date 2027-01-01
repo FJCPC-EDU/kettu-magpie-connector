@@ -85,23 +85,23 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.deepEqual(message.state, { module: "quotas", mode: "used", grouping: "accounts", currency: "usd", auto: true, onlyWarn: true, opened: ["codex"], pinned: "provider:codex", query: { skill: "", mcp: "", memory: "" } }, "the panel's own switches survive the round trip");
 
   const workbuddy = groupOf(message, "workbuddy");
-  assert.equal(workbuddy.kind, "count");
+  assert.equal(workbuddy.kind, "windows");
   assert.equal(workbuddy.accounts, 2);
   assert.equal(workbuddy.errors, 1);
   assert.equal(workbuddy.account, "", "a provider with several accounts names none of them in its header");
-  assert.deepEqual(workbuddy.bars.map((bar) => [bar.name, bar.total]), [["总积分", true]]);
+  assert.deepEqual(workbuddy.bars.map((bar) => [bar.name, bar.unit]), [["Total credits · 合计", "credits"]]);
   assert.equal(workbuddy.bars[0].limit, 4107);
   assert.equal(workbuddy.bars[0].amount, 1199);
   assert.deepEqual(workbuddy.items.map((item) => [item.name, item.failed, item.bars.length]), [["wb-account-a", false, 1], ["wb-account-b", true, 0]]);
   assert.deepEqual(workbuddy.items[0].bars.map((bar) => [bar.name, bar.total, bar.limit, bar.amount]), [["Total credits", true, 4107, 1199]]);
 
   const codex = groupOf(message, "codex");
-  assert.equal(codex.account, "codex@example.test", "a provider with one account is that account");
-  assert.deepEqual(codex.items, [], "so its bars are not sent twice");
-  assert.deepEqual(codex.bars.map((bar) => [bar.name, bar.used, bar.remaining]), [["5h", 69, 31], ["7d", 15, 85]]);
-  assert.equal(codex.bars[0].resetsAt, "2026-12-19T09:00:47Z");
+  assert.equal(codex.account, "", "account details stay inside the expandable card");
+  assert.equal(codex.items[0].name, "codex@example.test");
+  assert.deepEqual(codex.bars.map((bar) => [bar.name, bar.used, bar.remaining]), [["5h #1 · 账号窗口", 69, 31], ["7d #1 · 账号窗口", 15, 85]]);
+  assert.equal(codex.bars[0].resetsAt, null, "an expired reset is omitted from the aggregate");
   const ac = groupOf(message, "ac");
-  assert.equal(ac.balance, "$745.19");
+  assert.equal(ac.balance, "745.19 USD");
   assert.deepEqual(ac.bars, []);
   assert.equal(groupOf(message, "om").errors, 1);
   const shown = JSON.stringify(message);
@@ -341,7 +341,7 @@ test("P-021 hover detail appears only for windows with a reset time and lists ea
   assert.match(singleEn.status.detail, /^Refreshed \d{2}:\d{2} · due$/);
 });
 
-test("P-005 a budget of accounts is spread over the providers, and each says what it left out", async () => {
+test("P-005 all accounts can be expanded without the former 600-account truncation", async () => {
   const { api } = makeHarness();
   const message = await api.panelMessage({ module: "quotas" }, {}, "zh-CN");
   assert.equal(groupOf(message, "workbuddy").truncated, 0);
@@ -356,11 +356,11 @@ test("P-005 a budget of accounts is spread over the providers, and each says wha
   assert.equal(big.state.reads, 1);
   const group = groupOf(sent, "big");
   assert.equal(group.accounts, 700);
-  assert.equal(group.items.length, 600, "the budget is the most accounts one message carries");
-  assert.equal(group.truncated, 100, "and the provider says how many it left out");
-  assert.equal(group.bars.length, 2);
+  assert.equal(group.items.length, 700);
+  assert.equal(group.truncated, 0);
+  assert.equal(group.bars.length, 16, "native schema caps only the summary windows");
   assert.ok(JSON.stringify(sent).length < 1044480, "one message stays under what a page may carry");
-  assert.equal(JSON.stringify(sent).includes("account-699"), false, "an account left out is not in the message at all");
+  assert.equal(JSON.stringify(sent).includes("account-699"), true);
 });
 
 test("P-006 a failed read tells the panel the code and what to do, and the status hides until configured", async () => {
@@ -395,7 +395,7 @@ test("P-007 a key-looking account name is never shown as one", async () => {
   const keyLike = ["sk", "abcdefgh12345678"].join("-");
   const { api } = makeHarness({ quotaData: { data: [{ provider: "p", name: "P", user: keyLike, windows: [{ name: "5 hours", used: 1, remaining: 99 }] }] } });
   const message = await api.panelMessage({ module: "quotas" }, {}, "zh-CN");
-  assert.equal(groupOf(message, "p").account, "密钥账号");
+  assert.equal(groupOf(message, "p").items[0].name, "密钥账号");
   assert.equal(JSON.stringify(message).includes(keyLike), false);
 });
 
@@ -405,7 +405,7 @@ test("P-008 the native list stands in for the HTML panel, and its rows open the 
   assert.equal(validateView("list", list, IDS), null);
   assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
   assert.deepEqual(list.rows.find((row) => row.id === "workbuddy").actions, [{ id: "open", label: "账号总积分", icon: "info", open: { view: "quota", params: { provider: "workbuddy" } } }]);
-  assert.deepEqual(list.actions.map((action) => [action.id, action.icon]), [["module-quotas", "check"], ["module-usage", "clock"], ["module-models", "code"], ["module-skill", "file"], ["module-mcp", "tool"], ["module-memory", "database"]], "the native list still switches modules from its footer");
+  assert.deepEqual(list.actions.map((action) => [action.id, action.icon]), [["module-quotas", "check"], ["module-accounts", "user"], ["module-usage", "clock"], ["module-models", "code"], ["module-skill", "file"], ["module-mcp", "tool"], ["module-memory", "database"]], "the native list still switches modules from its footer");
   assert.deepEqual(await api.viewAction("dashboard-list", "refresh"), { notice: "额度已刷新" });
   const detail = await api.viewData("quota", { provider: "codex" });
   assert.equal(validateView("list", detail, IDS), null);
@@ -443,7 +443,7 @@ test("P-010 the panel's wording exists in both languages, with the same keys", (
   const en = model.createModel("en");
   assert.equal(zh.lang, "zh");
   assert.equal(en.lang, "en");
-  assert.deepEqual(model.MODULES.map((id) => zh.t("tab_" + id)), ["额度", "用量", "模型", "Skill", "MCP", "记忆"]);
+  assert.deepEqual(model.MODULES.map((id) => zh.t("tab_" + id)), ["额度", "账号", "用量", "模型", "Skill", "MCP", "记忆"]);
   assert.equal(zh.t("pinLabel"), "固定到输入框下方");
   assert.equal(en.t("pinLabel"), "Pin under the composer");
   assert.equal(zh.t("accountCount", { n: 3 }), "3 个账号");
@@ -644,29 +644,40 @@ function panelMessage(module, query, extra) {
   return Object.assign({ type: "panel", ok: true, module, query, state: panelState(module, query), status: null, at: "2026-12-25T10:00:00.000Z" }, extra || {});
 }
 
-test("quota grouping buttons reveal all accounts and follow the effective saved mode", async () => {
+test("account column controls only Kettu usage and ring; both custom columns always aggregate and start collapsed", async () => {
   const { api } = makeHarness(), page = bootPanel();
-  const message = await api.panelMessage({ grouping: "providers" });
+  assert.ok(!ext.settings.some(setting => setting.key === "quotaGrouping"), "one entry, in the account column");
+  const quotas = await api.panelMessage({ module: "quotas", grouping: "providers" });
+  page.sendPanel(quotas);
+  assert.equal(page.doc.querySelector('[data-value="accounts"]'), null);
+  const message = await api.panelMessage({ module: "accounts", grouping: "providers", opened: ["workbuddy"] });
   page.sendPanel(message);
-  assert.match(page.doc.querySelector(".grouping-note").textContent, /汇总仅用于列表，不提供主圆环/);
-  for (const locale of ["en", "zh-CN"]) {
-    assert.match(ext.settings.find(setting => setting.key === "quotaGrouping").description[locale], /main-ring|主圆环/);
-  }
+  assert.match(page.doc.querySelector(".grouping-note").textContent, /仅控制 Kettu/);
+  assert.ok(page.doc.querySelector('[aria-label="Kettu用量与圆环"]'));
   const provider = () => page.doc.querySelector('[data-accounts="true"]');
-  assert.equal(provider().getAttribute("data-open"), "false");
+  assert.equal(provider().getAttribute("data-open"), "false", "old saved expansion never changes the initial overview");
+  const groups = structuredClone(message.groups);
   const accounts = page.doc.querySelector('[data-value="accounts"]');
   page.fire(accounts, "click", { bubbles: true });
-  assert.equal(provider().getAttribute("data-open"), "true");
+  assert.equal(provider().getAttribute("data-open"), "false");
   assert.equal(accounts.getAttribute("aria-pressed"), "true");
   assert.equal(page.posted.at(-1).state.grouping, "accounts");
-  const fresh = bootPanel();
-  fresh.sendPanel(await api.panelMessage({ grouping: "accounts" }));
-  assert.equal(fresh.doc.querySelector('[data-accounts="true"]').getAttribute("data-open"), "true");
+  page.fire(page.doc.querySelector('[data-group="workbuddy"]'), "click", { bubbles: true });
+  assert.equal(provider().getAttribute("data-open"), "true");
+  page.fire(page.doc.querySelector('[data-value="providers"]'), "click", { bubbles: true });
+  assert.equal(provider().getAttribute("data-open"), "true", "native mode never collapses an open provider");
+  page.fire(page.doc.querySelector('[data-group="workbuddy"]'), "click", { bubbles: true });
+  assert.equal(provider().getAttribute("data-open"), "false");
+  for (const module of ["accounts", "quotas"]) for (const grouping of ["accounts", "providers"]) {
+    const next = await api.panelMessage({ module, grouping });
+    assert.deepEqual(next.groups, groups, "custom grouping, totals and all accounts are independent of native mode");
+    const fresh = bootPanel(); fresh.sendPanel(next);
+    assert.equal(fresh.doc.querySelector('[data-accounts="true"]').getAttribute("data-open"), "false");
+  }
   assert.equal(message.groups.find(g => g.provider === "workbuddy").bars[0].amount, 1199);
   const native = await api.viewData("dashboard-list", {}, { grouping: "providers" });
-  assert.equal(validateView("list", native, IDS), null, "grouped native fallback obeys the SDK row contract");
-  assert.match(native.rows.find(row => row.id === "ac").subtitle, /745.19 USD/);
-  assert.match(native.rows.find(row => row.id === "workbuddy").subtitle, /1,199\/4,107 credits/);
+  assert.equal(validateView("list", native, IDS), null);
+  assert.deepEqual(native, await api.viewData("dashboard-list", {}, { grouping: "accounts" }), "native display preference does not control the plugin fallback page");
 });
 
 test("P-017 a page that starts hidden sends no ready and draws nothing until it is shown", () => {
@@ -679,7 +690,7 @@ test("P-017 a page that starts hidden sends no ready and draws nothing until it 
   page.show();
   assert.equal(page.readies().length, 1, "ready is sent once on first show");
   assert.equal(page.doc.documentElement.getAttribute("data-theme"), null, "the host theme mode never becomes an attribute of the page");
-  assert.equal(page.doc.getElementById("tabs").childNodes.length, 6);
+  assert.equal(page.doc.getElementById("tabs").childNodes.length, 7);
   assert.equal(page.doc.getElementById("main").childNodes.length, 1);
   assert.ok(page.doc.stats.mutations > 0);
   page.doc.resetMutations();
@@ -1056,7 +1067,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
 
     // Choosing a provider saves the pin, replies with the new preview and pushes the same items.
     assert.deepEqual(await page({ type: "state", state: { mode: "used", pinned: "provider:workbuddy", opened: ["codex", 7] } }), { saved: true });
-    assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", grouping: "accounts", groupingDefault: "accounts", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
+    assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", grouping: "accounts", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
     assert.equal(posted[3][0].type, "status");
     assert.equal(posted[3][0].status.text, "WorkBuddy");
     assert.equal(posted[3][0].status.value, "总积分 已用 29.19%");
@@ -1106,7 +1117,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.match(hashed.attach[0].text, /kettu-project-p-063b8d90a6e2/);
 
     const list = await answer("view.data", { view: "dashboard-list", params: {} });
-    assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "codex", "workbuddy", "workbuddy~2", "ac", "om"]);
+    assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
     assert.equal(await answer("view.data", { view: "dashboard", params: {} }), undefined, "Kettu draws the custom panel itself");
     const status = await answer("view.data", { view: "status", params: {}, locale: "zh-CN" });
     assert.equal(validateView("detail", status, IDS), null, "the plugin page is answered as a native detail view");
@@ -1115,7 +1126,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.9");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.10");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
 
     // M20: the hint must not consume a slot or a notification when the skills fill the budget.
@@ -1174,8 +1185,10 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(pin(b), "none");
     change(a, '[data-value="used"]');
     await deliver(a, "mode");
+    change(b, "#refresh");
+    await deliver(b);
     change(b, '[data-group="workbuddy"]');
-    await deliver(b, "opened");
+    assert.equal(b.doc.querySelector('[data-group="workbuddy"]').getAttribute("aria-expanded"), "true");
     assert.equal(b.doc.querySelector('[data-value="used"]').getAttribute("aria-pressed"), "true");
     assert.equal(a.doc.getElementById("auto").checked, true);
     for (const panel of [a, b]) {
@@ -1224,7 +1237,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     change(b, "#only-bad", { checked: true });
     await deliver(b, "onlyWarn");
     const saved = storage.get("panel");
-    assert.deepEqual([saved.pinned, saved.mode, saved.currency, saved.auto, saved.onlyWarn, ...saved.opened], ["none", "used", "cny", true, true, "workbuddy"]);
+    assert.deepEqual([saved.pinned, saved.mode, saved.currency, saved.auto, saved.onlyWarn], ["none", "used", "cny", true, true]);
     assert.equal(setItems.at(-1)[1], null);
     assert.equal(b.doc.querySelector('.tab[data-module="quotas"]').getAttribute("aria-selected"), "true", "A's saved Usage route cannot move B");
     assert.equal(a.doc.querySelector('.tab[data-module="usage"]').getAttribute("aria-selected"), "true");

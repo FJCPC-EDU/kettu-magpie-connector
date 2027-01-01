@@ -76,7 +76,8 @@ test("provider mode sums weighted capacities, preserves metric scopes, counts fa
   assert.doesNotMatch(JSON.stringify(result), /private|sub1|sub2/);
 });
 
-test("grouping survives panel reload, setting overrides invalidate immediately, and default retains accounts", async () => {
+test("grouping migrates 0.22.9 choices, survives reload and has one effective stored value", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const data = [sub, { ...sub, user: "b@example.test" }], h = boot(data);
   assert.equal((await h.read()).cards.length, 2);
   const page = message => h.fire("ui.message", { view: "dashboard", frame: "a".repeat(32), message });
@@ -89,11 +90,19 @@ test("grouping survives panel reload, setting overrides invalidate immediately, 
   await h.fire("settings.changed", { key: "quotaGrouping" });
   h.settings.quotaGrouping = "accounts";
   await h.fire("settings.changed", { key: "quotaGrouping" });
+  assert.equal((await h.read()).cards.length, 1, "removed settings never override the account-column choice");
+  assert.equal(h.storage.get("panel").grouping, "providers");
+  await page({ type: "state", state: { grouping: "accounts" } });
   assert.equal((await h.read()).cards.length, 2);
-  assert.equal(h.storage.get("panel").grouping, "accounts");
+  assert.equal(h.calls.filter(c => c === "quota.invalidate").length, 1);
+  t.mock.timers.tick(5000);
+  assert.equal(h.calls.filter(c => c === "quota.invalidate").length, 2, "final rapid switch refreshes after the host throttle");
+  assert.equal("groupingDefault" in h.storage.get("panel"), false);
+  const migrated = boot(data, { settings: { quotaGrouping: "accounts" }, storage: new Map([["panel", { grouping: "providers", groupingDefault: "accounts" }]]) });
+  assert.equal((await migrated.read()).cards.length, 1);
 });
 
-test("different currencies, reset times, models, zero and unlimited capacities stay meaningful", async () => {
+test("different currencies, models, zero and unlimited capacities stay meaningful while reset dates merge", async () => {
   const data = [0, 1].map(i => ({ provider: "meter", user: String(i), windows: [
     { name: "Tokens", model: "model-a", amount: 10, limit: 100, unit: "tokens", resetsAt: i ? "2028-01-02T00:00:00Z" : "2028-01-01T00:00:00Z" },
     { name: "Tokens", model: "model-b", amount: 20, limit: 200, unit: "tokens" },
@@ -101,7 +110,7 @@ test("different currencies, reset times, models, zero and unlimited capacities s
     { name: "Usage", unlimited: true }
   ] }));
   const card = (await boot(data, { settings: { quotaGrouping: "providers" } }).read()).cards[0];
-  assert.equal(card.limits.filter(w => w.amount?.unit === "tokens").length, 3);
+  assert.equal(card.limits.filter(w => w.amount?.unit === "tokens").length, 2);
   assert.deepEqual(card.limits.find(w => w.models?.includes("model-b")).amount, { used: 40, total: 400, unit: "tokens" });
   const zero = card.limits.find(w => w.amount?.unit === "credits");
   assert.deepEqual(zero.amount, { used: 0, total: 0, unit: "credits" });
@@ -240,6 +249,44 @@ const snapshot = [
   ...["wallet", "other", "other"].map(provider => ({ provider, balance: "$1" }))
 ];
 const setup = { providers: [preset], origin, models };
+
+test("summary combines reset dates and routes each provider pool without same-model siblings", async () => {
+  const owners = ["codearts", "raccoon", "codex", "other"];
+  const catalog = owners.map(owner => ({ id: owner + "/same-model", owned_by: owner }));
+  const provider = { ...preset, models: catalog.map(m => m.id) };
+  const dates = ["2027-01-09T16:00:00Z", "2027-01-05T16:00:00Z", "invalid", "2026-12-01T00:00:00Z", "2027-01-11T00:00:00Z"];
+  const data = [400, 50, 100, 50, 350].map((limit, i) => ({ provider: "codearts", user: "account-" + i,
+    windows: [{ name: "Total credits", amount: i ? 0 : 286.32, limit, unit: "credits", resetsAt: dates[i] }] }));
+  data.push({ provider: "raccoon", user: "r", windows: [{ name: "Credits", amount: 20, limit: 80, unit: "credits" }] });
+  data.push({ ...sub, provider: "codex" });
+  const h = boot(data, { origin, providers: [provider], models: catalog, settings: { quotaGrouping: "providers" } });
+  const result = await h.read({ now: Date.parse("2027-01-01T00:00:00Z") });
+  const card = result.cards.find(c => c.title.startsWith("codearts ·"));
+  assert.equal(card.limits.length, 1, "different reset dates never split one metric");
+  assert.deepEqual(card.limits[0].amount, { used: 286.32, total: 950, unit: "credits" });
+  assert.equal(card.limits[0].usedPercent, 30.14);
+  assert.equal(card.limits[0].resetsAt, Date.parse(dates[1]));
+  assert.doesNotMatch(card.limits[0].label, /2027-|T16:/);
+  for (const c of result.cards) {
+    assert.deepEqual(c.route, { providerId: "magpie" });
+    assert.ok(c.limits.every(w => /_(resource_pack|five_hour|seven_day)$/.test(w.window)));
+    assert.ok(c.limits.every(w => w.label.endsWith(c.title.split(" ·")[0] + " models")));
+    assert.equal(c.accountIdentityHash, undefined);
+  }
+  const missingSibling = boot(data, { origin, providers: [provider], models: catalog.filter(m => m.owned_by !== "other"), settings: { quotaGrouping: "providers" } });
+  assert.ok((await missingSibling.read()).cards.every(c => c.route), "an absent unrelated upstream does not disable verified pools");
+  const partialOwner = boot(data, { origin, providers: [{ ...provider, models: [...provider.models, "codearts/missing"] }], models: catalog, settings: { quotaGrouping: "providers" } });
+  const partialCards = (await partialOwner.read()).cards;
+  assert.equal(partialCards.find(c => c.title.startsWith("codearts ·")).route, undefined, "incomplete owner coverage cannot route its aggregate");
+  assert.ok(partialCards.find(c => c.title.startsWith("raccoon ·")).route);
+  const lastOwner = boot(data, { origin, providers: [{ ...provider, endpoints: { chat: origin + "/v1" } }],
+    models: catalog.filter(m => m.owned_by === "codearts"), settings: { quotaGrouping: "providers" } });
+  const lastCards = (await lastOwner.read()).cards;
+  const lastRouted = lastCards.filter(c => c.route);
+  assert.equal(lastRouted.length, 1);
+  assert.ok(lastRouted[0].limits.every(w => w.label.endsWith(" · codearts models")),
+    "the last complete upstream stays scoped while sibling models remain enabled");
+});
 
 test("the LAN preset maps only verified owner pools, never the failed route's same-name sibling", async () => {
   const h = boot(snapshot, setup);

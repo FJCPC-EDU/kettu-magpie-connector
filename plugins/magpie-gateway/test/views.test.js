@@ -18,7 +18,7 @@ const KINDS = Object.fromEntries(ext.views.map((view) => [view.id, view.kind]));
 const IDS = ext.views.map((view) => view.id);
 /** The six module buttons every panel list carries in its footer, the current one checked. */
 const MODULE_BUTTONS = [
-  ["module-quotas", "额度", "chart"], ["module-usage", "用量", "clock"], ["module-models", "模型", "code"],
+  ["module-quotas", "额度", "chart"], ["module-accounts", "\u8d26\u53f7", "user"], ["module-usage", "用量", "clock"], ["module-models", "模型", "code"],
   ["module-skill", "Skill", "file"], ["module-mcp", "MCP", "tool"], ["module-memory", "记忆", "database"]
 ];
 function moduleActions(current) {
@@ -196,7 +196,7 @@ test("V-003 the quota dashboard shows readable totals and short native tags with
   assert.deepEqual(mode, {
     id: "quota-mode", title: "\u200b",
     badges: [{ text: "剩余", tone: "success" }],
-    actions: [{ id: "toggle-quota-mode", label: "切换到已用" }, { id: "toggle-quota-grouping", label: "按供应商汇总" }]
+    actions: [{ id: "toggle-quota-mode", label: "切换到已用" }]
   }, "the mode row stays a tag only: no title text and no hint line");
   const codex = data.rows.find((row) => row.id === "codex");
   assert.equal(codex.title, "ChatGPT", "a single-account provider shows its name without an account count");
@@ -1012,8 +1012,7 @@ test("V-009 the inline toggle switches the mode and the header reload always rer
   assert.equal(validateActionResult(refresh, IDS), null);
   assert.equal(refresh.notice, "额度已刷新");
   assert.equal(requests.length, before + 2);
-  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential", "quotaGrouping", "exportDir", "importFile"]);
-  assert.equal(ext.settings.find((item) => item.key === "quotaGrouping").default, "accounts", "existing installations retain all accounts");
+  assert.deepEqual(ext.settings.map((item) => item.key), ["origin", "credential", "exportDir", "importFile"]);
 });
 
 test("V-010 a view that is not declared is refused, and unknown views answer an empty list", async () => {
@@ -1391,7 +1390,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(value("MCP 服务").value, "2 个");
   assert.equal(value("记忆（最近）").value, "2 条");
   assert.equal(value("模型注入").value, "已注入 2 个模型 · 协议 gemini · 每 30m 自动注入");
-  assert.equal(value("插件版本").value, "0.22.9");
+  assert.equal(value("插件版本").value, "0.22.10");
   assert.equal(value("插件版本").mono, true);
   assert.equal(value("修复提示"), undefined, "a connected view needs no fix hint");
   assert.equal("actions" in data, false, "Kettu draws the plugin actions below the card, never inside the view");
@@ -1408,7 +1407,7 @@ test("V-033 the plugin page is a native detail view with connection, counts and 
   assert.equal(english.fields.find((field) => field.label === "MCP servers").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Memories (latest)").value, "2");
   assert.equal(english.fields.find((field) => field.label === "Model injection").value, "Injected 2 models · gemini · auto every 30m");
-  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.9");
+  assert.equal(english.fields.find((field) => field.label === "Plugin version").value, "0.22.10");
   assert.equal("actions" in english, false);
   const uninjected = await makeViewHarness().api.viewData("status", {}, { locale: "zh-CN" });
   assert.equal(uninjected.fields.find((field) => field.label === "模型注入").value, "未注入（在 Magpie 面板的模型模块注入）");

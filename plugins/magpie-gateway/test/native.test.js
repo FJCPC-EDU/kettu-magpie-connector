@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.9");
+  assert.equal(manifest.version, "0.22.10");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -69,7 +69,7 @@ test("N-001 the manifest declares a Tier 3 native companion with its permission 
   assert.ok(fs.existsSync(path.join(ROOT, win.path)), "the packaged binary is present");
   assert.equal(fs.existsSync(path.join(ROOT, "..", "..", "native", "magpie-companion", "main.go")), true, "Go source lives in the repository");
   assert.equal(ext.kettu, ">=0.1.98");
-  assert.deepEqual(ext.settings.map((s) => [s.key, s.type]), [["origin", "url"], ["credential", "secret"], ["quotaGrouping", "select"], ["exportDir", "folder"], ["importFile", "file"]]);
+  assert.deepEqual(ext.settings.map((s) => [s.key, s.type]), [["origin", "url"], ["credential", "secret"], ["exportDir", "folder"], ["importFile", "file"]]);
   for (const locale of Object.values(ext.locales)) {
     assert.ok(locale.about.length <= 4000, `about ${locale.about.length} <= 4000`);
     assert.match(locale.about, /native|Tier 3/);
@@ -446,7 +446,7 @@ test("Export preparation counts UTF-8 bytes once", async (t) => {
   assert.equal(report.bytes, Buffer.byteLength(report.text));
 });
 
-test("Markdown export is not capped at the 600 accounts shown in the panel", async () => {
+test("Markdown export and panel both keep every account", async () => {
   const { api, host } = makeHarness();
   const data = Array.from({ length: 601 }, (_, i) => ({ ...QUOTAS.data[0], user: `account-${i}` }));
   host.network.request = async () => ({ status: 200, headers: {}, body: JSON.stringify({ data }) });
@@ -454,7 +454,7 @@ test("Markdown export is not capped at the 600 accounts shown in the panel", asy
   assert.equal(report.code, undefined);
   assert.equal(report.text.match(/^- 账号 /gm).length, 601);
   assert.match(report.text, /account-600/);
-  assert.equal((await api.panelMessage({ module: "quotas" })).groups[0].items.length, 600);
+  assert.equal((await api.panelMessage({ module: "quotas" })).groups[0].items.length, 601);
 });
 
 test("N-007 exports cover every module as Markdown or JSON, bounded in size, with safe file names", async () => {

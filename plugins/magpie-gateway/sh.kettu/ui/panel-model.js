@@ -12,18 +12,18 @@
 
   /** How much of a window may be used before its bar turns yellow, orange and then red. */
   var THRESHOLDS = { mid: 50, high: 70, tight: 90 };
-  var MODULES = ["quotas", "usage", "models", "skill", "mcp", "memory"];
+  var MODULES = ["quotas", "accounts", "usage", "models", "skill", "mcp", "memory"];
 
   var TEXT = {
     zh: {
-      groupingPriority: "高亮为实际模式。网页选择优先，修改插件设置后重置。汇总仅用于列表，不提供主圆环；切回显示所有账号可恢复符合条件的主圆环卡片。",
+      groupingPriority: "仅控制 Kettu 用量页、套餐弹窗和左下角圆环；本页始终按供应商汇总，展开查看账号。",
       title: "Magpie", refresh: "刷新", back: "返回", loading: "正在读取…",
       modules: "模块", tools: "工具", fromKettu: "来自 Kettu", kind: "类型", updatedLabel: "更新时间", reason: "原因",
       updated: "更新于 {time}",
       search: "查找", clear: "清除", noMatch: "没有匹配的内容", noMatchHint: "换个关键词，或清除查找。",
-      tab_quotas: "额度", tab_usage: "用量", tab_models: "模型", tab_skill: "Skill", tab_mcp: "MCP", tab_memory: "记忆",
-      search_quotas: "查找供应商、账号或窗口", search_usage: "查找模型或供应商", search_models: "查找模型、供应商或能力", search_skill: "按名称、介绍或来源查找", search_mcp: "按工具名查找 MCP 服务", search_memory: "按正文、原因、类型或标签查找",
-      show: "显示方式", effectiveGrouping: "实际额度模式（网页选择优先，修改设置后重置）", groupProviders: "按供应商汇总", groupAccounts: "显示所有账号", remaining: "剩余", used: "已用", onlyWarn: "只看需关注", auto: "自动刷新",
+      tab_quotas: "额度", tab_accounts: "账号", tab_usage: "用量", tab_models: "模型", tab_skill: "Skill", tab_mcp: "MCP", tab_memory: "记忆",
+      search_quotas: "查找供应商、账号或窗口", search_accounts: "查找供应商或账号", search_usage: "查找模型或供应商", search_models: "查找模型、供应商或能力", search_skill: "按名称、介绍或来源查找", search_mcp: "按工具名查找 MCP 服务", search_memory: "按正文、原因、类型或标签查找",
+      show: "显示方式", effectiveGrouping: "Kettu用量与圆环", groupProviders: "按供应商汇总", groupAccounts: "显示所有账号", remaining: "剩余", used: "已用", onlyWarn: "只看需关注", auto: "自动刷新",
       pinLabel: "固定到输入框下方", pinAuto: "自动（最需关注）", pinNone: "不显示状态条", pinPreviewEmpty: "不显示状态条", pinHint: "输入框下方显示",
       providers: "供应商", accounts: "账号", windows: "额度窗口", tight: "需关注", failed: "读取失败", overview: "概览",
       accountCount: "{n} 个账号", accountErrors: "{n} 个账号异常", cached: "含缓存读数", balance: "余额 {v}", balanceLabel: "余额",
@@ -66,14 +66,14 @@
       memoryPartial: "仅显示部分记忆，查找范围限于已加载的记录。"
     },
     en: {
-      groupingPriority: "The highlighted mode is active. Panel choice wins until plugin settings change. Summary cards are for lists only. Choose Show all accounts to restore eligible main-ring cards.",
+      groupingPriority: "Controls Kettu Usage, plan popover and ring. This page always groups by provider; expand to view accounts.",
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
       modules: "Modules", tools: "Tools", fromKettu: "From Kettu", kind: "Kind", updatedLabel: "Updated", reason: "Reason",
       updated: "Updated {time}",
       search: "Search", clear: "Clear", noMatch: "Nothing matches", noMatchHint: "Try another keyword, or clear the search.",
-      tab_quotas: "Quotas", tab_usage: "Usage", tab_models: "Models", tab_skill: "Skill", tab_mcp: "MCP", tab_memory: "Memory",
-      search_quotas: "Search providers, accounts or windows", search_usage: "Search models or providers", search_models: "Search models, providers or capabilities", search_skill: "Search by name, description or source", search_mcp: "Search MCP servers by tool name", search_memory: "Search by text, reason, kind or tag",
-      show: "Show", effectiveGrouping: "Effective quota mode (panel choice wins until settings change)", groupProviders: "Group by provider", groupAccounts: "Show all accounts", remaining: "Remaining", used: "Used", onlyWarn: "Needs attention only", auto: "Auto refresh",
+      tab_quotas: "Quotas", tab_accounts: "Accounts", tab_usage: "Usage", tab_models: "Models", tab_skill: "Skill", tab_mcp: "MCP", tab_memory: "Memory",
+      search_quotas: "Search providers, accounts or windows", search_accounts: "Search providers or accounts", search_usage: "Search models or providers", search_models: "Search models, providers or capabilities", search_skill: "Search by name, description or source", search_mcp: "Search MCP servers by tool name", search_memory: "Search by text, reason, kind or tag",
+      show: "Show", effectiveGrouping: "Kettu usage and ring", groupProviders: "Group by provider", groupAccounts: "Show all accounts", remaining: "Remaining", used: "Used", onlyWarn: "Needs attention only", auto: "Auto refresh",
       pinLabel: "Pin under the composer", pinAuto: "Auto (needs attention most)", pinNone: "Do not show a status bar", pinPreviewEmpty: "Status bar hidden", pinHint: "Shown under the composer",
       providers: "Providers", accounts: "Accounts", windows: "Quota windows", tight: "Needs attention", failed: "Failed", overview: "Overview",
       accountCount: "{n} accounts", accountErrors: "{n} failed", cached: "Cached", balance: "Balance {v}", balanceLabel: "Balance",
@@ -130,13 +130,13 @@
   function pad(n) { return (n < 10 ? "0" : "") + n; }
   /** Local time of the reader's computer, `MM-DD HH:mm`. @param {unknown} iso */
   function clock(iso) {
-    var date = new Date(String(iso || ""));
+    var date = new Date(typeof iso === "number" ? iso : String(iso || ""));
     if (Number.isNaN(date.getTime())) return "";
     return pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
   }
   /** @param {unknown} iso @param {string} due @param {string} days @param {string} hours @param {string} minutes @param {number} [now] */
   function distance(iso, due, days, hours, minutes, now) {
-    var time = new Date(String(iso || "")).getTime();
+    var time = new Date(typeof iso === "number" ? iso : String(iso || "")).getTime();
     if (Number.isNaN(time)) return "";
     var left = Math.max(0, Math.ceil((time - (now === undefined ? Date.now() : now)) / 60000));
     var d = Math.floor(left / 1440), h = Math.floor((left % 1440) / 60);
