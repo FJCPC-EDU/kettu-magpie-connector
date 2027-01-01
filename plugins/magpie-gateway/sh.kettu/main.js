@@ -202,7 +202,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.10";
+const PLUGIN_VERSION = "0.22.11";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -1122,7 +1122,7 @@ function quotaEndpoint(p, origin, injected) {
   if (protocols.length && protocols.every(key => INJECT_PROTOCOLS.includes(key) &&
     (base(key) === injectProviderBase(origin, key) || (preset && key === "anthropic" && base(key) === origin)))) return "exact";
   // A different port is only a candidate for the preset's standard pair on
-  // the same LAN host. Require the complete, qualified catalog below as well.
+  // the same LAN host. Verify the catalog and each upstream below as well.
   const lan = /^(http:\/\/(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}):\d+$/.exec(origin);
   if (preset && lan && protocols.length === 2 && base("anthropic") === lan[1] + ":3425" && base("chat") === lan[1] + ":3425/v1") return "preset-port";
   return null;
@@ -1133,7 +1133,7 @@ function quotaEndpoint(p, origin, injected) {
 function routedLimits(account, provider) {
   const { owner, limits } = account;
   if (!account.selected || !provider?.owners.has(owner)) return null;
-  if (provider.owners.size === 1 && provider.models.every((/** @type {string} */ id) => id.startsWith(owner + "/"))) return limits;
+  if (provider.singleOwner) return limits;
   if (!/^[a-z][a-z0-9]{0,31}$/.test(owner) || /^(?:claude|gemini|gpt|openai|chatgpt|and|or)$/.test(owner)) return null;
   if (provider.models.some((/** @type {string} */ id) => !id.startsWith(owner + "/") && id.toLowerCase().split(/[^a-z0-9]+/).includes(owner))) return null;
   if (limits.some((/** @type {Input} */ w) => w.models || w.label.includes(" · ") && !(account.pooled && (w.extraUsage || /^[^·]+ · (?:合计|账号窗口)$/.test(w.label))))) return null;
@@ -1801,9 +1801,8 @@ function createPluginApi(options = {}) {
     if (differentPort && provider.id !== INJECT_ID) return null;
     const enabled = new Set(provider.models);
     const catalog = await cached("quota-models", CACHE_MS, () => request({ path: "/v1/models", deadline }));
-    const summary = input.grouping === "providers";
-    if (!Array.isArray(catalog.data) || enabled.size !== provider.models.length || (differentPort &&
-      (summary ? catalog.data.some((/** @type {Input} */ m) => !enabled.has(m.id)) : catalog.data.length !== enabled.size))) return null;
+    if (!Array.isArray(catalog.data) || enabled.size !== provider.models.length ||
+      (differentPort && catalog.data.some((/** @type {Input} */ m) => !object(m) || !enabled.has(m.id)))) return null;
     const found = new Set(), owners = new Set();
     for (const model of catalog.data) {
       if (!object(model) || !enabled.has(model.id)) continue;
@@ -1812,15 +1811,13 @@ function createPluginApi(options = {}) {
       found.add(model.id);
       owners.add(owner);
     }
-    if (summary) {
-      // A removed model invalidates its entire upstream, not other verified provider totals.
-      for (const id of enabled) if (!found.has(id)) {
-        if (!/^[a-z][a-z0-9-]*\/[^\s/]+$/.test(id)) return null;
-        owners.delete(id.split("/")[0]);
-      }
-    } else if (found.size !== enabled.size) return null;
+    // In either display mode, exclude the entire upstream of a missing enabled model.
+    for (const id of enabled) if (!found.has(id)) {
+      if (!/^[a-z][a-z0-9-]*\/[^\s/]+$/.test(id)) return null;
+      owners.delete(id.split("/")[0]);
+    }
     if (differentPort && owners.size < 2) return null;
-    return { id: provider.id, models: provider.models, owners };
+    return { id: provider.id, models: provider.models, owners, singleOwner: owners.size === 1 && found.size === enabled.size };
   }
   /** @param {Input} input @param {(data: string) => Promise<string>} digest @returns {Promise<Result>} */
   async function planQuotas(input, digest) {
@@ -1832,13 +1829,20 @@ function createPluginApi(options = {}) {
     const deadline = Math.min((input.deadline ?? Infinity) - 500, Date.now() + 2000);
     const candidates = input.grouping === "providers" ? result.summaries : accounts;
     const provider = candidates.some((/** @type {Input} */ a) => a.selected) ? await beforeDeadline(deadline, () => quotaProvider(input, deadline)).catch(() => null) : null;
-    if (input.grouping === "providers") return { version: 1, nextRefreshSeconds: CACHE_MS / 1000, cards: await Promise.all(result.summaries.map(async (/** @type {Input} */ item, /** @type {number} */ index) => {
-      const { owner, count, failed, stale, omitted, selected, ...card } = item;
-      const routed = routedLimits(item, provider);
-      let hash = ""; try { hash = await digest("magpie:provider-summary:v1\0" + owner); } catch {}
-      return { ...card, id: /^[0-9a-f]{64}$/.test(hash) ? "summary-" + hash : "summary-" + index,
-        limits: routed || card.limits, ...(provider && routed ? { route: { providerId: provider.id } } : {}) };
-    })) };
+    if (input.grouping === "providers") {
+      const cards = await Promise.all(result.summaries.map(async (/** @type {Input} */ item, /** @type {number} */ index) => {
+        const { owner, count, failed, stale, omitted, selected, ...card } = item;
+        const routed = routedLimits(item, provider);
+        let hash = ""; try { hash = await digest("magpie:provider-summary:v1\0" + owner); } catch {}
+        return { ...card, id: /^[0-9a-f]{64}$/.test(hash) ? "summary-" + hash : "summary-" + index,
+          limits: routed || card.limits, ...(provider && routed ? { route: { providerId: provider.id } } : {}) };
+      }));
+      // Kettu drops count:1 and hides unpooled cards if any pool survives. Counts stay in the titles.
+      if (cards.some(card => card.route && card.pooled.count === 1)) {
+        for (const card of cards) delete card.pooled;
+      }
+      return { version: 1, nextRefreshSeconds: CACHE_MS / 1000, cards };
+    }
     /** @type {Record<string, string>} */ const titles = { codex: "ChatGPT", claude: "Claude", gemini: "Gemini", deepseek: "DeepSeek",
       workbuddy: "WorkBuddy", officeace: "OfficeAce", codearts: "CodeArts", antigravity: "Antigravity", copilot: "Copilot" };
     const cards = await Promise.all(accounts.map(async account => {
@@ -1846,7 +1850,7 @@ function createPluginApi(options = {}) {
       const routed = routedLimits(account, provider);
       // A merged native card inherits the route even if its unscoped windows
       // replace ours. Keep model pools separate, with the same anonymous id.
-      const modelPool = routed && provider?.owners.size > 1;
+      const modelPool = routed && !provider?.singleOwner;
       const same = accounts.filter(a => a.brand === brand);
       const ordinal = same.indexOf(account) + 1;
       const title = (Object.prototype.hasOwnProperty.call(titles, brand) ? titles[brand] : brand) + (same.length > 1 ? " #" + ordinal : "");
@@ -4734,7 +4738,8 @@ if (typeof kettu !== "undefined") {
         { id: "gateway", title: "Magpie", state: "error", error, observedAt: Date.now(), limits: [] }
       ] };
     }
-    const signature = JSON.stringify(result.cards.map((/** @type {Input} */ card) => [card.id, card.pooled?.count, card.state, card.limits.length]));
+    const signature = JSON.stringify(result.cards.map((/** @type {Input} */ card) =>
+      [card.id, card.pooled?.count, card.state, card.limits.length, card.balances.length, card.route?.providerId]));
     if (signature !== quotaReported) {
       quotaReported = signature;
       const cards = result.cards;
@@ -4742,7 +4747,7 @@ if (typeof kettu !== "undefined") {
       console.log("Magpie quota.read v1", cards.length, "cards", limits.length, "limits",
         cards.filter((/** @type {Input} */ card) => card.balances.length).length, "wallets",
         cards.filter((/** @type {Input} */ card) => card.route).length, "provider matches",
-        cards.reduce((/** @type {number} */ sum, /** @type {Input} */ card) => sum + (card.pooled?.count || 0), 0), "pooled accounts");
+        cards.filter((/** @type {Input} */ card) => card.id.startsWith("summary-")).length, "provider summaries");
     }
     return result;
   });
@@ -4848,7 +4853,7 @@ if (typeof kettu !== "undefined") {
         }).catch(() => {});
       }
       await pushStatusSlots(current.status, current.revision, current.reading);
-      if (message.type === "refresh" && said.ok && said.module === "quotas") notifyQuotaChange();
+      if (message.type === "refresh" && said.ok && (said.module === "quotas" || said.module === "accounts")) notifyQuotaChange();
       if (message.type === "ready") syncCommands(false).catch(() => {});
       else if (library) syncCommands(true, library, revision).catch(() => {});
       return { sent: true };

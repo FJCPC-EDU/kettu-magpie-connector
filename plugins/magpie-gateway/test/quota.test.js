@@ -250,6 +250,74 @@ const snapshot = [
 ];
 const setup = { providers: [preset], origin, models };
 
+test("the ring keeps a single-account summary alongside multi-account providers after Kettu normalizes pools", async () => {
+  const data = [snapshot[0], { provider: "ar", kind: "balance", error: "404" }, { provider: "wallet", balance: "$1" },
+    ...[10, 20].map(amount => ({ provider: "office", user: "account-" + amount,
+      windows: [{ name: "Credits", amount, limit: 50, unit: "credits" }] }))];
+  const h = boot(data, { ...setup, storage: new Map([["panel", { grouping: "providers" }]]) });
+  const { cards } = await h.read();
+  // Kettu 0.2.4 drops count:1, then prefers pooled or active cards across the whole source.
+  const preferred = cards.filter(c => c.pooled?.count >= 2 || c.route?.active);
+  const candidates = (preferred.length ? preferred : cards).filter(c => c.route);
+  assert.deepEqual(candidates.map(c => c.title.split(" · ")[0]), ["codex", "office"]);
+  assert.ok(candidates.every(c => !c.route.active && !c.accountIdentityHash));
+  assert.ok(candidates[0].limits.every(w => w.label.endsWith(" · codex models") && !w.models));
+  assert.deepEqual(candidates[1].limits[0].amount, { used: 30, total: 100, unit: "credits" });
+  assert.match(candidates[1].title, /2 账号/);
+  assert.equal(cards.find(c => c.title.startsWith("ar ·")).limits.length, 0);
+  assert.ok(cards.every(c => !c.route || c.limits.length));
+  assert.deepEqual((await h.read()).cards, cards, "ring formatting leaves cached summaries intact");
+});
+
+test("missing enabled models disable only their own upstream in account mode, without widening the last scope", async () => {
+  const data = [snapshot[0], { ...sub, provider: "ar", user: "other" }];
+  const missing = id => models.filter(m => m.id !== id);
+  const h = boot(data, { ...setup, models: missing("wallet/gpt-6.3-astra") });
+  assert.deepEqual((await h.read()).cards.filter(c => c.route).map(c => c.brand), ["codex", "ar"]);
+  const partial = boot(data, { ...setup, models: missing("codex/gpt-alt") });
+  assert.deepEqual((await partial.read()).cards.filter(c => c.route).map(c => c.brand), ["ar"]);
+  const one = boot(data, { origin, providers: [{ ...preset, endpoints: { chat: origin + "/v1" } }],
+    models: models.filter(m => m.owned_by === "codex") });
+  const [card] = (await one.read()).cards.filter(c => c.route);
+  assert.ok(card.limits.every(w => w.label.endsWith(" · codex models")));
+  assert.equal(card.accountIdentityHash, undefined, "a native overlay must not inherit an unscoped route");
+  for (const bad of ["unqualified", "bad/", "Bad/model", "nested/owner/model"]) {
+    const invalid = boot(data, { ...setup, providers: [{ ...preset, models: [...ids, bad] }] });
+    assert.ok((await invalid.read()).cards.every(c => !c.route));
+  }
+});
+
+test("refresh reports a routing change even when the quota readings do not change", async () => {
+  const providers = [preset];
+  const h = boot([snapshot[0]], { ...setup, providers });
+  const matches = () => h.logs.filter(line => line.includes("provider matches"));
+  await h.read();
+  await h.read({ reason: "poll" });
+  assert.equal(matches().length, 1);
+  providers.length = 0;
+  assert.ok(!(await h.read()).cards[0].route);
+  assert.match(matches().at(-1), /0 provider matches/);
+  providers.push(preset);
+  await h.read();
+  assert.equal(matches().length, 3);
+  assert.match(matches().at(-1), /1 provider matches/);
+  assert.doesNotMatch(JSON.stringify(h.logs), /private|@|astra|Bearer/);
+});
+
+test("refreshing Accounts or Quotas invalidates the ring so the host can force a new catalog check", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const module of ["accounts", "quotas"]) {
+    const catalog = models.filter(m => m.owned_by !== "codex");
+    const h = boot([snapshot[0]], { ...setup, models: catalog });
+    assert.equal((await h.read()).cards[0].route, undefined);
+    catalog.push(...models.filter(m => m.owned_by === "codex"));
+    await h.fire("ui.message", { view: "dashboard", frame: "a".repeat(32), message: { type: "refresh", route: { module } } });
+    assert.ok(h.calls.includes("quota.invalidate"), module);
+    assert.deepEqual((await h.read({ reason: "invalidate", force: true })).cards[0].route, { providerId: "magpie" });
+    assert.equal(h.catalog.length, 2);
+  }
+});
+
 test("summary combines reset dates and routes each provider pool without same-model siblings", async () => {
   const owners = ["codearts", "raccoon", "codex", "other"];
   const catalog = owners.map(owner => ({ id: owner + "/same-model", owned_by: owner }));

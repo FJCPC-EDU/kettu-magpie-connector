@@ -16,7 +16,7 @@
 
   var TEXT = {
     zh: {
-      groupingPriority: "仅控制 Kettu 用量页、套餐弹窗和左下角圆环；本页始终按供应商汇总，展开查看账号。",
+      groupingPriority: "仅控制 Kettu 用量页、套餐弹窗和左下角圆环。当前模型所属的上游有可用限额时才显示圆环。本页始终按供应商汇总，展开查看账号。",
       title: "Magpie", refresh: "刷新", back: "返回", loading: "正在读取…",
       modules: "模块", tools: "工具", fromKettu: "来自 Kettu", kind: "类型", updatedLabel: "更新时间", reason: "原因",
       updated: "更新于 {time}",
@@ -66,7 +66,7 @@
       memoryPartial: "仅显示部分记忆，查找范围限于已加载的记录。"
     },
     en: {
-      groupingPriority: "Controls Kettu Usage, plan popover and ring. This page always groups by provider; expand to view accounts.",
+      groupingPriority: "Controls Kettu Usage, the plan popover and the sidebar ring. The ring requires a limit for the current model’s upstream provider. Expand a provider here to see its accounts.",
       title: "Magpie", refresh: "Refresh", back: "Back", loading: "Reading…",
       modules: "Modules", tools: "Tools", fromKettu: "From Kettu", kind: "Kind", updatedLabel: "Updated", reason: "Reason",
       updated: "Updated {time}",
