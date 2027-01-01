@@ -27,6 +27,7 @@
   /** What the list of the current module shows: null for its list. */
   /** @type {{ source: string, name: string, id: string }|null} */ let detail = null;
   let query = "";
+  const expanded = new Set();
   // A page inside Kettu has asked for its data and is waiting; one opened elsewhere never gets any.
   let busy = host !== null;
   // Host revisions order snapshots; frame sequences acknowledge individual local edits.
@@ -454,7 +455,7 @@
     const card = cards++;
     const gid = String(group.id || group.provider || group.name || "");
     const hasAccounts = seen.items.length > 0;
-    const opened = hasAccounts && (filterActive || state.opened.includes(gid));
+    const opened = hasAccounts && (filterActive || expanded.has(gid));
     const headKids = [];
     if (hasAccounts) headKids.push(iconV(ICONS.chevronDown, "ico card__chev"));
     headKids.push(v("span", { class: "card__mark-wrap" }, markV(group.provider || gid || group.name, "card__mark")));
@@ -468,6 +469,7 @@
       ? v("button", { class: "card__head", type: "button", "data-key": gid + "/head", "data-group": gid, "aria-expanded": opened ? "true" : "false" }, headKids)
       : v("div", { class: "card__head" }, headKids);
     const bodyKids = [];
+    if (group.note) bodyKids.push(v("div", { class: "card__note" }, group.note));
     let first = true;
     const add = (bar, key, variant, into) => { into.push(meterVNode(bar, key, card, variant, first)); first = false; };
     if (seen.bars.length > 1) {
@@ -857,7 +859,7 @@
       v("span", { class: "crumbs__text", title: crumb, key: "text" }, crumb)
     ] : []);
     if (crumbs.hidden !== !crumb) crumbs.hidden = !crumb;
-    const pinHidden = !(data && data.ok && data.module === "quotas" && !detail);
+    const pinHidden = !(data && data.ok && (data.module === "quotas" || data.module === "accounts") && !detail);
     const pin = $("pin");
     if (pin.hidden !== pinHidden) pin.hidden = pinHidden;
     collectLive();
@@ -896,7 +898,7 @@
   /** The header, tabs, toolbar and pin selector; rebuilt only when what they show changes. */
   function chrome() {
     const options = pinOptions();
-    const key = [state.module, locale, state.module === "quotas" ? options.map(([value]) => value).join(",") : ""].join("|");
+    const key = [state.module, locale, (state.module === "quotas" || state.module === "accounts") ? options.map(([value]) => value).join(",") : ""].join("|");
     const select = $("pin-select");
     if (key !== chromeKey) {
       chromeKey = key;
@@ -914,7 +916,10 @@
         for (const [value, text] of choices) box.appendChild(dom("button", { type: "button", text, "data-value": value, "aria-pressed": value === current ? "true" : "false", onclick: () => pick(value) }));
         tools.appendChild(box);
       };
-      if (state.module === "quotas") segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { if (state.mode === value) return; state.mode = value; save("mode"); renderMain(); syncChrome(); });
+      if ((state.module === "quotas" || state.module === "accounts")) segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { if (state.mode === value) return; state.mode = value; save("mode"); renderMain(); syncChrome(); });
+      if (state.module === "accounts") tools.appendChild(dom("span", { class: "grouping-label", text: t("effectiveGrouping") }));
+      if (state.module === "accounts") segment(t("effectiveGrouping"), [["providers", t("groupProviders")], ["accounts", t("groupAccounts")]], state.grouping, (value) => { if (state.grouping === value) return; state.grouping = value; save("grouping"); renderMain(); syncChrome(); });
+      if (state.module === "accounts") tools.appendChild(dom("span", { class: "grouping-note", text: t("groupingPriority") }));
       if (state.module === "usage") segment(t("currency"), [["usd", t("usd")], ["cny", t("cny")]], state.currency, (value) => { if (state.currency === value) return; state.currency = value; go({ module: "usage" }, { currency: value }); });
       const box = dom("div", { class: "search" });
       box.appendChild(dom("span", { class: "search__icon", "aria-hidden": "true" }, iconDom(ICONS.search, "ico")));
@@ -950,7 +955,7 @@
       box.appendChild(input);
       box.appendChild(clear);
       tools.appendChild(box);
-      if (state.module === "quotas") {
+      if ((state.module === "quotas" || state.module === "accounts")) {
         const check = dom("label", { class: "check" }, dom("input", { type: "checkbox", id: "only-bad" }), dom("span", { text: t("onlyWarn") }));
         check.querySelector("input").addEventListener("change", (event) => { state.onlyWarn = event.target.checked === true; save("onlyWarn"); renderMain(); syncChrome(); });
         tools.appendChild(check);
@@ -979,9 +984,10 @@
       setAttr(tab, "aria-selected", on ? "true" : "false");
       setAttr(tab, "tabindex", on ? "0" : "-1");
     }
-    const segValue = state.module === "usage" ? state.currency : state.module === "quotas" ? state.mode : "";
+    const segValue = state.module === "usage" ? state.currency : (state.module === "quotas" || state.module === "accounts") ? state.mode : "";
     for (const button of doc.querySelectorAll(".seg button")) {
-      setAttr(button, "aria-pressed", button.getAttribute("data-value") === segValue ? "true" : "false");
+      const value = button.getAttribute("data-value");
+      setAttr(button, "aria-pressed", value === (value === "providers" || value === "accounts" ? state.grouping : segValue) ? "true" : "false");
     }
     const only = $("only-bad");
     if (only && only.checked !== state.onlyWarn) only.checked = state.onlyWarn;
@@ -1048,6 +1054,7 @@
   }
   /** Open another module or one of its details. @param {Record<string, any>} next @param {Record<string, any>} [switches] */
   function go(next, switches) {
+    if (next.module && next.module !== state.module) expanded.clear();
     const module = moduleOf(next.module);
     if (injectSeq && module === "models" && state.module === module) { refreshAfterInject = true; return; }
     if (module !== "models") refreshAfterInject = false;
@@ -1071,6 +1078,7 @@
   function back() { go({ module: state.module }); }
   function refresh() {
     if (doc.visibilityState === "hidden") return;
+    expanded.clear();
     // A same-page read must not supersede the pending registration result.
     if (injectSeq && state.module === "models") { refreshAfterInject = true; return; }
     refreshAfterInject = false;
@@ -1101,12 +1109,12 @@
       else delete value[key];
     }
     if (!prefEdits.get("pinned")?.pending && !prefEdits.get("mode")?.pending) status = value.pinned === "none" ? null : confirmedStatus;
-    const { mode, onlyWarn, opened } = state;
+    const { mode, onlyWarn, opened, grouping } = state;
     const oldCurrency = usageCurrency, oldRate = usageRate, hadError = prefError;
     if (prefError && msg.state && seq > prefError) prefError = 0;
     applySwitches(value, confirmedRate);
-    return hadError !== prefError || (state.module === "usage" ? oldCurrency !== usageCurrency || oldRate !== usageRate : state.module === "quotas" &&
-      (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
+    return hadError !== prefError || (state.module === "usage" ? oldCurrency !== usageCurrency || oldRate !== usageRate : (state.module === "quotas" || state.module === "accounts") &&
+      (grouping !== state.grouping || mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
   }
   /** @param {string} key @param {any} value @param {number} [rate] */
   function confirmPreference(key, value, rate) {
@@ -1119,6 +1127,7 @@
   /** @param {Record<string, any>} value @param {number} rate */
   function applySwitches(value, rate) {
     if (value.mode === "used" || value.mode === "remaining") state.mode = value.mode;
+    if (value.grouping === "providers" || value.grouping === "accounts") state.grouping = value.grouping;
     if (value.currency === "usd" || (value.currency === "cny" && rate > 0)) {
       usageCurrency = state.currency = value.currency;
       usageRate = rate;
@@ -1132,9 +1141,8 @@
   function toggleGroup(id) {
     const filterActive = Boolean(query.trim()) || state.onlyWarn;
     if (filterActive) return;
-    const next = !state.opened.includes(id);
-    state.opened = next ? state.opened.concat(id) : state.opened.filter((item) => item !== id);
-    save("opened");
+    if (expanded.has(id)) expanded.delete(id);
+    else expanded.add(id);
     renderMain();
   }
   /** @param {Record<string, any>} action */

@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.7-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.7"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.12-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.12"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -65,9 +65,13 @@
 
 ## 功能
 
+**智能体查找模型**：`list_models` 支持组合关键词（如 `OpenAI 工具`）、`minContext` 最小上下文长度及 `limit` / `offset` 分页；返回 `total` 与 `nextOffset`，适合较大的模型目录。不传参数仍返回完整目录。[用法与边界](docs/model-discovery.md)。
+
+**额度显示方式**：在自绘页面的“账号”栏目选择“Kettu用量与圆环 → 按供应商汇总 / 显示所有账号”，保存后控制 Kettu 原生用量页、套餐弹窗和左下角主圆环。自绘账号与额度页始终按供应商汇总，默认折叠，点击供应商展开账号。相同指标、单位、模型和窗口类型跨重置日期合计，显示最近有效未来重置时间。只有百分比的订阅保留账号窗口，不虚构积分或 Token 容量。
+
 **Kettu 原生套餐限额**　配置网关后，在「用量 → 套餐限额」和左下角的套餐限额弹窗查看 Magpie。5 小时、7 天、总积分、基础积分、额外积分和各模型的 Token 限额按账户展示。钱包显示原币余额。插件只读网关保存的额度，缓存 60 秒。
 
-在 Magpie 分组打开「计入主圆环」，也可以使用弹窗里的「主圆环」开关。没有原生订阅卡时，Kettu 0.2.1 会自动计入。实际圆环跟随宿主选择的账户、服务商和模型，余额没有百分比。插件内固定供应商只影响输入框状态条和灵动岛。详见[显示条件和去重规则](docs/views-and-models.md#native-quotas)。
+在 Magpie 分组打开「计入主圆环」，也可以使用弹窗里的「主圆环」开关。没有原生订阅卡时，Kettu 0.2.4 会自动计入。当前模型所属的上游需要有可用限额。仅有余额或读取失败时，Kettu 可能隐藏圆环及弹窗入口，仍可在 Magpie「账号」查看详情。其他上游的同名模型不会代替当前模型。插件内固定供应商只影响输入框状态条和灵动岛。详见[显示条件和去重规则](docs/views-and-models.md#native-quotas)。
 
 在额度、用量和模型面板中，用空格分隔多个查找词，结果需同时匹配所有词。例如在模型页输入 `OpenAI 工具`，按供应商和能力一起查找。三个栏目各自保留本次打开面板期间的查找词，只在本地匹配。
 
@@ -79,10 +83,10 @@
 | **MCP** | 查看 MCP 服务、工具清单和今日调用次数。输入多个关键词时，所有词都要出现在同一个**工具名**中，忽略英文大小写。原生列表每页 10 个服务。 |
 | **记忆** | 网关里的有效记忆，以“原因”作标题、详细正文作下方小字，标题后显示中文类型（如“事实”）、层（全局 / 项目 <具体名称> / Bot <具体名称>，项目与 Bot 均显示 Kettu 提供的具体名称，不知道名称时回退保留标签）与 Magpie 标签（隐藏保留标签），不显示 Magpie 的 scope；每页 10 条，可翻页；列表第一行的“查找记忆”行可按正文、原因、类型或标签查找。插件也可作为 Kettu 的记忆后端（见下文）。 |
 | **用量** | 今天的调用次数、花费、积分与 Token 统计，按模型列出；汇总行和模型行都用标签显示（货币与金额、积分、调用次数与 Token、输入/输出/缓存及缓存命中率百分比），供应商标签带图标；点击用量页的汇总行可切换美元 / 人民币，按汇率换算花费。顶部汇总行固定，下面模型每页 10 条，可翻页。 |
-| **界面** | 会话右侧面板与左侧边栏的 Magpie 页是插件自己的 HTML 面板（`custom` 视图）；插件页（设置 → 状态）是 Kettu 原生状态视图（`detail` 视图，类似 Kettu 网关）：显示连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本，卡片内不带按钮（操作按钮由 Kettu 显示在卡片下方），未配置或连接失败时给出修复提示。HTML 面板顶部标签切换额度、用量、模型、Skill、MCP、记忆六个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
+| **界面** | 会话右侧面板与左侧边栏的 Magpie 页是插件自己的 HTML 面板（`custom` 视图）；插件页（设置 → 状态）是 Kettu 原生状态视图（`detail` 视图，类似 Kettu 网关）：显示连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本，卡片内不带按钮（操作按钮由 Kettu 显示在卡片下方），未配置或连接失败时给出修复提示。HTML 面板顶部标签切换额度、账号、用量、模型、Skill、MCP、记忆七个模块；额度只用条形图显示百分比（没有表格视图和展开/折叠按钮），可切换剩余 / 已用、查找、只看需关注与自动刷新；供应商卡片默认收起账号明细，下方仍显示该供应商的汇总条形；展开后账号的横条列在各自账号名下；条形图不显示“充足 / 偏高 / 紧张”等状态文字，只保留读取失败异常。 |
 | **/命令** | 把 Magpie Library 的 Skill 映射为同名 `/命令`（如 `/ponytail`），MCP 服务映射为 `/mcp-<服务名>`；命令只提示智能体调用 `magpie_gateway__read_skill`、`magpie_gateway__list_mcp_tools`、`magpie_gateway__call_mcp` 等工具经网关读取或调用，不在本机安装 Skill 或 MCP，插件停用后命令随之移除。 |
 
-面板顶部用六个标签切换模块（额度、用量、模型、Skill、MCP、记忆），当前模块高亮；每个模块各有自己的查找框，Skill、MCP 与记忆的关键词由插件按名称、工具名、正文、原因、类型或标签查找。不声明支持自定义页面的端显示原生列表 `dashboard-list`：六个模块用底部按钮切换，除额度外每页 10 条，查找行固定在列表第一行。
+面板顶部用七个标签切换模块（额度、账号、用量、模型、Skill、MCP、记忆），当前模块高亮；每个模块各有自己的查找框，Skill、MCP 与记忆的关键词由插件按名称、工具名、正文、原因、类型或标签查找。不声明支持自定义页面的端显示原生列表 `dashboard-list`：七个模块用底部按钮切换，除额度外每页 10 条，查找行固定在列表第一行。
 
 ### 插件自己的 HTML 面板与输入框状态条
 
@@ -158,7 +162,7 @@
 
 | 视图 | 类型 | 位置 | 内容 |
 | --- | --- | --- | --- |
-| `dashboard` | custom | 会话右侧面板 / 左侧边栏 Magpie 页 | 插件自己的 HTML 面板（`pane: true`，`sidebar.page` 槽位引用，`sh.kettu/ui/panel.html`）：顶部切换六个模块，额度只用条形图显示百分比（供应商卡片默认收起账号明细、下方显示汇总），含固定供应商选择器与输入框状态条预览、模型注入控件 |
+| `dashboard` | custom | 会话右侧面板 / 左侧边栏 Magpie 页 | 插件自己的 HTML 面板（`pane: true`，`sidebar.page` 槽位引用，`sh.kettu/ui/panel.html`）：顶部切换七个模块，额度只用条形图显示百分比（供应商卡片默认收起账号明细、下方显示汇总），含固定供应商选择器与输入框状态条预览、模型注入控件 |
 | `status` | detail | 插件页（设置 → 状态） | Kettu 原生状态视图（`page: true`，图标 `info`）：连接状态、网关地址、额度 / 模型 / Skill / MCP / 记忆统计、模型注入与插件版本；卡片内无按钮，顶层动作显示在卡片下方 |
 | `quota` | list | 二级 | 供应商下每个账号的总积分 / 余额与窗口 |
 | `skill-search` | form | 二级 | 输入关键词查找 Skill（文本输入框 + 查找提交），可查找全部来源或单个来源 |
@@ -168,7 +172,7 @@
 | `skill` | detail | 二级 | `SKILL.md` 原文，只读显示 |
 | `resource-detail` | detail | 二级 | MCP 的介绍、今日调用次数和工具清单 |
 | `memory-detail` | detail | 二级 | 单条记忆的完整正文和元数据 |
-| `dashboard-list` | list | 回退 / 二级 | HTML 面板不能绘制时的原生列表：六个模块用底部按钮切换，点供应商进入 `quota` 看账号总积分 |
+| `dashboard-list` | list | 回退 / 二级 | HTML 面板不能绘制时的原生列表：七个模块用底部按钮切换，点供应商进入 `quota` 看账号总积分 |
 
 ## 已知限制
 
@@ -181,7 +185,7 @@
 - Kettu 记忆后端没有按 id 读取单条的 Magpie 接口：`read_memory` 先在当前层前 50 条里重新查找（外部编辑、归档、删除立即生效），找不到再用缓存条目的首行做一次带标签的查询；写前会检查同一文本是否已在另一层（跨层重名返回 `duplicate`，因为 Magpie 在所有地方内按文本合并）；清空 Kettu 的 description 不会清除 Magpie 已有的 why；Kettu 写入的记忆 kind 为「事实」；无关键词时列表按更新时间从新到旧（不强制置顶在前），带关键词时按 Magpie 相关度顺序；归档后再次删除返回 `deleted: false`；直接来自 Magpie 的正文若最后一行以字面 ` (why: …)` 结尾，因 Magpie 行格式不转义而无法与 why 区分（Kettu 自己写入的条目不受影响）。
 - MCP 详情只显示工具清单与今日调用次数，不显示 Magpie 管理端的 MCP 地址、传输方式或登录状态。
 - 技能触发钩子 `session.beforeSend` 有 500 毫秒时限，插件对 `get_skill` 使用 300 毫秒超时；网关不可用或技能不存在时附件会说明加载失败，消息照常发送。Kettu 每条消息最多附加 5 项、每项 16000 字符、合计 32000 字符（含项目标签提示），插件最多识别 5 个并列技能。
-- “查找”是各列表第一行的固定行（不在底部动作里）；底部依次是六个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表把“返回 Skill”放在最前，再“清除查找”和翻页）。
+- “查找”是各列表第一行的固定行（不在底部动作里）；底部依次是七个模块按钮、查找生效时的“清除查找”和多页时的“上一页 / 下一页”（Skill 来源列表把“返回 Skill”放在最前，再“清除查找”和翻页）。
 - 手机端按 Kettu 手机端源码适配，没有在真机上目测；HTML 面板能否在手机端绘制取决于该端是否声明支持自定义页面，未确认前不作承诺，不支持的端显示原生回退列表 `dashboard-list`。
 - 面板刷新由 Kettu 控制：点击右上角刷新会重新读取；HTML 面板的“自动刷新”开关打开后每分钟由页面自己请求一次新读数。
 - Kettu 没有向插件通知「模型页手动刷新」的事件：Kettu 自己的模型页刷新会直接从网关 `/v1/models` 合并新模型；面板刷新只读，插件仅通过「一键注入」或后台按分钟自动注入更新服务商配置（上下文窗口、输出上限等元数据）。自动注入需要插件保持加载（清单声明 `background.start`）。Kettu 的系统级灵动岛与托盘面板仅 macOS 提供，本插件不显示面板内灵动岛；macOS 上通过 `island.item` 槽位（id `quota-island`，图标为 Magpie 的单色喜鹊标志 `sh.kettu/icon.svg`）在 Kettu 灵动岛显示同一条额度，Windows 不显示该槽位；输入框下方使用原生 `statusbar.item` 状态条显示固定供应商的额度。
