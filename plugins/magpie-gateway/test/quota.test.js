@@ -536,6 +536,19 @@ test("an old connection cannot deliver a pending result after settings changed",
   assert.equal(h.reads.length, 2);
 });
 
+test("account numbering stays per brand with interleaved accounts and unavailable digests", async () => {
+  const account = (provider, user) => ({ provider, user, pin: provider + "/" + user, windows: [{ name: "5h", used: 10 }] });
+  const data = [account("codex", "one"), account("claude", "two"), account("codex", "three"), account("gemini", "four")];
+  for (const hash of [async key => { await tick(); return digest(key); }, async () => ""]) {
+    const { cards } = await boot(data, { hash }).read();
+    assert.equal(cards.length, 4);
+    assert.deepEqual(cards.filter(c => c.brand === "codex").map(c => c.title), ["ChatGPT #1", "ChatGPT #2"]);
+    assert.equal(cards.find(c => c.brand === "claude").title, "Claude");
+    assert.equal(cards.find(c => c.brand === "gemini").title, "Gemini");
+    assert.equal(new Set(cards.map(c => c.id)).size, 4);
+  }
+});
+
 test("Kettu caps are applied after deduplication, preserving usable windows and account separation", async () => {
   const many = Array.from({ length: 65 }, (_, i) => ({ provider: "example", pin: "private/" + i, user: "hidden", windows: [{ name: "5h", used: i }] }));
   const windows = [

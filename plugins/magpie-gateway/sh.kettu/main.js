@@ -202,7 +202,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.11";
+const PLUGIN_VERSION = "0.22.12";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -1845,15 +1845,17 @@ function createPluginApi(options = {}) {
     }
     /** @type {Record<string, string>} */ const titles = { codex: "ChatGPT", claude: "Claude", gemini: "Gemini", deepseek: "DeepSeek",
       workbuddy: "WorkBuddy", officeace: "OfficeAce", codearts: "CodeArts", antigravity: "Antigravity", copilot: "Copilot" };
+    const brandCounts = new Map(), brandOrdinals = new Map();
+    for (const account of accounts) brandCounts.set(account.brand, (brandCounts.get(account.brand) || 0) + 1);
     const cards = await Promise.all(accounts.map(async account => {
       const { key, brand, tier, limits, balances, observedAt, state } = account;
       const routed = routedLimits(account, provider);
       // A merged native card inherits the route even if its unscoped windows
       // replace ours. Keep model pools separate, with the same anonymous id.
       const modelPool = routed && !provider?.singleOwner;
-      const same = accounts.filter(a => a.brand === brand);
-      const ordinal = same.indexOf(account) + 1;
-      const title = (Object.prototype.hasOwnProperty.call(titles, brand) ? titles[brand] : brand) + (same.length > 1 ? " #" + ordinal : "");
+      const ordinal = (brandOrdinals.get(brand) || 0) + 1;
+      brandOrdinals.set(brand, ordinal);
+      const title = (Object.prototype.hasOwnProperty.call(titles, brand) ? titles[brand] : brand) + (brandCounts.get(brand) > 1 ? " #" + ordinal : "");
       let hash = "";
       try { hash = await digest(key); } catch {} // The display still works on a host without hashing.
       const hashed = /^[0-9a-f]{64}$/.test(hash);
@@ -1923,6 +1925,14 @@ function createPluginApi(options = {}) {
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function listModels(input = {}) {
+    const off = disabled(); if (off) return off;
+    if (!object(input)) return fail("INPUT_INVALID", "Expected model search options");
+    const { query = "", minContext = 0, offset = 0, limit = 50 } = input;
+    if (typeof query !== "string" || query.length > 100 || /[\x00-\x1f\x7f]/.test(query) ||
+        !Number.isSafeInteger(minContext) || minContext < 0 || !Number.isSafeInteger(offset) || offset < 0 ||
+        !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return fail("INPUT_INVALID", "Use a query up to 100 characters, nonnegative safe integers for minContext and offset, and an integer limit of 1–100");
+    }
     const revision = ++modelSequence;
     const client = callerProduct(input.client);
     const result = await request({ ...input, path: "/v1/models" });
@@ -1939,12 +1949,13 @@ function createPluginApi(options = {}) {
       if (typeof item.display_name === "string") row.name = item.display_name;
       else if (typeof item.name === "string") row.name = item.name;
       if (typeof item.owned_by === "string") row.owned_by = item.owned_by;
-      if (Number.isInteger(item.context_window)) row.context_window = item.context_window;
-      if (Number.isInteger(item.max_output_tokens)) row.max_output_tokens = item.max_output_tokens;
       if (Array.isArray(item.capabilities)) row.capabilities = item.capabilities.map((/** @type {unknown} */ c) => ["chat", "vision", "embedding", "embeddings", "tool_use"].includes(String(c)) ? c : "unknown");
       // Everything the gateway advertises about a model, kept only when it is a plain bounded value.
       const count = (/** @type {unknown} */ v) => (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER ? v : undefined);
       const words = (/** @type {unknown} */ v) => (Array.isArray(v) ? v.filter((/** @type {unknown} */ x) => typeof x === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(x)).slice(0, 32) : []);
+      const context = count(item.context_window) ?? count(item.context_length);
+      if (context !== undefined) row.context_window = context;
+      const maxOutput = count(item.max_output_tokens); if (maxOutput !== undefined) row.max_output_tokens = maxOutput;
       const contextLength = count(item.context_length); if (contextLength !== undefined) row.context_length = contextLength;
       const maxInput = count(item.max_input_tokens); if (maxInput !== undefined) row.max_input_tokens = maxInput;
       if (typeof item.reasoning === "boolean") row.reasoning = item.reasoning;
@@ -1975,7 +1986,21 @@ function createPluginApi(options = {}) {
       models.clear(); for (const id of next) models.add(id);
       states.models = { status: "ok" };
     }
-    return { version: 1, models: output };
+    const paged = !!query.trim() || input.minContext !== undefined || input.limit !== undefined || input.offset !== undefined;
+    if (!paged) return { version: 1, models: output };
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = output.filter(model => {
+      if ((model.context_window || 0) < minContext) return false;
+      const haystack = [model.id, model.name, model.owned_by, model.type, modelCapabilities(model),
+        model.tool_call || model.capabilities?.includes("tool_use") ? "tools tool_use" : "",
+        model.reasoning || reasoningLevels(model).length ? "reasoning" : "",
+        modelModalities(model, "input").includes("image") ? "vision" : "",
+        ...(model.capabilities || []), ...(model.reasoning_levels || []), ...(model.supported_reasoning_levels || []),
+        ...(model.modalities?.input || []), ...(model.modalities?.output || [])].join(" ").toLowerCase();
+      return terms.every(term => haystack.includes(term));
+    });
+    return { version: 1, models: matches.slice(offset, offset + limit), total: matches.length,
+      nextOffset: offset + limit < matches.length ? offset + limit : null };
   }
   /** @param {Input} [input] @returns {Promise<Result>} */
   async function invokeModel(input = {}, client = "") {
@@ -2315,7 +2340,7 @@ function createPluginApi(options = {}) {
   async function invokeTool(name, input, client = "") {
     const off = disabled(); if (off) return off;
     switch (name) {
-      case "list_models": return listModels({ client });
+      case "list_models": return listModels({ query: input?.query, minContext: input?.minContext, limit: input?.limit, offset: input?.offset, client });
       case "invoke_model": return invokeModel(input, client);
       // Even a caller without a recognized agent must stay out of the panel's
       // cache. The default product is not forwarded as a custom User-Agent.

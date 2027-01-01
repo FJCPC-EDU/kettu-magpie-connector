@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.11-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.11"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.12-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.12"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -64,6 +64,8 @@
 <a id="功能"></a>
 
 ## 功能
+
+**智能体查找模型**：`list_models` 支持组合关键词（如 `OpenAI 工具`）、`minContext` 最小上下文长度及 `limit` / `offset` 分页；返回 `total` 与 `nextOffset`，适合较大的模型目录。不传参数仍返回完整目录。[用法与边界](docs/model-discovery.md)。
 
 **额度显示方式**：在自绘页面的“账号”栏目选择“Kettu用量与圆环 → 按供应商汇总 / 显示所有账号”，保存后控制 Kettu 原生用量页、套餐弹窗和左下角主圆环。自绘账号与额度页始终按供应商汇总，默认折叠，点击供应商展开账号。相同指标、单位、模型和窗口类型跨重置日期合计，显示最近有效未来重置时间。只有百分比的订阅保留账号窗口，不虚构积分或 Token 容量。
 

@@ -760,7 +760,10 @@ test("M-014 only the current host session identifies plugin requests on the wire
       const beforeList = await exported.invoke_model({ ...fake, modelId: "synthetic", prompt: "sample" }, context);
       assert.equal(beforeList.code, "MODEL_NOT_ALLOWED", "a different client's model list cannot authorize this call");
     }
-    assert.equal((await exported.list_models(fake, context)).models[0].id, "synthetic");
+    const found = await exported.list_models({ ...fake, query: "SYNTH", limit: 1 }, context);
+    assert.equal(found.models[0].id, "synthetic");
+    assert.equal(found.total, 1);
+    assert.equal(found.nextOffset, null);
     assert.equal((await exported.invoke_model({ ...fake, modelId: "synthetic", prompt: "sample" }, context)).text, "ok");
     assert.equal((await exported.call_mcp({ ...fake, server: "sample", tool: "read" }, context)).ok, true);
     assert.equal((await exported.list_mcp_tools({ ...fake, server: "sample" }, context)).tools.length, 1);

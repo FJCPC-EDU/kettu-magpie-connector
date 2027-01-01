@@ -23,7 +23,7 @@
 </p>
 
 <p>
-  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.11-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.11"></a>
+  <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/release-0.22.12-fa5615?style=flat-square&labelColor=27272a" alt="release 0.22.12"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/FJCPC-EDU/kettu-magpie-connector?style=flat-square&labelColor=27272a&color=52525b" alt="License"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/plugin-Kettu%20Tier%203%20native-52525b?style=flat-square&labelColor=27272a" alt="Kettu Tier 3 native plugin"></a>
   <a href="./plugins/magpie-gateway/plugin.json"><img src="https://img.shields.io/badge/permissions-tools%20%C2%B7%20network.custom%20%C2%B7%20network%3Aopen.er--api.com%20%C2%B7%20prompt.attach%20%C2%B7%20sessions.content%20%C2%B7%20providers.read%20%C2%B7%20providers.register%20%C2%B7%20background%20%C2%B7%20extensions.register-52525b?style=flat-square&labelColor=27272a" alt="permissions: tools, network.custom, network:open.er-api.com, prompt.attach, sessions.content, providers.read, providers.register, background, extensions.register"></a>
@@ -64,6 +64,8 @@ Model injection: in the panel's Models module, Fetch models reads the gateway ca
 <a id="features"></a>
 
 ## Features
+
+**Model discovery for agents**: `list_models` accepts space-separated search terms (for example, `OpenAI tools`), a `minContext` token minimum and `limit` / `offset` pagination. Searches return `total` and `nextOffset`; calling it without options keeps the complete legacy catalogue. See the [model discovery guide](docs/model-discovery.md).
 
 **Quota display**: In the custom **Accounts** tab, choose **Kettu usage and ring → Group by provider / Show all accounts**. This saved choice controls Kettu Usage, the plan popover and sidebar ring. Both custom Quotas and Accounts always show provider totals with collapsible account details, collapsed on entry and refresh. Compatible absolute amounts combine across reset dates and show the earliest future reset. Percent-only subscriptions retain account windows without invented credit/token capacities.
 

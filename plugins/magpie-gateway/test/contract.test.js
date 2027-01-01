@@ -14,6 +14,80 @@ function expectCode(result, code) {
   return result;
 }
 
+test("model discovery filters one row, normalizes context and pages without changing the full catalogue", async () => {
+  const data = [
+    { id: "alpha/one", display_name: "推理 One", owned_by: "Alpha", context_length: 128000, tool_call: true, reasoning: true, modalities: { input: ["text", "image"] } },
+    { id: "alpha/two", owned_by: "Alpha", context_window: 256000, capabilities: ["tool_use"], reasoning_levels: ["high"] },
+    { id: "beta/three", owned_by: "Beta", context_window: 512000, capabilities: ["vision"] },
+    { id: "alpha/unknown", owned_by: "Alpha", tool_call: true },
+    { id: "alpha/invalid", owned_by: "Alpha", context_window: -1, context_length: 64000, max_output_tokens: -1 }
+  ];
+  const h = makeHarness();
+  h.host.network.request = async req => {
+    h.requests.push(req);
+    return { status: 200, body: JSON.stringify(req.path === "/v1/models" ? { data } : { choices: [{ message: { content: "ok" } }] }) };
+  };
+  const full = await h.api.invokeTool("list_models", {});
+  assert.deepEqual(Object.keys(full), ["version", "models"]);
+  assert.equal(full.models.length, 5);
+  assert.equal(full.models[0].context_window, 128000);
+  assert.equal(full.models[4].context_window, 64000);
+  assert.equal(full.models[4].max_output_tokens, undefined);
+  const options = { query: "  ALPHA　tools  ", minContext: 128000, limit: 1 };
+  const first = await h.api.invokeTool("list_models", options);
+  assert.equal(first.total, 2);
+  assert.equal(first.nextOffset, 1);
+  assert.deepEqual(first.models, [full.models[0]]);
+  const second = await h.api.invokeTool("list_models", { ...options, offset: first.nextOffset });
+  assert.deepEqual(second.models, [full.models[1]]);
+  assert.equal(second.nextOffset, null);
+  for (const query of ["Alpha 推理", "ALPHA reasoning", "one vision"]) {
+    const hit = await h.api.invokeTool("list_models", { query });
+    assert.ok(hit.models.length > 0, query);
+  }
+  assert.equal((await h.api.invokeTool("list_models", { query: "beta tools" })).total, 0);
+  assert.equal((await h.api.invokeTool("list_models", { minContext: 1 })).total, 4);
+  const empty = await h.api.invokeTool("list_models", { offset: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual(empty.models, []);
+  assert.equal(empty.nextOffset, null);
+  assert.deepEqual(await h.api.listModels(), full, "panel and injection still read the complete catalogue");
+  assert.equal((await h.api.invokeTool("invoke_model", { modelId: "beta/three", prompt: "sample" })).text, "ok", "search does not narrow model authorization");
+  assert.equal((await h.api.invokeTool("invoke_model", { modelId: "not-listed", prompt: "sample" })).code, "MODEL_NOT_ALLOWED");
+  assert.ok(h.requests.filter(req => req.method === "GET").every(req => req.path === "/v1/models"));
+});
+
+test("model discovery pages a large directory at the default and maximum sizes, ignoring untrusted request options", async () => {
+  const data = Array.from({ length: 123 }, (_, n) => ({ id: "demo/model-" + n }));
+  const h = makeHarness();
+  h.host.network.request = async req => {
+    h.requests.push(req);
+    return { status: 200, body: JSON.stringify({ data }) };
+  };
+  const first = await h.api.invokeTool("list_models", { query: "model", path: "/other", method: "POST", client: "spoof", headers: { Authorization: "untrusted" } });
+  assert.equal(first.models.length, 50);
+  assert.equal(first.total, 123);
+  assert.equal(first.nextOffset, 50);
+  const last = await h.api.invokeTool("list_models", { offset: first.nextOffset, limit: 100 });
+  assert.equal(last.models.length, 73);
+  assert.equal(last.models.at(-1).id, "demo/model-122");
+  assert.equal(last.nextOffset, null);
+  assert.equal((await h.api.invokeTool("list_models", { query: "　 " })).models.length, 123);
+  assert.ok(h.requests.every(req => req.path === "/v1/models" && req.method === "GET"));
+  assert.doesNotMatch(JSON.stringify(h.requests), /spoof|untrusted|other/);
+});
+
+test("model discovery rejects invalid options before reading credentials or requesting the gateway", async () => {
+  const h = makeHarness({ credentials: { read() { assert.fail("credentials must not be read"); } } });
+  for (const input of [null, [], { query: 7 }, { query: "x".repeat(101) }, { query: "x\u0000" },
+    { minContext: -1 }, { minContext: 1.5 }, { minContext: "128000" }, { minContext: Infinity },
+    { limit: 0 }, { limit: 101 }, { limit: null }, { offset: -1 }, { offset: 0.1 }, { offset: Number.MAX_SAFE_INTEGER + 1 }]) {
+    expectCode(await h.api.listModels(input), "INPUT_INVALID");
+  }
+  assert.equal(h.requests.length, 0);
+  await h.api.close();
+  expectCode(await h.api.listModels({ query: 7 }), "PLUGIN_DISABLED");
+});
+
 test("S-001 minimal valid package passes validation without network", async (t) => {
   const h = makeHarness();
   const read = t.mock.method(require("node:fs"), "readFileSync");
