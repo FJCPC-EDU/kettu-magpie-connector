@@ -201,7 +201,7 @@ const PAGE_SIZE = 10;
 const PANEL_VIEW = "dashboard";
 const PANEL_LIST = "dashboard-list";
 const STATUS_VIEW = "status";
-const PLUGIN_VERSION = "0.22.8";
+const PLUGIN_VERSION = "0.22.9";
 /** Set by the Kettu binding: lets a status refresh retry the native companion after a cooldown. */
 /** @type {(() => void)|null} */ let nativeRetryHook = null;
 /** Most a plugin-page read waits on the gateway; the page answers with its last counts instead of stalling. */
@@ -991,15 +991,15 @@ function planLimit(w, observedAt, hasTotal) {
 /** Private projection of the kept readings. Never forward account labels, pins, vendor
  * errors, raw displays or a provider's untrusted route to Kettu's quota cards.
  * @param {Input[]} items @param {number} now */
-function planAccounts(items, now) {
+function planAccounts(items, now, complete = false) {
   /** @type {Map<string, Input>} */ const accounts = new Map();
   for (const item of items) {
     const provider = quotaLabel(str(item.provider).split("/").pop()).toLowerCase().replace(/[^a-z0-9-]+/g, "-");
     const brand = /^[a-z0-9][a-z0-9-]{0,31}$/.test(provider) ? (Object.prototype.hasOwnProperty.call(QUOTA_BRANDS, provider) ? QUOTA_BRANDS[provider] : provider) : "magpie";
     const user = str(item.user).trim();
     const email = text(user, 320) && /^[^\s@*…]+@[^\s@*…]+$/.test(user) ? user.toLowerCase() : "";
-    const key = email ? "kettu:quota-account:v1\0" + brand + "\0" + email
-      : "magpie\0" + brand + "\0" + (str(item.pin) || user || "#" + accounts.size);
+    const key = email ? "kettu:quota-account:v1\0" + (complete ? str(item.provider) : brand) + "\0" + email
+      : "magpie\0" + (complete ? str(item.provider) : brand) + "\0" + (str(item.pin) || user || "#" + accounts.size);
     const observedAt = quotaTime(item.readAt) ?? quotaTime(item.asOf) ?? now;
     const windows = (Array.isArray(item.windows) && !item.error ? item.windows : []).filter(object);
     const hasTotal = windows.some((/** @type {Input} */ w) => TOTAL_CREDITS.test(str(w.name).trim()));
@@ -1014,14 +1014,20 @@ function planAccounts(items, now) {
       }
       const limit = planLimit(w, observedAt, hasTotal);
       if (limit && !limits.has(limit.window)) limits.set(limit.window, limit);
+      if (complete && !limit && !w.text && !w.notReadSince && (w.unlimited || num(w.limit) === 0 && num(w.amount) === 0)) {
+        const name = quotaLabel(w.name) || "Usage", window = shortHash(name) + "_usage";
+        limits.set(window, { window, label: name + (w.unlimited ? " · 无限（不可加总）" : " · 零容量"), usedPercent: w.unlimited ? null : 100,
+          resetsAt: quotaTime(w.resetsAt), observedAt, state: w.unlimited ? "ok" : "reached",
+          ...(!w.unlimited && quotaUnit(str(w.unit)) ? { amount: { used: 0, total: 0, unit: quotaUnit(str(w.unit)) } } : {}) });
+      }
     }
     const empty = !limits.size && !balances.length;
-    if (empty && !item.error && !item.readError) continue;
-    const state = empty ? "error" : item.readError ? "stale" : "ready";
+    if (empty && !item.error && !item.readError && !complete) continue;
+    const state = item.error || empty && !complete ? "error" : item.readError ? "stale" : "ready";
     const tier = /^(?:free|pro|plus|team|business|enterprise|ultra|max(?: \d+x)?)(?: plan)?$/i.test(str(item.plan)) ? item.plan : null;
     const shared = str(item.sharedBalance) || str(item.creditsPool);
     const reading = { key, email: !!email, brand, owner: str(item.provider), tier, last: item.last === true, observedAt, state, balances,
-      shared: shared && brand + "\0" + shared, balanceAt: balances.length ? observedAt : 0,
+      shared: shared && (complete ? str(item.provider) : brand) + "\0" + shared, balanceAt: balances.length ? observedAt : 0,
       limits: [...limits.values()].sort((a, b) => Number(!!a.extraUsage) - Number(!!b.extraUsage)).slice(0, 16) };
     const previous = accounts.get(key);
     if (!previous) { accounts.set(key, reading); continue; }
@@ -1029,7 +1035,7 @@ function planAccounts(items, now) {
     const [newer, older] = observedAt > previous.observedAt ? [reading, previous] : [previous, reading];
     const plan = newer.limits.length ? newer : older.limits.length ? older : newer.state === "error" ? older : newer;
     const money = newer.balanceAt >= older.balanceAt ? newer : older;
-    accounts.set(key, { ...plan, balances: money.balances, balanceAt: money.balanceAt, shared: money.shared });
+    accounts.set(key, { ...plan, ...(complete ? { state: newer.state === "ready" ? plan.state : newer.state } : {}), balances: money.balances, balanceAt: money.balanceAt, shared: money.shared });
   }
   // The gateway's last account is meaningful only within its own upstream. Resolve
   // ties before the host cap or shared-wallet filtering can hide another account.
@@ -1051,8 +1057,56 @@ function planAccounts(items, now) {
       if (!account.shared || !account.balances.length) return true;
       if (shared.has(account.shared)) account.balances = [];
       shared.add(account.shared);
-      return account.balances.length || account.limits.length;
-    }).slice(0, 64);
+      return complete || account.balances.length || account.limits.length;
+    }).slice(0, complete ? Infinity : 64);
+}
+/** Shared display projection. Exact upstream IDs are deliberately not brand aliases.
+ * Absolute amounts only combine with identical metric, unit, models and reset clock.
+ * @param {Input[]} items @param {number} now @returns {Input[]} */
+function providerQuotas(items, now) {
+  /** @type {Map<string, Input[]>} */ const groups = new Map();
+  for (const account of planAccounts(items, now, true)) {
+    const list = groups.get(account.owner) || [];
+    list.push(account); groups.set(account.owner, list);
+  }
+  return [...groups].map(([owner, accounts]) => {
+    /** @type {Map<string, Input>} */ const limits = new Map();
+    /** @type {Map<string, Input>} */ const balances = new Map();
+    let failed = 0, stale = 0, omitted = 0;
+    accounts.forEach((account, index) => {
+      if (account.state === "error") { failed++; return; }
+      if (account.state === "stale") { stale++; return; }
+      if (!account.limits.length && !account.balances.length) omitted++;
+      for (const balance of account.balances) {
+        const previous = balances.get(balance.currency);
+        if (previous) previous.amount += balance.amount;
+        else balances.set(balance.currency, { ...balance });
+      }
+      for (const limit of account.limits) {
+        // Percent-only subscriptions retain individual windows, never an invented capacity.
+        const key = JSON.stringify([limit.window, limit.amount?.unit, limit.models, limit.resetsAt, limit.amount ? null : index]);
+        const previous = limits.get(key);
+        if (previous) {
+          previous.amount.used += limit.amount.used; previous.amount.total += limit.amount.total;
+          previous.observedAt = Math.min(previous.observedAt, limit.observedAt);
+          previous.usedPercent = previous.amount.total === 0 ? 100 : Math.min(100, Math.round(previous.amount.used / previous.amount.total * 10000) / 100);
+          previous.state = previous.usedPercent >= 100 ? "reached" : previous.usedPercent >= 90 ? "warning" : "ok";
+        } else limits.set(key, { ...limit, ...(limit.amount ? { amount: { ...limit.amount } } : {}),
+          window: shortHash(key) + "_" + limit.window,
+          label: limit.label + (limit.amount ? " · 合计" + (limit.resetsAt ? " · " + new Date(limit.resetsAt).toISOString() : "") : " · #" + (index + 1)) });
+      }
+    });
+    const excluded = failed + stale + omitted;
+    const note = `${accounts.length} 账号 · 成功 ${accounts.length - failed - stale} · 失败 ${failed} · 陈旧 ${stale} · 未纳入 ${excluded}`;
+    const overflow = Math.max(0, limits.size - 16), balanceOverflow = Math.max(0, balances.size - 8);
+    return { owner, count: accounts.length, failed, stale, omitted,
+      id: "summary-" + shortHash(owner), title: (quotaLabel(owner) || "Magpie") + " · " + note,
+      brand: "magpie-summary", tier: "汇总 · 账号详情见 Magpie 面板", pooled: { count: accounts.length },
+      state: failed === accounts.length ? "error" : excluded || overflow || balanceOverflow ? "stale" : "ready",
+      error: excluded || overflow || balanceOverflow ? note + (overflow ? ` · 另 ${overflow} 个窗口见账号详情` : "") + (balanceOverflow ? ` · 另 ${balanceOverflow} 种余额见账号详情` : "") : null,
+      observedAt: Math.min(...accounts.map(a => a.observedAt), ...[...limits.values()].map(w => w.observedAt)),
+      limits: [...limits.values()].slice(0, 16), balances: [...balances.values()].slice(0, 8) };
+  });
 }
 /** Identify a provider by the registration receipt or Kettu's Magpie preset.
  * @param {Input} p @param {string} origin @param {Input|null} injected */
@@ -1238,6 +1292,8 @@ function panelState(raw) {
   /** @type {Result} */ const state = {};
   if (MODULES.some((item) => item.id === value.module)) state.module = value.module;
   if (value.mode === "used" || value.mode === "remaining") state.mode = value.mode;
+  if (value.grouping === "providers" || value.grouping === "accounts") state.grouping = value.grouping;
+  if (value.groupingDefault === "providers" || value.groupingDefault === "accounts") state.groupingDefault = value.groupingDefault;
   if (value.currency === "usd" || value.currency === "cny") state.currency = value.currency;
   if (typeof value.auto === "boolean") state.auto = value.auto;
   if (typeof value.onlyWarn === "boolean") state.onlyWarn = value.onlyWarn;
@@ -1265,6 +1321,7 @@ function resolvePanelState(state, groups) {
   return {
     module: MODULES.some((item) => item.id === state.module) ? state.module : "quotas",
     mode: state.mode === "used" ? "used" : "remaining",
+    grouping: state.grouping === "providers" ? "providers" : "accounts",
     currency: state.currency === "cny" ? "cny" : "usd",
     auto: state.auto === true, onlyWarn: state.onlyWarn === true,
     opened: Array.isArray(state.opened) ? state.opened : [], pinned,
@@ -1726,7 +1783,7 @@ function createPluginApi(options = {}) {
         }))
       });
     }
-    return { version: 1, entries, accounts: input.client ? [] : planAccounts(result.data, num(input.now) ?? Date.now()) };
+    return { version: 1, entries, summaries: providerQuotas(result.data, num(input.now) ?? Date.now()), accounts: input.client ? [] : planAccounts(result.data, num(input.now) ?? Date.now()) };
   }
   /** Display only. Never contact a provider endpoint or change the inference allowlist.
    * @param {Input} input @param {number} deadline @returns {Promise<Input|null>} */
@@ -1760,6 +1817,11 @@ function createPluginApi(options = {}) {
     if (input.fresh) invalidate("quotas");
     const result = await readQuotas({ ...input, plan: true });
     if (result.code) return { code: result.code };
+    if (input.grouping === "providers") return { version: 1, nextRefreshSeconds: CACHE_MS / 1000, cards: await Promise.all(result.summaries.map(async (/** @type {Input} */ item, /** @type {number} */ index) => {
+      const { owner, count, failed, stale, omitted, ...card } = item;
+      let hash = ""; try { hash = await digest("magpie:provider-summary:v1\0" + owner); } catch {}
+      return { ...card, id: /^[0-9a-f]{64}$/.test(hash) ? "summary-" + hash : "summary-" + index };
+    })) };
     /** @type {Input[]} */ const accounts = result.accounts;
     // Optional routing must not turn a successful quota read into a timeout.
     const deadline = Math.min((input.deadline ?? Infinity) - 500, Date.now() + 2000);
@@ -2594,22 +2656,30 @@ function createPluginApi(options = {}) {
   }
   /** The quota module: the first-row display-mode toggle, then one row per provider.
    * @param {Result} result @param {string} [from] @returns {Result} */
-  function quotaModuleView(result, from = "") {
+  function quotaModuleView(result, from = "", grouping = "") {
     if (result.code) return problemView(result, "quotas");
-    const groups = groupQuotas(result.entries);
+    /** @type {QuotaGroup[]} */ const groups = grouping === "accounts" ? result.entries.flatMap((/** @type {Input} */ entry) => groupQuotas([entry])) : groupQuotas(result.entries);
     if (!groups.length) return { rows: [noteRow("quota", "没有额度数据", "网关没有返回任何供应商额度。")], scope: ["没有额度数据"], actions: dashboardActions("quotas") };
     const selectedMode = quotaDisplayMode === "used" ? "已用" : "剩余";
     const nextMode = quotaDisplayMode === "used" ? "剩余" : "已用";
     const modeRow = {
       id: "quota-mode", title: "\u200b",
       badges: [{ text: selectedMode, tone: quotaDisplayMode === "used" ? "danger" : "success" }],
-      actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }]
+      actions: [{ id: "toggle-quota-mode", label: `切换到${nextMode}` }, { id: "toggle-quota-grouping", label: grouping === "providers" ? "显示所有账号" : "按供应商汇总" }]
     };
     const providerRows = groups.slice(0, VIEW_LIMITS.rows - 1).map((group) => phoneRow({
-      id: cutText(group.provider, VIEW_LIMITS.rowId), title: quotaTitle(group), mono: true,
+      id: cutText(group.provider, VIEW_LIMITS.rowId), title: grouping === "accounts" ? cutText(group.name + " · " + (str(group.entries[0].user) || "未命名账号"), VIEW_LIMITS.title) : quotaTitle(group), mono: true,
       badges: quotaBadges(group), subtitle: quotaSubtitle(group),
       actions: [{ id: "open", label: "账号总积分", icon: "info", open: openView("quota", { provider: group.provider, from }) }]
     }));
+    if (grouping === "providers" && result.summaries) providerRows.forEach((row, index) => {
+      const summary = result.summaries.find((/** @type {Input} */ item) => item.owner === groups[index].provider);
+      if (!summary) return;
+      row.title = cutText(groups[index].name + ` · ${summary.count} 个账号`, VIEW_LIMITS.title);
+      row.badges = [{ text: cutText(`${summary.count} 账号 · 失败 ${summary.failed} · 陈旧 ${summary.stale}`, VIEW_LIMITS.badgeText), tone: summary.failed ? "warning" : "info" }];
+      row.subtitle = cutText([...summary.limits.map((/** @type {Input} */ w) => w.label + (w.amount ? ` ${fmtAmount(w.amount.used)}/${fmtAmount(w.amount.total)} ${w.amount.unit}` : w.usedPercent === null ? "" : ` 已用 ${w.usedPercent}%`)),
+        ...summary.balances.map((/** @type {Input} */ b) => `余额 ${fmtAmount(b.amount)} ${b.currency}`), ...(summary.error ? [summary.error] : [])].join(" · ") || "见账号详情", VIEW_LIMITS.subtitle);
+    });
     return { scope: quotaScope(groups), rows: uniqueRowIds([modeRow, ...providerRows]), actions: dashboardActions("quotas") };
   }
   /** The MCP module: the find row, then ten servers per page with their tool counts and today's calls.
@@ -2791,7 +2861,7 @@ function createPluginApi(options = {}) {
    * @param {Input} params @returns {Promise<Result>} */
   async function dashboardView(params = {}) {
     const from = "";
-    if (activeModule === "quotas") return quotaModuleView(await listQuotas({ fresh: true }), from);
+    if (activeModule === "quotas") return quotaModuleView(await readQuotas({ fresh: true }), from, params.grouping);
     if (activeModule === "models") {
       const result = await listModels();
       if (result.code) return problemView(result, "models");
@@ -3030,6 +3100,18 @@ function createPluginApi(options = {}) {
     const groups = quotas.code ? [] : quotaPageGroups(quotas.entries, QUOTA_PAGE_ACCOUNTS);
     const resolved = resolvePanelState(raw, groups);
     const status = quotaStatusItems(groups, { pinned: resolved.pinned, mode: resolved.mode, locale, error: quotas.code ? { code: str(quotas.code) } : null, readAt: cache.get("quotas")?.at });
+    if (!quotas.code && raw.grouping) for (const group of groups) {
+      const summary = quotas.summaries.find((/** @type {Input} */ item) => item.owner === group.provider);
+      if (!summary) continue;
+      group.accounts = summary.count;
+      group.errors = summary.failed;
+      group.cached = summary.stale > 0;
+      group.note = (summary.error || summary.title.split(" · ").slice(1).join(" · ")) + "；仅合计兼容读数，其他窗口逐账号列出";
+      group.balance = summary.balances.map((/** @type {Input} */ b) => `${fmtAmount(b.amount)} ${b.currency}`).join(" · ");
+      group.bars = summary.limits.map((/** @type {Input} */ w) => quotaPageBar(w.label, w.usedPercent, w.usedPercent === null ? null : 100 - w.usedPercent,
+        { resetsAt: w.resetsAt, ...(w.amount ? { amount: w.amount.used, limit: w.amount.total, unit: w.amount.unit } : {}) }));
+      group.kind = group.bars.length ? "windows" : "unknown";
+    }
     const data = other || (quotas.code ? { version: 1, ok: false, module, code: str(quotas.code), hint: failureHint(quotas.code, locale) } : { version: 1, ok: true, module, groups });
     /** @type {Result} */ const message = { type: "panel", ...data, query, state: { ...resolved, module }, status: panelStatusValue({ code: quotas.code, status }), at: new Date().toISOString() };
     // Tier 3: the companion's LAN/proxy/gateway health (only when it answered; absent otherwise).
@@ -3235,7 +3317,7 @@ function createPluginApi(options = {}) {
   /** @param {string} view @param {Input} params @param {Input} [options] @returns {Promise<Result>} */
   async function viewData(view, params = {}, options = {}) {
     if (view === STATUS_VIEW) return statusView(options);
-    if (view === PANEL_LIST) return dashboardView(params);
+    if (view === PANEL_LIST) return dashboardView({ ...params, grouping: options.grouping });
     if (view === "quota") return quotaDetail(params);
     if (view === "skill-group") return skillGroupView(params);
     if (view === "skill-search") return skillSearchView(params);
@@ -4396,9 +4478,20 @@ if (typeof kettu !== "undefined") {
   // Serialize only storage edits, never quota reads or module loading.
   let panelWrites = Promise.resolve();
   let preferenceRevision = 0;
+  /** @type {Set<string>} */ const panelFrames = new Set();
+  async function pushGrouping() {
+    const state = await panelStored().catch(() => null);
+    if (!state) return;
+    for (const frame of panelFrames) {
+      try { await kettu.call("ui.postMessage", { type: "status", state: { grouping: state.grouping }, prefRevision: preferenceRevision }, { frame }); } catch { panelFrames.delete(frame); }
+    }
+  }
+  /** @returns {Promise<Result>} */
   async function panelStored() {
     // A missing key has defaults. A rejected read must never become a writable empty snapshot.
-    return panelState(await kettu.call("storage.get", PANEL_KEY));
+    const [saved, setting] = await Promise.all([kettu.call("storage.get", PANEL_KEY), kettu.call("settings.get", "quotaGrouping")]);
+    const state = panelState(saved), selected = setting === "providers" ? "providers" : "accounts";
+    return { ...state, grouping: state.groupingDefault === selected && state.grouping ? state.grouping : selected, groupingDefault: selected };
   }
   /** @param {Input} changes @param {string} [module] @param {string} [query] */
   function updatePanel(changes, module, query) {
@@ -4600,10 +4693,10 @@ if (typeof kettu !== "undefined") {
       catch (error) { return fail("TOOL_FAILED", cutText(error instanceof Error ? error.message : String(error), 300)); }
     };
   }
-  let quotaNotified = -Infinity, quotaReported = false;
-  function notifyQuotaChange() {
+  let quotaNotified = -Infinity, quotaReported = "";
+  function notifyQuotaChange(force = false) {
     const now = Date.now();
-    if (now - quotaNotified < 5000) return;
+    if (!force && now - quotaNotified < 5000) return;
     quotaNotified = now;
     kettu.call("quota.invalidate").catch(() => {});
   }
@@ -4612,7 +4705,9 @@ if (typeof kettu !== "undefined") {
     const deadline = Date.now() + STATUS_BUDGET_MS, revision = settingsRevision;
     const result = await beforeDeadline(deadline, async () => {
       const runtimeApi = await runtime();
-      return runtimeApi.planQuotas({ fresh: request?.force === true || request?.reason === "manual", now: request?.now, deadline, timeoutMs: STATUS_READ_TIMEOUT_MS, injectStored },
+      await panelWrites;
+      const state = await panelStored();
+      return runtimeApi.planQuotas({ grouping: state.grouping, fresh: request?.force === true || request?.reason === "manual", now: request?.now, deadline, timeoutMs: STATUS_READ_TIMEOUT_MS, injectStored },
         async data => (await kettu.call("crypto.sha256", { data })).hex);
     }).catch(() => null);
     if (revision !== settingsRevision) return { version: 1, cards: [] };
@@ -4622,13 +4717,15 @@ if (typeof kettu !== "undefined") {
         { id: "gateway", title: "Magpie", state: "error", error, observedAt: Date.now(), limits: [] }
       ] };
     }
-    if (!quotaReported) {
-      quotaReported = true;
+    const signature = JSON.stringify(result.cards.map((/** @type {Input} */ card) => [card.id, card.pooled?.count, card.state, card.limits.length]));
+    if (signature !== quotaReported) {
+      quotaReported = signature;
       const cards = result.cards;
       const limits = cards.flatMap((/** @type {Input} */ card) => card.limits);
       console.log("Magpie quota.read v1", cards.length, "cards", limits.length, "limits",
         cards.filter((/** @type {Input} */ card) => card.balances.length).length, "wallets",
-        cards.filter((/** @type {Input} */ card) => card.route).length, "provider matches");
+        cards.filter((/** @type {Input} */ card) => card.route).length, "provider matches",
+        cards.reduce((/** @type {number} */ sum, /** @type {Input} */ card) => sum + (card.pooled?.count || 0), 0), "pooled accounts");
     }
     return result;
   });
@@ -4649,11 +4746,21 @@ if (typeof kettu !== "undefined") {
         const [runtimeApi, inject] = setup;
         return await runtimeApi.viewData(view, {}, { ...options, deadline, includeNative: true, inject, injectUnavailable: !inject });
       }
-      return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}, options);
+      return await (await runtime()).viewData(view, object(request && request.params) ? request.params : {}, { ...options, grouping: view === PANEL_LIST ? (await panelStored()).grouping : undefined });
     } catch (error) { return failedView(viewKinds[view] || "list", String(error)); }
   });
   kettu.on("view.action", async (/** @type {Input} */ request) => {
     const view = request && typeof request.view === "string" ? request.view : "";
+    if (view === PANEL_LIST && request?.action === "toggle-quota-grouping") {
+      try {
+        const state = await panelStored();
+        const saved = await updatePanel({ grouping: state.grouping === "providers" ? "accounts" : "providers" });
+        if (saved.rollback) return { error: "额度显示方式保存失败，请重试" };
+        notifyQuotaChange(true);
+        await pushGrouping();
+        return { notice: "额度显示方式已保存" };
+      } catch { return { error: "额度显示方式保存失败，请重试" }; }
+    }
     const action = request && typeof request.action === "string" ? request.action : "";
     if (!allViews.includes(view)) return undefined;
     try { return await (await runtime()).viewAction(view, action, request); }
@@ -4662,6 +4769,7 @@ if (typeof kettu !== "undefined") {
   kettu.on("ui.message", async (/** @type {Input} */ request) => {
     // Only the plugin's own HTML panel (`dashboard`) talks by messages; the plugin page is a native view.
     if (!object(request) || request.view !== PANEL_VIEW || typeof request.frame !== "string" || !/^[0-9a-f]{32}$/.test(request.frame)) return undefined;
+    panelFrames.add(request.frame);
     const message = object(request.message) ? request.message : {};
     const locale = str(request.locale) || "zh-CN";
     const route = object(message.route) ? message.route : null;
@@ -4708,6 +4816,7 @@ if (typeof kettu !== "undefined") {
       }
       if (!next) return { failed: true };
       if (changing) {
+        if (changes.grouping === "providers" || changes.grouping === "accounts") { notifyQuotaChange(true); await pushGrouping(); }
         const seen = await runtimeApi.quotasStatus({ state: next, locale });
         const usage = message.module === "usage";
         const current = await currentStatus(locale, version, { ...seen, state: resolvePanelState(next, null) }, usage);
@@ -4880,6 +4989,13 @@ if (typeof kettu !== "undefined") {
     const previous = api;
     api = undefined;
     if (previous) await previous.close();
+    if (event?.key === "quotaGrouping") {
+      preferenceRevision++;
+      notifyQuotaChange(true);
+      const state = await panelStored();
+      await updatePanel({ grouping: state.groupingDefault, groupingDefault: state.groupingDefault });
+      await pushGrouping();
+    }
     if (object(event) && (event.key === "origin" || event.key === "credential")) {
       notifyQuotaChange();
       syncCommands(true).catch(() => {});

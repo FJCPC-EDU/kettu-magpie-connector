@@ -82,7 +82,7 @@ test("P-001 the quota module is sent every provider with its bars, accounts, swi
   assert.equal(state.reads, 1, "the quota module and the status line share one gateway read");
   assert.deepEqual(state.requests.map((request) => request.method), ["GET"]);
   assert.deepEqual(message.groups.map((group) => group.id), ["workbuddy", "om", "codex", "ac"], "providers keep the panel's order: problems first");
-  assert.deepEqual(message.state, { module: "quotas", mode: "used", currency: "usd", auto: true, onlyWarn: true, opened: ["codex"], pinned: "provider:codex", query: { skill: "", mcp: "", memory: "" } }, "the panel's own switches survive the round trip");
+  assert.deepEqual(message.state, { module: "quotas", mode: "used", grouping: "accounts", currency: "usd", auto: true, onlyWarn: true, opened: ["codex"], pinned: "provider:codex", query: { skill: "", mcp: "", memory: "" } }, "the panel's own switches survive the round trip");
 
   const workbuddy = groupOf(message, "workbuddy");
   assert.equal(workbuddy.kind, "count");
@@ -314,7 +314,7 @@ test("P-020 long bilingual names keep a short text, a labeled value and a comple
 
 test("P-021 hover detail appears only for windows with a reset time and lists each window's countdown", async () => {
   const { api } = makeHarness({ quotaData: { data: [
-    { provider: "partial", name: "Partial", user: "u1", windows: [{ name: "5 hours", used: 80, remaining: 20 }, { name: "7 days", used: 20, remaining: 80, resetsAt: "2027-01-01T00:00:00Z" }] },
+    { provider: "partial", name: "Partial", user: "u1", windows: [{ name: "5 hours", used: 80, remaining: 20 }, { name: "7 days", used: 20, remaining: 80, resetsAt: new Date(Date.now() + 86400000).toISOString() }] },
     { provider: "none", name: "None", user: "u2", windows: [{ name: "5 hours", used: 30, remaining: 70 }, { name: "7 days", used: 10, remaining: 90 }] },
     { provider: "single", name: "Single", user: "u3", windows: [{ name: "5 hours", used: 40, remaining: 60, resetsAt: "2020-01-01T00:00:00Z" }] }
   ] } });
@@ -643,6 +643,27 @@ function panelState(module, query) {
 function panelMessage(module, query, extra) {
   return Object.assign({ type: "panel", ok: true, module, query, state: panelState(module, query), status: null, at: "2026-12-25T10:00:00.000Z" }, extra || {});
 }
+
+test("quota grouping buttons reveal all accounts and follow the effective saved mode", async () => {
+  const { api } = makeHarness(), page = bootPanel();
+  const message = await api.panelMessage({ grouping: "providers" });
+  page.sendPanel(message);
+  const provider = () => page.doc.querySelector('[data-accounts="true"]');
+  assert.equal(provider().getAttribute("data-open"), "false");
+  const accounts = page.doc.querySelector('[data-value="accounts"]');
+  page.fire(accounts, "click", { bubbles: true });
+  assert.equal(provider().getAttribute("data-open"), "true");
+  assert.equal(accounts.getAttribute("aria-pressed"), "true");
+  assert.equal(page.posted.at(-1).state.grouping, "accounts");
+  const fresh = bootPanel();
+  fresh.sendPanel(await api.panelMessage({ grouping: "accounts" }));
+  assert.equal(fresh.doc.querySelector('[data-accounts="true"]').getAttribute("data-open"), "true");
+  assert.equal(message.groups.find(g => g.provider === "workbuddy").bars[0].amount, 1199);
+  const native = await api.viewData("dashboard-list", {}, { grouping: "providers" });
+  assert.equal(validateView("list", native, IDS), null, "grouped native fallback obeys the SDK row contract");
+  assert.match(native.rows.find(row => row.id === "ac").subtitle, /745.19 USD/);
+  assert.match(native.rows.find(row => row.id === "workbuddy").subtitle, /1,199\/4,107 credits/);
+});
 
 test("P-017 a page that starts hidden sends no ready and draws nothing until it is shown", () => {
   const page = bootPanel({ visibility: "hidden", theme: "dark" });
@@ -1031,7 +1052,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
 
     // Choosing a provider saves the pin, replies with the new preview and pushes the same items.
     assert.deepEqual(await page({ type: "state", state: { mode: "used", pinned: "provider:workbuddy", opened: ["codex", 7] } }), { saved: true });
-    assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
+    assert.deepEqual(storage.get("panel"), { module: "quotas", mode: "used", grouping: "accounts", groupingDefault: "accounts", pinned: "provider:workbuddy", opened: ["codex"], query: {} }, "only what the panel sent is kept, and only what it uses");
     assert.equal(posted[3][0].type, "status");
     assert.equal(posted[3][0].status.text, "WorkBuddy");
     assert.equal(posted[3][0].status.value, "总积分 已用 29.19%");
@@ -1081,7 +1102,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.match(hashed.attach[0].text, /kettu-project-p-063b8d90a6e2/);
 
     const list = await answer("view.data", { view: "dashboard-list", params: {} });
-    assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "workbuddy", "om", "codex", "ac"]);
+    assert.deepEqual(list.rows.map((row) => row.id), ["quota-mode", "codex", "workbuddy", "workbuddy~2", "ac", "om"]);
     assert.equal(await answer("view.data", { view: "dashboard", params: {} }), undefined, "Kettu draws the custom panel itself");
     const status = await answer("view.data", { view: "status", params: {}, locale: "zh-CN" });
     assert.equal(validateView("detail", status, IDS), null, "the plugin page is answered as a native detail view");
@@ -1090,7 +1111,7 @@ test("P-015 the Kettu binding answers the panel's messages and keeps its switche
     assert.equal(status.fields.find((field) => field.label === "额度读数").value, "4 个供应商 · 5 个账号（上次读数）");
     assert.equal(status.fields.find((field) => field.label === "MCP 服务").value, "2 个");
     assert.equal(status.fields.find((field) => field.label === "记忆（最近）").value, "3 条");
-    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.8");
+    assert.equal(status.fields.find((field) => field.label === "插件版本").value, "0.22.9");
     assert.equal("actions" in status, false, "the status view carries no buttons; plugin actions sit below the card");
 
     // M20: the hint must not consume a slot or a notification when the skills fill the budget.

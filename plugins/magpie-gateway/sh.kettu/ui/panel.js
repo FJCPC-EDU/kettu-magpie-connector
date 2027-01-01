@@ -454,7 +454,7 @@
     const card = cards++;
     const gid = String(group.id || group.provider || group.name || "");
     const hasAccounts = seen.items.length > 0;
-    const opened = hasAccounts && (filterActive || state.opened.includes(gid));
+    const opened = hasAccounts && (state.grouping === "accounts" || filterActive || state.opened.includes(gid));
     const headKids = [];
     if (hasAccounts) headKids.push(iconV(ICONS.chevronDown, "ico card__chev"));
     headKids.push(v("span", { class: "card__mark-wrap" }, markV(group.provider || gid || group.name, "card__mark")));
@@ -468,6 +468,7 @@
       ? v("button", { class: "card__head", type: "button", "data-key": gid + "/head", "data-group": gid, "aria-expanded": opened ? "true" : "false" }, headKids)
       : v("div", { class: "card__head" }, headKids);
     const bodyKids = [];
+    if (group.note) bodyKids.push(v("div", { class: "card__note" }, group.note));
     let first = true;
     const add = (bar, key, variant, into) => { into.push(meterVNode(bar, key, card, variant, first)); first = false; };
     if (seen.bars.length > 1) {
@@ -915,6 +916,8 @@
         tools.appendChild(box);
       };
       if (state.module === "quotas") segment(t("show"), [["remaining", t("remaining")], ["used", t("used")]], state.mode, (value) => { if (state.mode === value) return; state.mode = value; save("mode"); renderMain(); syncChrome(); });
+      if (state.module === "quotas") segment(t("effectiveGrouping"), [["providers", t("groupProviders")], ["accounts", t("groupAccounts")]], state.grouping, (value) => { if (state.grouping === value) return; state.grouping = value; save("grouping"); renderMain(); syncChrome(); });
+      if (state.module === "quotas") tools.appendChild(dom("span", { class: "grouping-note", text: t("groupingPriority") }));
       if (state.module === "usage") segment(t("currency"), [["usd", t("usd")], ["cny", t("cny")]], state.currency, (value) => { if (state.currency === value) return; state.currency = value; go({ module: "usage" }, { currency: value }); });
       const box = dom("div", { class: "search" });
       box.appendChild(dom("span", { class: "search__icon", "aria-hidden": "true" }, iconDom(ICONS.search, "ico")));
@@ -981,7 +984,8 @@
     }
     const segValue = state.module === "usage" ? state.currency : state.module === "quotas" ? state.mode : "";
     for (const button of doc.querySelectorAll(".seg button")) {
-      setAttr(button, "aria-pressed", button.getAttribute("data-value") === segValue ? "true" : "false");
+      const value = button.getAttribute("data-value");
+      setAttr(button, "aria-pressed", value === (value === "providers" || value === "accounts" ? state.grouping : segValue) ? "true" : "false");
     }
     const only = $("only-bad");
     if (only && only.checked !== state.onlyWarn) only.checked = state.onlyWarn;
@@ -1101,12 +1105,12 @@
       else delete value[key];
     }
     if (!prefEdits.get("pinned")?.pending && !prefEdits.get("mode")?.pending) status = value.pinned === "none" ? null : confirmedStatus;
-    const { mode, onlyWarn, opened } = state;
+    const { mode, onlyWarn, opened, grouping } = state;
     const oldCurrency = usageCurrency, oldRate = usageRate, hadError = prefError;
     if (prefError && msg.state && seq > prefError) prefError = 0;
     applySwitches(value, confirmedRate);
     return hadError !== prefError || (state.module === "usage" ? oldCurrency !== usageCurrency || oldRate !== usageRate : state.module === "quotas" &&
-      (mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
+      (grouping !== state.grouping || mode !== state.mode || onlyWarn !== state.onlyWarn || opened.length !== state.opened.length || opened.some((id, i) => id !== state.opened[i])));
   }
   /** @param {string} key @param {any} value @param {number} [rate] */
   function confirmPreference(key, value, rate) {
@@ -1119,6 +1123,7 @@
   /** @param {Record<string, any>} value @param {number} rate */
   function applySwitches(value, rate) {
     if (value.mode === "used" || value.mode === "remaining") state.mode = value.mode;
+    if (value.grouping === "providers" || value.grouping === "accounts") state.grouping = value.grouping;
     if (value.currency === "usd" || (value.currency === "cny" && rate > 0)) {
       usageCurrency = state.currency = value.currency;
       usageRate = rate;

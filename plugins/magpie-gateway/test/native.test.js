@@ -57,7 +57,7 @@ function fakeNative(handler) {
 }
 
 test("N-001 the manifest declares a Tier 3 native companion with its permission and a packaged path", () => {
-  assert.equal(manifest.version, "0.22.8");
+  assert.equal(manifest.version, "0.22.9");
   assert.ok(ext.permissions.includes("native"), "native permission declared");
   assert.equal(ext.permissions[ext.permissions.length - 1], "native");
   const native = ext.native;
@@ -69,7 +69,7 @@ test("N-001 the manifest declares a Tier 3 native companion with its permission 
   assert.ok(fs.existsSync(path.join(ROOT, win.path)), "the packaged binary is present");
   assert.equal(fs.existsSync(path.join(ROOT, "..", "..", "native", "magpie-companion", "main.go")), true, "Go source lives in the repository");
   assert.equal(ext.kettu, ">=0.1.98");
-  assert.deepEqual(ext.settings.map((s) => [s.key, s.type]), [["origin", "url"], ["credential", "secret"], ["exportDir", "folder"], ["importFile", "file"]]);
+  assert.deepEqual(ext.settings.map((s) => [s.key, s.type]), [["origin", "url"], ["credential", "secret"], ["quotaGrouping", "select"], ["exportDir", "folder"], ["importFile", "file"]]);
   for (const locale of Object.values(ext.locales)) {
     assert.ok(locale.about.length <= 4000, `about ${locale.about.length} <= 4000`);
     assert.match(locale.about, /native|Tier 3/);

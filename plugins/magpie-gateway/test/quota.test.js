@@ -14,17 +14,19 @@ const sub = { provider: "remote-magpie/codex", name: "Remote / ChatGPT", plan: "
   windows: [{ name: "5 hours", used: 17, remaining: 83, resetsAt: "2026-12-31T12:00:00+08:00" }, { name: "7 days", remaining: 6 }] };
 
 // Exercise the real QuickJS entry with no browser/Node globals in the script.
-function boot(data, { providers = [], models = [], injected, origin = DEFAULT_ORIGIN, respond, secret = "synthetic", hash = digest } = {}) {
+function boot(data, { providers = [], models = [], injected, origin = DEFAULT_ORIGIN, respond, secret = "synthetic", hash = digest, settings = {}, storage = new Map() } = {}) {
   const listeners = new Map(), calls = [], reads = [], logs = [], exposed = {};
   const catalog = [];
   const host = {
     on(name, fn) { assert.ok(!listeners.has(name), name); listeners.set(name, fn); },
     async call(name, arg, init) {
       calls.push(name);
-      if (name === "settings.get") return origin;
+      if (name === "settings.get") return arg === "origin" ? origin : settings[arg];
       if (name === "settings.secret") return secret;
       if (name === "storage.get" && arg === "commands") return { at: new Date().toISOString() };
       if (name === "storage.get" && arg === "inject") return { last: injected };
+      if (name === "storage.get") return storage.get(arg);
+      if (name === "storage.set") { storage.set(arg, init); return null; }
       if (name === "providers.list") return providers;
       if (name === "crypto.sha256") return { hex: await hash(arg.data) };
       if (name === "network.fetch" && arg === origin + "/v1/models") {
@@ -45,8 +47,68 @@ function boot(data, { providers = [], models = [], injected, origin = DEFAULT_OR
     return structuredClone(await listeners.get(event)(input));
   };
   const read = (request = {}) => fire("quota.read", { reason: "open", force: false, now: Date.now(), ...request });
-  return { exposed, calls, reads, catalog, logs, read, fire };
+  return { exposed, calls, reads, catalog, logs, read, fire, settings, storage };
 }
+
+test("provider mode sums weighted capacities, preserves metric scopes, counts failures and isolates routing", async () => {
+  const credits = (user, amount, limit, rest = {}) => ({ provider: "raccoon", user, windows: [{ name: "Total credits", amount, limit, unit: "credits" }], ...rest });
+  const a = credits("a", 50, 100), b = credits("b", 90, 900);
+  const h = boot([a, b, { ...a }, credits("broken", 0, 100, { error: "private vendor error" }),
+    credits("old", 50, 100, { readError: "private stale error" }),
+    credits("other", 200, 300, { provider: "Raccoon" }),
+    { provider: "raccoon", user: "wallet", balance: "$2.50" },
+    { provider: "raccoon", user: "euro", balance: "€3" },
+    { provider: "chatgpt", user: "sub1", windows: [{ name: "5 hours", used: 10 }, { name: "7 days", used: 60 }] },
+    { provider: "chatgpt", user: "sub2", windows: [{ name: "5 hours", used: 90 }, { name: "7 days", used: 20 }] }
+  ], { settings: { quotaGrouping: "providers" } });
+  const result = await h.read(), card = result.cards.find(c => c.title.startsWith("raccoon ·"));
+  assert.equal(result.cards.length, 3, "case-sensitive upstream IDs never alias by brand");
+  assert.deepEqual(card.pooled, { count: 6 });
+  assert.match(card.title, /成功 4 · 失败 1 · 陈旧 1 · 未纳入 2/);
+  assert.equal(card.state, "stale");
+  assert.deepEqual(card.limits[0].amount, { used: 140, total: 1000, unit: "credits" });
+  assert.equal(card.limits[0].usedPercent, 14, "ratio is computed from totals, not the mean 30%");
+  assert.deepEqual(card.balances.map(b => [b.amount, b.currency]), [[2.5, "USD"], [3, "EUR"]]);
+  assert.ok(result.cards.every(c => c.brand === "magpie-summary" && !c.route && !c.accountIdentityHash));
+  const subCard = result.cards.find(c => c.title.startsWith("chatgpt ·"));
+  assert.equal(subCard.limits.length, 4);
+  assert.ok(subCard.limits.every(w => !w.amount && /#[12]/.test(w.label)));
+  assert.doesNotMatch(JSON.stringify(result), /private|sub1|sub2/);
+});
+
+test("grouping survives panel reload, setting overrides invalidate immediately, and default retains accounts", async () => {
+  const data = [sub, { ...sub, user: "b@example.test" }], h = boot(data);
+  assert.equal((await h.read()).cards.length, 2);
+  const page = message => h.fire("ui.message", { view: "dashboard", frame: "a".repeat(32), message });
+  await page({ type: "state", state: { grouping: "providers" } });
+  assert.equal((await h.read()).cards.length, 1);
+  assert.ok(h.calls.includes("quota.invalidate"));
+  const reload = boot(data, { storage: h.storage, settings: h.settings });
+  assert.equal((await reload.read()).cards.length, 1);
+  h.settings.quotaGrouping = "providers";
+  await h.fire("settings.changed", { key: "quotaGrouping" });
+  h.settings.quotaGrouping = "accounts";
+  await h.fire("settings.changed", { key: "quotaGrouping" });
+  assert.equal((await h.read()).cards.length, 2);
+  assert.equal(h.storage.get("panel").grouping, "accounts");
+});
+
+test("different currencies, reset times, models, zero and unlimited capacities stay meaningful", async () => {
+  const data = [0, 1].map(i => ({ provider: "meter", user: String(i), windows: [
+    { name: "Tokens", model: "model-a", amount: 10, limit: 100, unit: "tokens", resetsAt: i ? "2028-01-02T00:00:00Z" : "2028-01-01T00:00:00Z" },
+    { name: "Tokens", model: "model-b", amount: 20, limit: 200, unit: "tokens" },
+    { name: "Total credits", amount: 0, limit: 0, unit: "credits" },
+    { name: "Usage", unlimited: true }
+  ] }));
+  const card = (await boot(data, { settings: { quotaGrouping: "providers" } }).read()).cards[0];
+  assert.equal(card.limits.filter(w => w.amount?.unit === "tokens").length, 3);
+  assert.deepEqual(card.limits.find(w => w.models?.includes("model-b")).amount, { used: 40, total: 400, unit: "tokens" });
+  const zero = card.limits.find(w => w.amount?.unit === "credits");
+  assert.deepEqual(zero.amount, { used: 0, total: 0, unit: "credits" });
+  assert.equal(zero.usedPercent, 100);
+  assert.equal(card.limits.filter(w => w.usedPercent === null).length, 2);
+  assert.ok(card.limits.every(w => w.usedPercent === null || Number.isFinite(w.usedPercent)));
+});
 
 test("one native quota source shares the authorized kept reading with the panel and preserves privacy", async () => {
   assert.equal(ext.quotaSource?.id, "magpie");
