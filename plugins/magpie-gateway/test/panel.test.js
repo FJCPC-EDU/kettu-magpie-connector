@@ -648,6 +648,10 @@ test("quota grouping buttons reveal all accounts and follow the effective saved 
   const { api } = makeHarness(), page = bootPanel();
   const message = await api.panelMessage({ grouping: "providers" });
   page.sendPanel(message);
+  assert.match(page.doc.querySelector(".grouping-note").textContent, /汇总仅用于列表，不提供主圆环/);
+  for (const locale of ["en", "zh-CN"]) {
+    assert.match(ext.settings.find(setting => setting.key === "quotaGrouping").description[locale], /main-ring|主圆环/);
+  }
   const provider = () => page.doc.querySelector('[data-accounts="true"]');
   assert.equal(provider().getAttribute("data-open"), "false");
   const accounts = page.doc.querySelector('[data-value="accounts"]');

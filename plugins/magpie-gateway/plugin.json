@@ -114,8 +114,8 @@
             "zh-CN": "额度显示方式"
           },
           "description": {
-            "en": "Applies to Usage and Magpie. The panel can save a different choice until you change this setting. Kettu cannot update this selector from the panel.",
-            "zh-CN": "同时控制用量页和 Magpie 面板。面板切换也会保存并优先生效，直至在这里更改。Kettu 不支持面板回写此选项。"
+            "en": "Applies to Usage and Magpie. Panel choice wins until this setting changes; Kettu cannot update this selector from the panel. Summary cards are for lists only. Choose Show all accounts to restore eligible main-ring cards.",
+            "zh-CN": "同时控制用量页和 Magpie 面板。网页选择优先，直至修改此设置；此下拉框不会随网页更新。汇总仅用于列表，不提供主圆环；切回显示所有账号可恢复符合条件的主圆环卡片。"
           },
           "default": "accounts",
           "options": [
